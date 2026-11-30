@@ -14,7 +14,8 @@ public sealed class FortunePocketAdviceTests
         var shown = new HashSet<string>();
         var random = new Random(17);
         string? previous = null;
-        Assert.Equal("Ладно, вот тут выход.", FortunePocketAdvice.Line(0, false));
+        Assert.Equal(new[] { 10, 11, 12, 13, 14 },
+            Enumerable.Range(0, 5).Select(step => FortunePocketAdvice.VoiceClip(step, step == 4)));
         for (int step = 0; step <= changes; step++)
         {
             bool final = step == changes;

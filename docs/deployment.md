@@ -61,14 +61,7 @@ If startup stays at `Central server public key is not loaded. Waiting...`, check
 
 ## Fortune Coin voice
 
-Install the packages from `tools/FortuneCoin/requirements.txt` in a Python environment and place the Piper model `ru_RU-irina-medium.onnx` and its matching `.onnx.json` in a model directory. Set `fortune_coin_voice_command` to an executable wrapper that takes the port as its first argument:
-
-```sh
-#!/bin/sh
-exec /path/to/venv/bin/python /path/to/tools/FortuneCoin/voice.py /path/to/models "$1"
-```
-
-Set `fortune_coin_misfortune_file` to the optional local audio cue. The voice worker listens on loopback.
+Set `fortune_coin_voice_archive` to the path of a local Fortune Coin voice bank. The coin is silent when the field is empty. Set `fortune_coin_misfortune_file` to the optional local audio cue.
 
 ## Shelley voting
 

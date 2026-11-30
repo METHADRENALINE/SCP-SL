@@ -6,13 +6,7 @@ namespace Methadrenaline.Server.Core;
 
 internal static class FortunePocketAdvice
 {
-    internal static string Line(int step, bool final) => final ? "Всё, теперь точно сюда." : step switch
-    {
-        0 => "Ладно, вот тут выход.",
-        1 => "Стой, я передумала. Вот сюда.",
-        2 => "Погоди, кажется, всё-таки сюда.",
-        _ => "А нет, вон тот проход."
-    };
+    internal static int VoiceClip(int step, bool final) => final ? 14 : 10 + Math.Min(step, 3);
 
     internal static T? Pick<T>(IEnumerable<T> portals, Func<T, bool> isExit, ISet<T> shown,
         T? previous, bool final, Random random) where T : class

@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.Scp914Events;
 using LabApi.Events.Handlers;
@@ -35,7 +33,6 @@ internal sealed class FortuneCoin : IDisposable
         internal readonly Player Player = player;
         internal readonly int Life = player.LifeId;
         internal readonly ushort Serial = serial;
-        internal readonly CancellationTokenSource Cancellation = new();
         internal readonly FortuneCoinVoice.SpeechPlayer Speech = new(player);
         internal LightSourceToy? ExitLight;
         internal PrimitiveObjectToy? ExitMarker;
@@ -172,15 +169,13 @@ internal sealed class FortuneCoin : IDisposable
             if (player.Room is not { } room) yield break;
             targets.TryGetValue(player, out var preferred);
             var advice = navigation.NextStep(player, room, includeSituation: true, preferred);
-            var request = voice.Speak(advice.Speech, session.Cancellation.Token);
-            while (!request.IsCompleted && CanPlay(session)) yield return Timing.WaitForSeconds(.08f);
-            if (!CanPlay(session) || request.Status != TaskStatus.RanToCompletion || request.Result is not { } samples ||
-                !session.Speech.Prepare()) yield break;
+            if (!voice.Available || !session.Speech.Prepare()) yield break;
 
             float delay = session.Speech.ReadyIn;
             if (delay > 0) yield return Timing.WaitForSeconds(delay);
             if (!CanPlay(session)) yield break;
             if (advice.Target is { } target && (target.IsDestroyed || target.IsInUse)) continue;
+            if (voice.Compose(advice.Speech) is not { } samples) yield break;
             if (advice.Target != null) targets[player] = advice.Target;
             else targets.Remove(player);
             yield return Timing.WaitForSeconds(session.Speech.Play(samples) + .18f);
@@ -214,10 +209,6 @@ internal sealed class FortuneCoin : IDisposable
         {
             if (!InPocket(session)) yield break;
             bool final = step == changes;
-            var request = voice.Speak(FortunePocketAdvice.Line(step, final), session.Cancellation.Token);
-            while (!request.IsCompleted && InPocket(session)) yield return Timing.WaitForSeconds(.08f);
-            if (!InPocket(session)) yield break;
-
             var portal = FortunePocketAdvice.Pick(PocketDimension.PocketTeleports.Where(p => p.GameObject),
                 p => p.IsExit, shown, previous, final, random);
             if (portal == null) yield break;
@@ -225,7 +216,7 @@ internal sealed class FortuneCoin : IDisposable
             if (final) session.PromisedExit = portal;
             previous = portal;
             shown.Add(portal);
-            float duration = request.Status == TaskStatus.RanToCompletion && request.Result is { } samples
+            float duration = voice.Compose(new[] { FortunePocketAdvice.VoiceClip(step, final) }) is { } samples
                 ? session.Speech.Play(samples) : 1.2f;
             yield return Timing.WaitForSeconds(duration + .25f);
         }
@@ -319,11 +310,9 @@ internal sealed class FortuneCoin : IDisposable
     private void Release(Session session)
     {
         sessions.Remove(session.Player);
-        session.Cancellation.Cancel();
         session.Speech.Dispose();
         if (session.ExitMarker is { IsDestroyed: false } marker) marker.Destroy();
         if (session.ExitLight is { IsDestroyed: false } light) light.Destroy();
-        session.Cancellation.Dispose();
     }
 
     private void StopSession(Player player)

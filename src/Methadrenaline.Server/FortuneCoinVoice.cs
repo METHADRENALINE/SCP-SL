@@ -1,11 +1,6 @@
 using System;
-using System.Diagnostics;
+using System.Collections.Generic;
 using System.IO;
-using System.Net;
-using System.Net.Sockets;
-using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
 using LabApi.Features.Wrappers;
 using Methadrenaline.Server.Core;
 using UnityEngine;
@@ -15,12 +10,10 @@ namespace Methadrenaline.Server;
 
 internal sealed class FortuneCoinVoice : IDisposable
 {
-    private const int SampleRate = 48000;
-    private const int MaxSamples = SampleRate * 28;
-    private readonly SemaphoreSlim pending = new(4);
+    private const int SampleRate = FortuneVoiceBank.SampleRate;
+    private const float VoiceGain = 2.8f;
     private readonly string misfortuneClip = "md-coin-misfortune-" + Guid.NewGuid().ToString("N");
-    private Process? worker;
-    private int port;
+    private FortuneVoiceBank? bank;
     internal string? MisfortuneClip { get; private set; }
 
     internal void Enable(Config config)
@@ -39,15 +32,12 @@ internal sealed class FortuneCoinVoice : IDisposable
             Logger.Warn("[METHADRENALINE] Fortune Coin misfortune audio unavailable: " + error.Message);
         }
 
-        if (!Path.IsPathRooted(config.FortuneCoinVoiceCommand)) return;
+        if (string.IsNullOrEmpty(config.FortuneCoinVoiceArchive)) return;
         try
         {
-            worker = Process.Start(new ProcessStartInfo(config.FortuneCoinVoiceCommand, config.FortuneCoinVoicePort.ToString())
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true
-            });
-            if (worker != null) port = config.FortuneCoinVoicePort;
+            using var stream = File.OpenRead(config.FortuneCoinVoiceArchive);
+            bank = FortuneVoiceBank.Read(stream);
+            Logger.Info($"[METHADRENALINE] Loaded {FortuneVoiceBank.ClipCount} Fortune Coin voice clips.");
         }
         catch (Exception error)
         {
@@ -55,55 +45,19 @@ internal sealed class FortuneCoinVoice : IDisposable
         }
     }
 
-    internal bool Available => port != 0 && worker?.HasExited == false;
+    internal bool Available => bank != null;
 
-    internal Task<float[]?> Speak(string text, CancellationToken cancellation)
+    internal float[]? Compose(IReadOnlyList<int> parts)
     {
-        if (!Available || text.Length > 480 || !pending.Wait(0)) return Task.FromResult<float[]?>(null);
-        int destination = port;
-        return Task.Run(() =>
-        {
-            try
-            {
-                cancellation.ThrowIfCancellationRequested();
-                byte[] payload = Encoding.UTF8.GetBytes("ru\n" + text);
-                using var connection = new TcpClient(AddressFamily.InterNetwork) { SendTimeout = 2000, ReceiveTimeout = 6500 };
-                using var abort = cancellation.Register(connection.Close);
-                connection.Connect(IPAddress.Loopback, destination);
-                using var stream = connection.GetStream();
-                using var writer = new BinaryWriter(stream);
-                writer.Write(payload.Length);
-                writer.Write(payload);
-                writer.Flush();
-                using var reader = new BinaryReader(stream);
-                int bytes = reader.ReadInt32();
-                if (bytes < 2 || bytes > MaxSamples * 2 || bytes % 2 != 0) return null;
-                var samples = new float[bytes / 2];
-                for (int i = 0; i < samples.Length; i++) samples[i] = reader.ReadInt16() / 32768f;
-                Amplify(samples, 1.65f);
-                return samples;
-            }
-            catch (Exception error) when (error is SocketException or IOException or OperationCanceledException or ObjectDisposedException)
-            {
-                return null;
-            }
-            finally
-            {
-                pending.Release();
-            }
-        });
+        if (bank == null) return null;
+        var samples = bank.Compose(parts);
+        Amplify(samples, VoiceGain);
+        return samples;
     }
 
     public void Dispose()
     {
-        port = 0;
-        if (worker != null)
-        {
-            try { if (!worker.HasExited) worker.Kill(); }
-            catch (InvalidOperationException) { }
-            worker.Dispose();
-            worker = null;
-        }
+        bank = null;
         if (MisfortuneClip != null) AudioClipStorage.DestroyClip(MisfortuneClip);
         MisfortuneClip = null;
     }
@@ -129,7 +83,7 @@ internal sealed class FortuneCoinVoice : IDisposable
             speaker.ControllerId = audio.ControllerID;
             speaker.Volume = 1f;
             speaker.IsSpatial = true;
-            speaker.MinDistance = 5f;
+            speaker.MinDistance = FortuneCoinPolicy.FullVolumeRange;
             speaker.MaxDistance = FortuneCoinPolicy.VoiceRange;
             speaker.Position = Vector3.zero;
             speaker.Base.NetworkPosition = Vector3.zero;
