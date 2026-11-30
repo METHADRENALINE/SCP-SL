@@ -1,10 +1,20 @@
+using System;
+
 namespace Methadrenaline.Server.Core;
 
 internal static class FortuneCoinPolicy
 {
-    internal const float VoiceRange = 20f;
+    internal const float FullVolumeRange = 7f;
+    internal const float VoiceRange = 22f;
     internal static bool InEarshot(float distanceSquared) => distanceSquared <= VoiceRange * VoiceRange;
 
-    internal static float LootCost(float distance, int danger, bool previouslyRecommended)
-        => distance + danger - (previouslyRecommended && danger == 0 ? 50f : 0f);
+    internal static T? ChooseRecommendation<T>(T? current, Func<T?> findAlternative, Func<T, bool> isThreatened)
+        where T : class
+    {
+        if (current == null) return findAlternative();
+        if (!isThreatened(current)) return current;
+
+        var alternative = findAlternative();
+        return alternative != null && !isThreatened(alternative) ? alternative : current;
+    }
 }

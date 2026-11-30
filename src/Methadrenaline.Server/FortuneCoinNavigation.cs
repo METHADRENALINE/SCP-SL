@@ -12,6 +12,7 @@ using Methadrenaline.Server.Core;
 using PlayerRoles;
 using UnityEngine;
 using NativeKeycard = InventorySystem.Items.Keycards.KeycardItem;
+using static Methadrenaline.Server.Core.FortuneSpeech;
 
 namespace Methadrenaline.Server;
 
@@ -35,9 +36,9 @@ internal sealed class FortuneCoinNavigation
         }
     }
 
-    internal sealed class Guidance(string speech, Pickup? target = null)
+    internal sealed class Guidance(int[] speech, Pickup? target = null)
     {
-        internal readonly string Speech = speech;
+        internal readonly int[] Speech = speech;
         internal readonly Pickup? Target = target;
     }
 
@@ -79,7 +80,6 @@ internal sealed class FortuneCoinNavigation
     private static readonly Dictionary<ushort, DoorPermissionFlags>? CustomPermissions =
         AccessTools.Field(typeof(CustomPermsDetail), "CustomPermissions")?.GetValue(null) as Dictionary<ushort, DoorPermissionFlags>;
     private readonly SingleUseKeycardItem? passTemplate;
-    private readonly FortuneCoinText text = new();
     private readonly Dictionary<RoomIdentifier, string> signs;
     private readonly Room[] rooms;
     private readonly Dictionary<RoomIdentifier, int> ids;
@@ -183,9 +183,9 @@ internal sealed class FortuneCoinNavigation
     internal Guidance NextStep(Player viewer, Room currentRoom, bool includeSituation, Pickup? preferred = null)
     {
         int start = Index(currentRoom, viewer.Position);
-        if (start < 0) return new Guidance("Я потеряла тебя. Вернись в комплекс.");
+        if (start < 0) return new Guidance(new[] { LostPlayer });
         var danger = new float[rooms.Length];
-        var scps = new List<(int Room, Vector3 Position, string Role)>();
+        var scps = new List<(int Room, Vector3 Position, int Role)>();
         foreach (Player player in Player.ReadyList)
         {
             if (player == viewer || !player.IsAlive || player.IsHost || player.IsTutorial ||
@@ -194,7 +194,7 @@ internal sealed class FortuneCoinNavigation
             if (room < 0) continue;
             bool isScp = player.IsSCP || IsTrain(player);
             danger[room] += isScp ? 100 : 28;
-            if (isScp) scps.Add((room, player.Position, SpeakName(RoleName(player, text))));
+            if (isScp) scps.Add((room, player.Position, RoleClip(player)));
         }
         float now = Time.unscaledTime;
         foreach (var fight in fights)
@@ -204,31 +204,31 @@ internal sealed class FortuneCoinNavigation
                 if (rooms[i].Name == MapGeneration.RoomName.HczTesla) danger[i] += 18;
 
         var plan = Plan(viewer, start, danger, scps, preferred);
-        if (plan.Warning != null) return new Guidance(plan.Warning + " " + plan.Step, plan.Target);
+        if (plan.Warning is { } warning) return new Guidance(warning.Concat(plan.Step).ToArray(), plan.Target);
         if (!includeSituation) return new Guidance(plan.Step, plan.Target);
         var threat = scps.Where(scp => rooms[scp.Room].Zone == currentRoom.Zone)
             .OrderBy(scp => (scp.Position - viewer.Position).sqrMagnitude).FirstOrDefault();
-        if (threat.Role == null) return new Guidance(plan.Step, plan.Target);
-        string warning = $"В этой зоне {threat.Role}.";
-        if (threat.Room == start) warning = $"Осторожно. Здесь {threat.Role}.";
+        if (threat.Role == 0) return new Guidance(plan.Step, plan.Target);
+        int proximity = ThreatInZone;
+        if (threat.Room == start) proximity = ThreatHere;
         else if ((threat.Position - viewer.Position).sqrMagnitude < 18 * 18)
-            warning = $"Рядом {threat.Role}.";
-        return new Guidance(warning + " " + plan.Step, plan.Target);
+            proximity = ThreatNearby;
+        return new Guidance(new[] { proximity, threat.Role }.Concat(plan.Step).ToArray(), plan.Target);
     }
 
-    private (string Step, Pickup? Target, string? Warning) Plan(Player viewer, int start, float[] danger,
-        List<(int Room, Vector3 Position, string Role)> scps, Pickup? preferred)
+    private (int[] Step, Pickup? Target, int[]? Warning) Plan(Player viewer, int start, float[] danger,
+        List<(int Room, Vector3 Position, int Role)> scps, Pickup? preferred)
     {
         if (surface < 0 || AlphaWarheadController.Detonated && start != surface)
-            return ("Здесь выхода уже нет.", null, null);
+            return (new[] { NoExit }, null, null);
         if (start == surface)
         {
             Vector3 closest = Escape.EscapeZones.Select(zone => zone.ClosestPoint(viewer.Position))
                 .DefaultIfEmpty(Escape.DefaultEscapeZone.ClosestPoint(viewer.Position))
                 .OrderBy(point => (point - viewer.Position).sqrMagnitude).First();
             return ((closest - viewer.Position).sqrMagnitude < 1
-                ? "Ты у точки эвакуации. Проходи дальше."
-                : $"Точка эвакуации {Direction(viewer, closest)}. Иди вдоль дороги.", null, null);
+                ? new[] { AtEvacuation }
+                : new[] { Evacuation, Direction(viewer, closest), FollowRoad }, null, null);
         }
 
         var items = viewer.Items.OfType<LabApi.Features.Wrappers.KeycardItem>().ToArray();
@@ -246,13 +246,14 @@ internal sealed class FortuneCoinNavigation
             if (selected != null)
             {
                 var card = selected.First;
-                string label = CardName(card.Pickup.Type);
-                string instruction = selected.FirstStep == null
-                    ? PickupStep(label, card.Locker is { IsOpen: false }, viewer.Position.y, card.Position.y,
-                        Direction(viewer, card.Position), viewer.IsInventoryFull)
-                    : $"Пойдём за {CardDestination(card.Pickup.Type)}. {Step(viewer, start, selected.FirstStep)}";
-                string? threat = LootThreat(card, scps);
-                string? warning = threat == null ? null : $"Осторожно. Рядом с { (card.IsPass ? "пропуском" : "картой") } {threat}.";
+                int label = CardClip(card.Pickup.Type);
+                int[] instruction = selected.FirstStep == null
+                    ? DescribePickup(label, card.Locker is { IsOpen: false }, card.Position.y - viewer.Position.y,
+                        Direction(viewer, card.Position, withinSentence: true), viewer.IsInventoryFull)
+                    : new[] { FindCard, label + CardAfterFindOffset }.Concat(Step(viewer, start, selected.FirstStep)).ToArray();
+                int[]? warning = LootThreat(card, scps) is { } threat
+                    ? new[] { card.IsPass ? ThreatNearPass : ThreatNearCard, threat }
+                    : null;
                 return (instruction, card.Pickup, warning);
             }
         }
@@ -263,20 +264,31 @@ internal sealed class FortuneCoinNavigation
         bool canUseMachine = access.Cards.Any(card => (card & DoorPermissionFlags.ContainmentLevelOne) != 0);
         if (rooms[start].Zone == FacilityZone.LightContainment && canUseMachine && !hasGateCard && !viewer.IsDisarmed && machineReachable)
             return (machine == start
-                ? "Положи карту во входную кабину SCP девятьсот четырнадцать и выбери тонкую настройку."
+                ? new[] { UpgradeCard }
                 : Step(viewer, start, current.First[current.Best(machine)]!), null, null);
 
         int exit = ReachableExit(start, current);
         if (exit != start && current.First[current.Best(exit)] is { } corridor) return (Step(viewer, start, corridor), null, null);
-        if (viewer.IsDisarmed) return ("Дальше нужен конвоир. Пусть откроет дверь.", null, null);
-        if (hasGateCard || access.Pass) return ("Допуск есть, но путь пока перекрыт.", null, null);
+        if (viewer.IsDisarmed) return (new[] { NeedEscort }, null, null);
+        if (hasGateCard || access.Pass) return (new[] { RouteBlocked }, null, null);
         return (rooms[start].Zone == FacilityZone.Entrance
-            ? "Для ворот нужна карта с допуском к выходу. Доступной поблизости не вижу."
-            : "Доступной карты для следующего КПП не вижу.", null, null);
+            ? new[] { NeedGateCard }
+            : new[] { NeedCheckpointCard }, null, null);
     }
 
     private Goal? ChooseLoot(Player viewer, Search current, Access held, float[] danger,
-        List<(int Room, Vector3 Position, string Role)> scps, List<Card> loot, Pickup? preferred)
+        List<(int Room, Vector3 Position, int Role)> scps, List<Card> loot, Pickup? preferred)
+    {
+        var recommendation = preferred != null && loot.Any(card => card.Pickup == preferred)
+            ? FindLoot(viewer, current, held, danger, scps, loot, preferred)
+            : null;
+        return FortuneCoinPolicy.ChooseRecommendation(recommendation,
+            () => FindLoot(viewer, current, held, danger, scps, loot, null),
+            goal => LootThreat(goal.First, scps) != null);
+    }
+
+    private Goal? FindLoot(Player viewer, Search current, Access held, float[] danger,
+        List<(int Room, Vector3 Position, int Role)> scps, List<Card> loot, Pickup? firstTarget)
     {
         Goal? best = null, fallback = null;
         float bestCost = float.PositiveInfinity, bestProgress = 0;
@@ -286,14 +298,15 @@ internal sealed class FortuneCoinNavigation
         int searches = 0;
         void Expand(Search path, Access access, Goal? previous, int limit)
         {
-            var candidates = loot.Where(card => (previous == null || card.Pickup != previous.First.Pickup && card.Pickup != previous.Last.Pickup) &&
+            var candidates = loot.Where(card => (previous == null
+                        ? firstTarget == null || card.Pickup == firstTarget
+                        : card.Pickup != previous.First.Pickup && card.Pickup != previous.Last.Pickup) &&
                     (card.IsPass ? !access.Pass && !access.Cards.Any(HasExitAccess) : !access.Cards.Any(permissions =>
                         (permissions & card.Permissions) == card.Permissions)))
                 .Select(card => (Card: card, State: path.Best(card.Room), Risk: LootThreat(card, scps) == null ? 0 : 140))
                 .Where(entry => !float.IsPositiveInfinity(path.Costs[entry.State]))
-                .Select(entry => (entry.Card, entry.State, Cost: FortuneCoinPolicy.LootCost(
-                    path.Costs[entry.State] + Vector3.Distance(path.Arrival[entry.State], entry.Card.Position),
-                    entry.Risk, previous == null && entry.Card.Pickup == preferred)))
+                .Select(entry => (entry.Card, entry.State, Cost: entry.Risk +
+                    path.Costs[entry.State] + Vector3.Distance(path.Arrival[entry.State], entry.Card.Position)))
                 .OrderBy(entry => entry.Cost).ThenBy(entry => entry.Card.Pickup.Serial);
             int expanded = 0;
             foreach (var entry in candidates)
@@ -332,7 +345,7 @@ internal sealed class FortuneCoinNavigation
             }
         }
 
-        Expand(current, held, null, 8);
+        Expand(current, held, null, firstTarget == null ? 8 : 1);
         for (int depth = 1; depth <= 2 && frontier.Count != 0 && searches < 16; depth++)
         {
             var paths = frontier.OrderBy(goal => goal.Cost).Take(4).ToArray();
@@ -345,7 +358,7 @@ internal sealed class FortuneCoinNavigation
 
     private static bool HasExitAccess(DoorPermissionFlags permissions) => (permissions & DoorPermissionFlags.ExitGates) != 0;
 
-    private string? LootThreat(Card card, List<(int Room, Vector3 Position, string Role)> scps)
+    private int? LootThreat(Card card, List<(int Room, Vector3 Position, int Role)> scps)
     {
         foreach (var scp in scps)
             if (scp.Room == card.Room || rooms[scp.Room].Zone == rooms[card.Room].Zone &&
@@ -416,38 +429,16 @@ internal sealed class FortuneCoinNavigation
         }
     }
 
-    private static string CardName(ItemType type) => type switch
+    private static int CardClip(ItemType type) => type switch
     {
-        ItemType.SurfaceAccessPass => "Одноразовый пропуск",
-        ItemType.KeycardZoneManager => "Бирюзовая карта",
-        ItemType.KeycardScientist => "Карта учёного",
-        ItemType.KeycardFacilityManager => "Карта управляющего комплексом",
-        ItemType.KeycardO5 => "Карта совета о пять",
-        ItemType.KeycardMTFPrivate or ItemType.KeycardMTFOperative or ItemType.KeycardMTFCaptain => "Синяя карта",
-        _ => "Ключ-карта"
+        ItemType.SurfaceAccessPass => Pass,
+        ItemType.KeycardZoneManager => ZoneManager,
+        ItemType.KeycardScientist => Scientist,
+        ItemType.KeycardFacilityManager => FacilityManager,
+        ItemType.KeycardO5 => O5,
+        ItemType.KeycardMTFPrivate or ItemType.KeycardMTFOperative or ItemType.KeycardMTFCaptain => Mtf,
+        _ => Keycard
     };
-
-    private static string CardDestination(ItemType type) => type switch
-    {
-        ItemType.SurfaceAccessPass => "одноразовым пропуском",
-        ItemType.KeycardZoneManager => "бирюзовой картой",
-        ItemType.KeycardScientist => "картой учёного",
-        ItemType.KeycardFacilityManager => "картой управляющего комплексом",
-        ItemType.KeycardO5 => "картой совета о пять",
-        ItemType.KeycardMTFPrivate or ItemType.KeycardMTFOperative or ItemType.KeycardMTFCaptain => "синей картой",
-        _ => "ключ-картой"
-    };
-
-    internal static string PickupStep(string name, bool inLocker, float playerY, float targetY,
-        string direction, bool fullInventory)
-    {
-        string action = fullInventory ? "Сначала освободи место." : "Забери.";
-        string where = inLocker ? "в шкафчике" : "здесь";
-        float height = targetY - playerY;
-        if (height >= 1.8f) return $"{name} выше тебя. " + (fullInventory ? action : "Поднимись и забери.");
-        if (height <= -2.2f) return $"{name} ниже тебя. " + (fullInventory ? action : "Спустись и забери.");
-        return $"{name} {where}, {direction}. {action}";
-    }
 
     private bool BehindLockedDoor(Card card, Vector3 from, Player viewer, Access access)
     {
@@ -565,62 +556,60 @@ internal sealed class FortuneCoinNavigation
         }
         return id;
     }
-    private string Step(Player viewer, int room, Passage passage)
+    private int[] Step(Player viewer, int room, Passage passage)
     {
-        string direction = Direction(viewer, passage.Position);
+        int direction = Direction(viewer, passage.Position);
         var target = rooms[passage.To];
         if (passage.Lift is { } lift)
         {
             bool upward = passage.ArrivalPosition.y > passage.Position.y;
-            string stop = rooms[room].Base == target.Base
-                ? upward ? "на верхний этаж" : "на нижний этаж"
-                : target.Zone == FacilityZone.Surface ? "на поверхность" : $"в зону {ZoneName(target.Zone)}";
+            int stop = rooms[room].Base == target.Base
+                ? (upward ? UpperFloor : LowerFloor)
+                : ZoneStop(target.Zone);
             if (lift.WorldSpaceRelativeBounds.Bounds.Contains(viewer.Position))
             {
-                if (!lift.IsReady) return "Лифт уже в пути. Дождись остановки.";
-                return $"Нажми кнопку в кабине. Тебе {stop}.";
+                if (!lift.IsReady) return new[] { LiftInMotion };
+                return new[] { PressButton, Destination, stop };
             }
             var gate = securityDoors[room].FirstOrDefault(door => !door.IsOpened &&
                 Crosses(door, viewer.Position, passage.Position));
             if (gate != null)
             {
-                string gateDirection = Direction(viewer, gate.Position);
+                int gateDirection = Direction(viewer, gate.Position);
                 if (IsGate(gate) && !viewer.Items.OfType<LabApi.Features.Wrappers.KeycardItem>()
                         .Any(card => card.Type != ItemType.SurfaceAccessPass && gate.Base.PermissionsPolicy.CheckPermissions(card.Permissions)) &&
                     viewer.Items.Any(item => item.Type == ItemType.SurfaceAccessPass))
-                    return $"Приложи одноразовый пропуск к воротам {gateDirection}. Дальше садись в лифт.";
-                return $"Открой проход {gateDirection}, дальше садись в лифт.";
+                    return new[] { UsePass, gateDirection, ThenLift };
+                return new[] { OpenPassage, gateDirection + DirectionWithinSentenceOffset, ContinueToLift };
             }
             return lift.IsReady && lift.CurrentDestination == passage.Entry && passage.Entry?.IsOpened == true
-                ? $"Входи в лифт {direction}. Тебе {stop}."
-                : $"Вызови лифт {direction}. Тебе {stop}.";
+                ? new[] { EnterLift, direction, Destination, stop }
+                : new[] { CallLift, direction, Destination, stop };
         }
         if (signs.TryGetValue(target.Base, out string code))
-            return $"Дверь {direction}. На табличке {FortuneCoinSigns.Pronounce(code)}.";
+            return ReadSign(direction, code);
         if (target.Name == MapGeneration.RoomName.HczTesla && ServerPlugin.Instance?.Blackout.Active != true)
-            return $"Проход {direction}. Там Тесла. Пропусти разряд.";
-        string destination = SpeakName(text[SiteMapNames.Room(target.Base)]);
-        string opening = passage.Entry == null ? "Проход" : "Дверь";
-        return $"{opening} {direction}. Дальше {destination}.";
+            return new[] { OpenHall, direction, TeslaWarning };
+        int opening = passage.Entry == null ? OpenHall : Doorway;
+        return new[] { opening, direction, NextRoom, FortuneCoinRoomVoice.Clip(SiteMapNames.Room(target.Base)) };
     }
 
-    private static string ZoneName(FacilityZone zone) => zone switch
+    private static int ZoneStop(FacilityZone zone) => zone switch
     {
-        FacilityZone.LightContainment => "лёгкого содержания",
-        FacilityZone.HeavyContainment => "тяжёлого содержания",
-        FacilityZone.Entrance => "входа",
-        _ => "комплекса"
+        FacilityZone.Surface => SurfaceStop,
+        FacilityZone.LightContainment => LightStop,
+        FacilityZone.HeavyContainment => HeavyStop,
+        FacilityZone.Entrance => EntranceStop,
+        _ => FacilityStop
     };
 
-    private static string SpeakName(string name) => name.Replace("SCP-", "эс си пи ").Replace("SCP ", "эс си пи ");
-
-    private string Direction(Player viewer, Vector3 point)
+    private static int Direction(Player viewer, Vector3 point, bool withinSentence = false)
     {
         Vector3 forward = Quaternion.Euler(0, viewer.Camera.eulerAngles.y, 0) * Vector3.forward;
         Vector3 target = Vector3.ProjectOnPlane(point - viewer.Position, Vector3.up);
         float angle = Vector3.SignedAngle(forward, target, Vector3.up);
-        return text[Mathf.Abs(angle) >= 145 ? "behind you" : angle >= 39 ? "on your right" :
-            angle <= -39 ? "on your left" : "ahead of you"];
+        int direction = Mathf.Abs(angle) >= 145 ? Behind : angle >= 39 ? Right : angle <= -39 ? Left : Ahead;
+        return withinSentence ? direction + DirectionWithinSentenceOffset : direction;
     }
 
     private static bool IsTrain(Player player) => ServerPlugin.Instance?.Paravoz?.IsParavoz(player) == true;
@@ -633,11 +622,26 @@ internal sealed class FortuneCoinNavigation
         return classD != otherClassD;
     }
 
-    private static string RoleName(Player player, FortuneCoinText text)
+    private static int RoleClip(Player player)
     {
-        if (IsTrain(player)) return text["Paravoz"];
-        if (ServerPlugin.Instance?.Paravoz?.IsHunter(player) == true) return text["Paravoz Hunter"];
-        if (ServerPlugin.Instance?.Escort.IsGuard(player) == true) return text["Escort"];
-        return text[player.RoleBase.RoleName];
+        if (IsTrain(player)) return FortuneSpeech.Paravoz;
+        return player.Role switch
+        {
+            RoleTypeId.Scp049 => Scp049,
+            RoleTypeId.Scp0492 => Zombie,
+            RoleTypeId.Scp079 => Scp079,
+            RoleTypeId.Scp096 => Scp096,
+            RoleTypeId.Scp106 => Scp106,
+            RoleTypeId.Scp173 => Scp173,
+            RoleTypeId.Scp939 => Scp939,
+            RoleTypeId.Scp3114 => Scp3114,
+            _ => player.RoleBase.RoleName switch
+            {
+                "SCP-1507" => Scp1507,
+                "SCP-1507-Alpha" => Scp1507Alpha,
+                "SCP-1507-049" => Scp1507Zombie,
+                _ => UnknownScp
+            }
+        };
     }
 }
