@@ -40,7 +40,7 @@ internal sealed class EventDirector : IDisposable
     public bool Paused { get; private set; }
     public string Status => $"event={(active.Count == 0 ? "none" : string.Join(",", active.Keys.OrderBy(name => name)))}; paused={Paused}; rollback={active.Values.Sum(run => run.Scope.Count)}; gravity={gravity.Count}; chaos_used={plan?.StartedCount ?? 0}/{plan?.PlannedCount ?? 0}; next_chaos_in={(plan?.NextAt is double at ? Math.Max(0, at - RoundElapsed).ToString("0") : "none")}";
     private double RoundElapsed => Math.Max(0, Time.realtimeSinceStartup - roundStartedAt);
-    private bool AllowsFacilityEvents => mode is not (CommunityRoundMode.Paravoz or CommunityRoundMode.Blackout or CommunityRoundMode.Escort);
+    private bool AllowsFacilityEvents => mode is not (CommunityRoundMode.Paravoz or CommunityRoundMode.Blackout or CommunityRoundMode.Escort or CommunityRoundMode.HideAndSeek);
     public static IEnumerable<Player> Participants => Player.List.Where(p => !p.IsHost && !p.IsNpc && !p.IsDummy && p.IsReady);
     private static IEnumerable<Player> Alive => Participants.Where(p => p.IsAlive);
     private static bool Indoor(Room room) => room.Zone is FacilityZone.LightContainment or FacilityZone.HeavyContainment or FacilityZone.Entrance;

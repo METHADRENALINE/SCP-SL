@@ -84,10 +84,12 @@ internal sealed class BlackoutAudio : IDisposable
 
     internal void PlayOutage()
     {
-        outagePlayer = PlayClip(prefix + "power-trip", .95f, InFacility);
+        PlayPowerTrip();
         ambiencePlayer = PlayClip(prefix + "lcz", .72f,
             hub => Player.Get(hub)?.IsAlive == true && hub.GetCurrentZone() == FacilityZone.LightContainment);
     }
+
+    internal void PlayPowerTrip() => outagePlayer = PlayClip(prefix + "power-trip", .95f, InFacility);
 
     internal void PlayOpeningSpeech()
         => intrusionPlayer = PlayClip(prefix + "079-speech", .88f, HumanInFacility);

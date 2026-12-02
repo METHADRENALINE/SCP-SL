@@ -33,13 +33,18 @@ internal static class ScpAssignmentPatch
     private static bool Prefix(ref int targetScpNumber)
     {
         var plugin = ServerPlugin.Instance;
-        if (plugin?.PerkRounds?.PrepareMode() == CommunityRoundMode.Escort)
+        if (plugin == null) return true;
+        var mode = plugin.PerkRounds?.PrepareMode();
+        if (mode == CommunityRoundMode.HideAndSeek &&
+            plugin.HideAndSeek.Spawn(EventDirector.Participants.Where(p => RoleAssigner.CheckPlayer(p.ReferenceHub)).ToArray()))
+            return false;
+        if (mode == CommunityRoundMode.Escort)
         {
             plugin.Escort.Spawn(EventDirector.Participants.Where(p => RoleAssigner.CheckPlayer(p.ReferenceHub)).ToArray());
             return false;
         }
         targetScpNumber = Math.Min(targetScpNumber, 1);
-        if (plugin == null || !plugin.Config.PreferredScpRoles) return true;
+        if (!plugin.Config.PreferredScpRoles) return true;
         bool committed = false;
         try
         {

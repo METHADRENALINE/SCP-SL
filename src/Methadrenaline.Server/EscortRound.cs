@@ -187,11 +187,11 @@ internal sealed class EscortRound
 [HarmonyPatch(typeof(HumanSpawner), nameof(HumanSpawner.SpawnHumans))]
 internal static class EscortHumanSpawnPatch
 {
-    private static bool Prefix() => ServerPlugin.Instance?.Escort.Active != true;
+    private static bool Prefix() => ServerPlugin.Instance?.Escort.Active != true && ServerPlugin.Instance?.HideAndSeek.Active != true;
 }
 
 [HarmonyPatch(typeof(RoleAssigner), "CheckLateJoin")]
 internal static class EscortLateJoinPatch
 {
-    private static bool Prefix() => ServerPlugin.Instance?.Escort.Active != true;
+    private static bool Prefix() => ServerPlugin.Instance?.Escort.Active != true && ServerPlugin.Instance?.HideAndSeek.Active != true;
 }
