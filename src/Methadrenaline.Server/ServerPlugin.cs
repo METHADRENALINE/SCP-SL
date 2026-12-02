@@ -32,8 +32,9 @@ public sealed class ServerPlugin : Plugin<Config>
     internal WarheadAudio WarheadPlayback { get; } = new();
     internal SiteMapController? SiteMaps { get; private set; }
     internal FortuneCoin Coin { get; } = new();
+    internal HideAndSeekRound HideAndSeek { get; } = new();
     internal EscortRound Escort { get; } = new();
-    internal bool RestrictNavigationItems => IsParavozRound || Escort.Active || PerkRounds?.Policy.Mode == Methadrenaline.Server.Core.CommunityRoundMode.Escort;
+    internal bool RestrictNavigationItems => HideAndSeek.Active || IsParavozRound || Escort.Active || PerkRounds?.Policy.Mode == Methadrenaline.Server.Core.CommunityRoundMode.Escort;
     internal bool IsParavozRound => Paravoz?.Active == true || PerkRounds?.Policy.Mode == Methadrenaline.Server.Core.CommunityRoundMode.Paravoz;
     public override string Name => "METHADRENALINE";
     public override string Author => "Wechirok";
@@ -61,6 +62,7 @@ public sealed class ServerPlugin : Plugin<Config>
             Bracelets.Enable();
             Paravoz.Enable();
             Escort.Enable();
+            HideAndSeek.Enable();
             SiteMaps.Enable();
             Coin.Enable(Config);
             Blackout.Audio.Load(Config.BlackoutPrivateAmbienceFile, Config.BlackoutEffectsDirectory);
@@ -89,7 +91,7 @@ public sealed class ServerPlugin : Plugin<Config>
             PlayerEvents.InteractingDoor += InteractingDoor;
             PlayerEvents.UsingRadio += UsingRadio;
             PlayerEvents.ChangingRadioRange += ChangingRadioRange;
-            Logger.Info($"[METHADRENALINE] Enabled: preferences={Config.PreferredScpRoles}, maximum SCPs=1, radios={Config.RadiosForHumans}, events={Config.EventsEnabled}, chaos=1-2 bundles/round, chaos notifications=off; modes=Vanilla (almost)/Perks/Paravoz/Blackout/Escort; radios=infinite; random_grenades=off.");
+            Logger.Info($"[METHADRENALINE] Enabled: preferences={Config.PreferredScpRoles}, maximum SCPs=1, radios={Config.RadiosForHumans}, events={Config.EventsEnabled}, chaos=1-2 bundles/round, chaos notifications=off; modes=Vanilla (almost)/Paravoz/Blackout/Escort/Hide and Seek; radios=infinite; random_grenades=off.");
         }
         catch
         {
@@ -127,6 +129,7 @@ public sealed class ServerPlugin : Plugin<Config>
         SiteMaps?.Dispose();
         SiteMaps = null;
         Coin.Dispose();
+        HideAndSeek.Disable();
         Escort.Disable();
         Paravoz?.Dispose();
         Paravoz = null;
@@ -149,6 +152,7 @@ public sealed class ServerPlugin : Plugin<Config>
         if (mode == Methadrenaline.Server.Core.CommunityRoundMode.Paravoz) Paravoz!.BeginRound();
         if (mode == Methadrenaline.Server.Core.CommunityRoundMode.Blackout) Blackout.Begin();
         if (mode == Methadrenaline.Server.Core.CommunityRoundMode.Escort) Paravoz!.RemoveSurfacePasses();
+        if (mode == Methadrenaline.Server.Core.CommunityRoundMode.HideAndSeek) return;
         ConfigureRespawns();
         var loot = SiteMaps!.PlanSpawns(!RestrictNavigationItems);
         SiteMaps.BeginRound(loot.Maps);
@@ -174,6 +178,7 @@ public sealed class ServerPlugin : Plugin<Config>
 
     private void ResetRound(bool keepBlackoutAnnouncementsMuted)
     {
+        HideAndSeek.Reset();
         Escort.Reset();
         Director.Reset();
         Blackout.Reset(keepBlackoutAnnouncementsMuted);
@@ -186,7 +191,7 @@ public sealed class ServerPlugin : Plugin<Config>
     private void DecontaminationStarting(LczDecontaminationStartingEventArgs _) => Director.Stop();
     private void WarheadStarting(LabApi.Events.Arguments.WarheadEvents.WarheadStartingEventArgs ev)
     {
-        if (ev.IsAutomatic && IsParavozRound)
+        if (HideAndSeek.Active || ev.IsAutomatic && IsParavozRound)
         {
             ev.IsAllowed = false;
             return;
@@ -242,6 +247,7 @@ public sealed class ServerPlugin : Plugin<Config>
         Timing.CallDelayed(0.25f, () =>
         {
             if (Instance != this || !player.GameObject || !player.IsHuman || player.IsTutorial || player.LifeId != life || player.IsHost) return;
+            if (HideAndSeek.Active) return;
             if (Escort.Active && Escort.IsPrisoner(BraceletController.Life(player))) return;
             if ((player.IsNpc || player.IsDummy) && !Blackout.Active) return;
             if (Paravoz?.IsParavoz(player) == true) return;
@@ -329,7 +335,16 @@ public sealed class CommunityCommand : ICommand
                 }
                 if (arguments.Count == 3 && arguments.Array![arguments.Offset + 1].Equals("next", StringComparison.OrdinalIgnoreCase) &&
                     Enum.TryParse<Methadrenaline.Server.Core.CommunityRoundMode>(arguments.Array[arguments.Offset + 2], true, out var nextMode) && Enum.IsDefined(typeof(Methadrenaline.Server.Core.CommunityRoundMode), nextMode))
-                { if (nextMode == Methadrenaline.Server.Core.CommunityRoundMode.Escort && EventDirector.Participants.Count() < Methadrenaline.Server.Core.ModeVotePolicy.EscortMinimum) { response = "Escort requires at least three players."; return false; } plugin.PerkRounds!.NextMode = nextMode; response = "Next round mode: " + nextMode; return true; }
+                {
+                    int players = EventDirector.Participants.Count();
+                    if (nextMode == Methadrenaline.Server.Core.CommunityRoundMode.Escort && players < Methadrenaline.Server.Core.ModeVotePolicy.EscortMinimum)
+                    { response = "Escort requires at least three players."; return false; }
+                    if (nextMode == Methadrenaline.Server.Core.CommunityRoundMode.HideAndSeek && players < Methadrenaline.Server.Core.ModeVotePolicy.MinimumPlayers)
+                    { response = "Hide and Seek requires at least two players."; return false; }
+                    plugin.PerkRounds!.NextMode = nextMode;
+                    response = "Next round mode: " + nextMode;
+                    return true;
+                }
                 response = plugin.Paravoz!.Status + "; next=" + (plugin.PerkRounds!.NextMode?.ToString() ?? "random"); return true;
             case "grenade":
                 if (!Round.IsRoundInProgress) { response = "An active round is required."; return false; }

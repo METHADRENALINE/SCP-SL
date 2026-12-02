@@ -35,6 +35,7 @@ public sealed class ModeVoteTests
     }
 
     [Theory]
+    [InlineData(CommunityRoundMode.HideAndSeek)]
     [InlineData(CommunityRoundMode.Escort)]
     [InlineData(CommunityRoundMode.Paravoz)]
     public void ForbiddenModesSkipSecondBallotAndCannotEnableArcade(CommunityRoundMode mode)
@@ -162,7 +163,7 @@ public sealed class ModeVoteTests
         Assert.True(policy.Open);
         Assert.Equal(135, policy.Deadline);
         Assert.True(Guid.TryParseExact(policy.PollId, "D", out _));
-        Assert.Equal(new[] { CommunityRoundMode.Plain, CommunityRoundMode.Paravoz, CommunityRoundMode.Blackout }, policy.Available);
+        Assert.Equal(new[] { CommunityRoundMode.Plain, CommunityRoundMode.Paravoz, CommunityRoundMode.Blackout, CommunityRoundMode.HideAndSeek }, policy.Available);
     }
 
     [Theory]
@@ -190,8 +191,8 @@ public sealed class ModeVoteTests
         Assert.Equal("closed", policy.Vote(policy.PollId, "123", CommunityRoundMode.Escort, 103));
         Assert.Equal("accepted", policy.Vote(policy.PollId, "123", CommunityRoundMode.Blackout, 103));
         Assert.Equal(CommunityRoundMode.Blackout, policy.Finish(_ => 0));
-        Assert.Equal(CommunityRoundMode.Escort, Lobby(3).Finish(n => n - 1));
-        Assert.Equal(CommunityRoundMode.Blackout, Lobby(2).Finish(n => n - 1));
+        Assert.Equal(CommunityRoundMode.HideAndSeek, Lobby(3).Finish(n => n - 1));
+        Assert.Equal(CommunityRoundMode.HideAndSeek, Lobby(2).Finish(n => n - 1));
     }
 
     [Fact]
@@ -259,10 +260,11 @@ public sealed class ModeVoteTests
     [InlineData(0, CommunityRoundMode.Plain)]
     [InlineData(1, CommunityRoundMode.Paravoz)]
     [InlineData(2, CommunityRoundMode.Blackout)]
+    [InlineData(3, CommunityRoundMode.HideAndSeek)]
     public void NoVotesDrawsFromAllAvailableModes(int index, CommunityRoundMode expected)
     {
         var policy = Lobby();
-        policy.Tick(2, true, 130, count => { Assert.Equal(3, count); return index; });
+        policy.Tick(2, true, 130, count => { Assert.Equal(4, count); return index; });
         Assert.Equal(expected, policy.Selected);
     }
 

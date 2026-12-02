@@ -56,11 +56,15 @@ internal sealed class ParavozController : IDisposable
     internal bool Active { get; private set; }
     internal ParavozWinner Result { get; private set; }
     internal ParavozPolicy Policy => policy;
-    internal ParavozVoice Voice { get; }
+    internal VoicePacketProcessor Voice { get; }
     internal ParavozAbilities Abilities { get; } = new();
     internal ParavozBoundaries Boundaries { get; } = new();
     internal ParavozPresentation Presentation { get; } = new();
-    internal ParavozController() => Voice = new ParavozVoice(this);
+    internal ParavozController() => Voice = new VoicePacketProcessor("Paravoz", IsParavoz, () =>
+    {
+        var dsp = new ParavozVoiceDsp();
+        return (dsp.Process, dsp.Reset);
+    });
     internal Door? IsolationDoor => isolationDoor;
     internal Player? WaitingCarrier => Active && isolation != null && Player.Get(initialCarrier) is { IsAlive: true } player ? player : null;
     internal string WaitingHud(Player viewer)

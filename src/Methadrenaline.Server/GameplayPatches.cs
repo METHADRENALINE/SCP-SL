@@ -24,14 +24,14 @@ internal static class ParavozAutomaticWarheadPatch
         yield return AccessTools.Method(typeof(DeadmanSwitch), nameof(DeadmanSwitch.InitiateProtocol));
     }
 
-    private static bool Prefix() => ServerPlugin.Instance?.IsParavozRound != true;
+    private static bool Prefix() => ServerPlugin.Instance?.IsParavozRound != true && ServerPlugin.Instance?.HideAndSeek.Active != true;
 }
 
 [HarmonyPatch(typeof(DecontaminationController), "set_DecontaminationOverride")]
 internal static class ParavozDecontaminationPatch
 {
     private static bool Prefix(DecontaminationController.DecontaminationStatus value)
-        => value == DecontaminationController.DecontaminationStatus.Disabled || ServerPlugin.Instance?.Paravoz?.Active != true;
+        => value == DecontaminationController.DecontaminationStatus.Disabled || (ServerPlugin.Instance?.Paravoz?.Active != true && ServerPlugin.Instance?.HideAndSeek.Active != true);
 }
 
 [HarmonyPatch(typeof(NativeRadio), nameof(NativeRadio.OnAdded))]
@@ -80,7 +80,8 @@ internal static class ParavozRoleColorPatch
 {
     private static void Postfix(Player __0, ref string __result)
     {
-        if (ServerPlugin.Instance?.Paravoz?.IsParavoz(__0) == true) __result = ParavozRoleDisplayPatch.Color;
+        if (ServerPlugin.Instance?.HideAndSeek.IsHunter(__0) == true) __result = "#459CFF";
+        else if (ServerPlugin.Instance?.Paravoz?.IsParavoz(__0) == true) __result = ParavozRoleDisplayPatch.Color;
     }
 }
 

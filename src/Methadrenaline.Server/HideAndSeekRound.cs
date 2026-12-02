@@ -1,0 +1,432 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using CustomPlayerEffects;
+using InventorySystem;
+using InventorySystem.Items.Pickups;
+using InventorySystem.Items.Scp1509;
+using InventorySystem.Items.ThrowableProjectiles;
+using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Arguments.ServerEvents;
+using LabApi.Events.Handlers;
+using LabApi.Features.Wrappers;
+using MEC;
+using Methadrenaline.Server.Core;
+using PlayerRoles;
+using PlayerRoles.FirstPersonControl;
+using RueI.API;
+using RueI.API.Elements;
+using UnityEngine;
+using Random = UnityEngine.Random;
+
+namespace Methadrenaline.Server;
+
+internal sealed class HideAndSeekRound
+{
+    private sealed class WallMovement(Player player)
+    {
+        internal readonly Vector3 Gravity = player.Gravity;
+        internal bool Climbing;
+
+        internal void Restore(Player player)
+        {
+            if (Climbing) player.Gravity = Gravity;
+            Climbing = false;
+        }
+    }
+
+    private sealed class Hider(Player player)
+    {
+        internal readonly int Life = player.LifeId;
+        internal readonly Vector3 Scale = player.Scale;
+        internal readonly PlayerInfoArea Info = player.InfoArea;
+        internal readonly WallMovement Movement = new(player);
+        internal NightVision? Vision;
+        internal bool Hit;
+    }
+    private const float CupScale = .15f;
+    private const byte NightVisionIntensity = 100;
+    private readonly Dictionary<Player, Hider> hiders = new();
+    private readonly HashSet<ushort> issuedFlashes = new();
+    private readonly HideAndSeekSignals signals = new();
+    private readonly Tag timerTag = new("methadrenaline.hide.timer");
+    private readonly HashSet<Player> viewers = new();
+    private HideAndSeekArena? planned, arena;
+    private HideAndSeekClock? clock;
+    private Player? hunter;
+    private WallMovement? hunterMovement;
+    private int hunterLife;
+    private Vector3 tower;
+    private ushort hatSerial;
+    private (Inventory Inventory, ItemType Type)? loadoutGrant;
+    private LightSourceToy? lamp;
+    private RoundSummary.LeadingTeam? winner;
+    private float nextTick;
+    internal HideAndSeekRound() => Voice = new VoicePacketProcessor("Hide and Seek", IsHider, () =>
+    {
+        var dsp = new HiderVoicePitch();
+        return (dsp.Process, dsp.Reset);
+    });
+
+    internal VoicePacketProcessor Voice { get; }
+    internal bool Active => arena != null;
+    internal bool Hunting => clock?.Hunting == true;
+    internal bool IsHunter(Player? player) => player != null && player == hunter && player.Role == RoleTypeId.NtfPrivate && player.LifeId == hunterLife;
+
+    private bool IsHider(Player player) => player.Role == RoleTypeId.ClassD &&
+        hiders.TryGetValue(player, out var hider) && hider.Life == player.LifeId;
+
+    internal void Enable()
+    {
+        ServerEvents.RoundEndingConditionsCheck += CheckEnding;
+        ServerEvents.RoundEnding += Ending;
+        ServerEvents.WaveRespawning += Respawning;
+        PlayerEvents.ChangingRole += ChangingRole;
+        PlayerRoleManager.OnServerRoleSet += LeavingRole;
+        PlayerEvents.Left += Left;
+        PlayerEvents.Cuffing += Cuffing;
+        PlayerEvents.InteractingElevator += Elevator;
+        PlayerEvents.DroppingItem += Dropping;
+        PlayerEvents.PickingUpItem += PickingUp;
+        PlayerEvents.PickingUpScp330 += Candy;
+        PlayerEvents.Hurting += Hurting;
+        PlayerEvents.Hurt += Hurt;
+        PlayerEvents.Scp1509Resurrecting += Resurrecting;
+        ItemPickupBase.OnPickupAdded += PickupAdded;
+    }
+
+    internal bool Plan()
+    {
+        if (planned != null || Active) return true;
+        if (!PlayerRoleLoader.AllRoles.TryGetValue(RoleTypeId.Tutorial, out var template) ||
+            template is not IFpcRole { SpawnpointHandler: { } spawn } ||
+            !spawn.TryGetSpawnpoint(out tower, out _))
+        {
+            LabApi.Features.Console.Logger.Warn("[METHADRENALINE] Tutorial tower spawn missing; running Vanilla.");
+            return false;
+        }
+        try { planned = new HideAndSeekArena(); }
+        catch (InvalidOperationException error)
+        {
+            LabApi.Features.Console.Logger.Warn("[METHADRENALINE] " + error.Message + " Running Vanilla.");
+            return false;
+        }
+        return true;
+    }
+
+    internal bool Spawn(Player[] players)
+    {
+        if (Active) return true;
+        if (players.Length < 2 || !Plan()) return false;
+        arena = planned!;
+        planned = null;
+        hunter = players[Random.Range(0, players.Length)];
+        hunter.SetRole(RoleTypeId.NtfPrivate, RoleChangeReason.RoundStart, RoleSpawnFlags.None);
+        hunterLife = hunter.LifeId;
+        hunterMovement = new WallMovement(hunter);
+        hunter.Position = tower;
+        hunter.ClearInventory();
+        hunter.CurrentItem = GrantStartingItem(hunter, ItemType.SCP1509);
+        foreach (var player in players)
+        {
+            if (player == hunter) continue;
+            player.SetRole(RoleTypeId.ClassD, RoleChangeReason.RoundStart, RoleSpawnFlags.None);
+            player.ClearInventory();
+            hiders.Add(player, new Hider(player));
+            if (GrantStartingItem(player, ItemType.GrenadeFlash) is { } flash)
+                issuedFlashes.Add(flash.Serial);
+            player.Scale = Vector3.one * CupScale;
+            player.InfoArea = (PlayerInfoArea)0;
+            player.Position = arena.RandomFloor() + Vector3.up * .25f;
+        }
+        var round = arena;
+        Timing.CallDelayed(0, () => { if (round == arena) Begin(); });
+        return true;
+    }
+
+    private void Begin()
+    {
+        if (arena == null || clock != null) return;
+        try { PrepareHunt(); }
+        catch (Exception error)
+        {
+            LabApi.Features.Console.Logger.Error("[METHADRENALINE] Hide and Seek setup failed: " + error);
+            Finish(RoundSummary.LeadingTeam.Draw);
+        }
+    }
+
+    private void PrepareHunt()
+    {
+        arena!.Prepare();
+        var hat = Pickup.Create(ItemType.SCP268, arena.RandomFloor() + Vector3.up * .18f);
+        hatSerial = (hat ?? throw new InvalidOperationException("SCP-268 pickup unavailable.")).Serial;
+        signals.Load();
+        clock = new HideAndSeekClock(Time.realtimeSinceStartup);
+        foreach (var player in hiders.Keys.Concat(new[] { hunter! }))
+        {
+            if (player.IsDestroyed || player.IsDummy || player.IsNpc) continue;
+            viewers.Add(player);
+            RueDisplay.Get(player).Show(timerTag, new DynamicElement(100, () => Timer(player))
+                { UpdateInterval = TimeSpan.FromSeconds(.5) });
+        }
+        StaticUnityMethods.OnFixedUpdate += Tick;
+    }
+
+    private string Timer(Player viewer)
+    {
+        if (clock == null || winner.HasValue || !viewer.IsAlive) return "";
+        string template = Hunting ? "Hunt · {0} s"
+            : IsHunter(viewer) ? "Wait… · {0} s" : "Hide · {0} s";
+        var label = Localizer.Text(viewer.ReferenceHub, template);
+        return "<align=left><size=25>" + string.Format(label, Math.Max(0, (int)Math.Ceiling(clock.Deadline - Time.realtimeSinceStartup))) + "</size></align>";
+    }
+
+    private void Tick()
+    {
+        float now = Time.realtimeSinceStartup;
+        if (arena == null || clock == null || now < nextTick) return;
+        nextTick = now + .1f;
+        if (winner.HasValue) return;
+        if (hunter == null || hunter.IsDestroyed || !IsHunter(hunter) || !hunter.IsAlive)
+        { Finish(hiders.Count > 0 ? RoundSummary.LeadingTeam.ChaosInsurgency : RoundSummary.LeadingTeam.Draw); return; }
+        if (hiders.Count == 0) { Finish(RoundSummary.LeadingTeam.FacilityForces); return; }
+        if (clock.StartHunt(now))
+        {
+            hunter.Position = arena.RandomFloor() + Vector3.up;
+            arena.CutPower();
+            foreach (var pair in hiders)
+            {
+                if (pair.Key.IsDestroyed || !pair.Key.IsAlive ||
+                    pair.Key.GetEffect<NightVision>() is not { IsEnabled: false } vision) continue;
+                vision.ServerSetState(NightVisionIntensity);
+                pair.Value.Vision = vision;
+            }
+            var eye = hunter.Camera;
+            lamp = LightSourceToy.Create(eye.position, eye.rotation, null, networkSpawn: false);
+            lamp.Type = LightType.Spot;
+            lamp.SpotAngle = 90;
+            lamp.InnerSpotAngle = 55;
+            lamp.Range = 32;
+            lamp.Intensity = 7;
+            lamp.ShadowType = LightShadows.None;
+            lamp.IsStatic = false;
+            lamp.SyncInterval = .1f;
+            lamp.Spawn();
+        }
+        if (Hunting && now >= clock.Deadline) { Finish(RoundSummary.LeadingTeam.ChaosInsurgency); return; }
+        if (Hunting)
+        {
+            if (hunter.Room?.Zone != arena.Zone) hunter.Position = arena.RandomFloor() + Vector3.up;
+            if (hunterMovement != null) Crawl(hunter, hunterMovement);
+            if (lamp != null)
+            {
+                lamp.Position = hunter.Camera.position + hunter.Camera.forward * .25f;
+                lamp.Rotation = hunter.Camera.rotation;
+            }
+        }
+        else
+        {
+            Vector3 offset = hunter.Position - tower;
+            if (Mathf.Abs(offset.x) > 7f || Mathf.Abs(offset.z) > 7f || offset.y < -1f || offset.y > 4f)
+                hunter.Position = tower;
+        }
+        bool call = clock.SignalDue(now);
+        foreach (var pair in hiders)
+        {
+            var player = pair.Key;
+            if (player.IsDestroyed || !player.IsAlive || player.LifeId != pair.Value.Life) continue;
+            if (player.Room is not { } room || room.Zone != arena.Zone || room.Name == MapGeneration.RoomName.Pocket) player.Position = arena.RandomFloor() + Vector3.up * .25f;
+            Crawl(player, pair.Value.Movement);
+            if (call) signals.Play(player, hunter);
+        }
+        signals.Update();
+    }
+
+    private static void Crawl(Player player, WallMovement state)
+    {
+        var eye = player.Camera;
+        var forward = Vector3.ProjectOnPlane(eye.forward, Vector3.up).normalized;
+        bool onWall = Physics.Raycast(eye.position, forward, out var hit, .5f, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore)
+            && Mathf.Abs(hit.normal.y) < .25f;
+        if (!onWall)
+        {
+            state.Restore(player);
+            return;
+        }
+        float targetSpeed = Mathf.Abs(eye.forward.y) < .18f ? 0f : Mathf.Sign(eye.forward.y) * 1.3f;
+        float acceleration = Mathf.Clamp(Mathf.Round((targetSpeed - player.Velocity.y) * 6), -10, 10);
+        var gravity = Vector3.up * acceleration;
+        const float lift = .16f;
+        if (targetSpeed > 0 && (!state.Climbing || player.Gravity.y <= 0) &&
+            player.RoleBase is IFpcRole role && role.FpcModule.IsGrounded &&
+            role.FpcModule.CharController is { } capsule)
+        {
+            float radius = capsule.radius * Mathf.Max(player.Scale.x, player.Scale.z);
+            float top = Mathf.Max(0, capsule.height * player.Scale.y / 2 - radius);
+            Vector3 upperSphere = capsule.transform.TransformPoint(capsule.center) + Vector3.up * top;
+            if (!Physics.SphereCast(upperSphere, radius * .9f, Vector3.up, out _, lift,
+                    FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore))
+                player.Position += Vector3.up * lift;
+        }
+        state.Climbing = true;
+        if ((player.Gravity - gravity).sqrMagnitude > .01f) player.Gravity = gravity;
+    }
+
+    private void Finish(RoundSummary.LeadingTeam team)
+    {
+        winner = team;
+        if (!Round.IsLocked) Round.End(force: true);
+    }
+
+    private void CheckEnding(RoundEndingConditionsCheckEventArgs ev)
+    {
+        if (Active) ev.CanEnd = winner.HasValue && !Round.IsLocked;
+    }
+    private void Ending(RoundEndingEventArgs ev)
+    {
+        if (!Active) return;
+        if (winner is { } team) ev.LeadingTeam = team;
+        else ev.IsAllowed = false;
+    }
+
+    private void Hurting(PlayerHurtingEventArgs ev)
+    {
+        if (!Active || !ev.IsAllowed) return;
+        if (Hunting && !winner.HasValue && Time.realtimeSinceStartup < clock!.Deadline &&
+            hiders.TryGetValue(ev.Player, out var hider) && IsHunter(ev.Attacker) && ev.DamageHandler is Scp1509DamageHandler blade)
+        {
+            blade.Damage = hider.Hit ? ev.Player.Health + ev.Player.ArtificialHealth + 1 : ev.Player.Health / 2;
+            return;
+        }
+        ev.IsAllowed = false;
+    }
+
+    private void Hurt(PlayerHurtEventArgs ev)
+    {
+        if (ev.DamageHandler is Scp1509DamageHandler { DealtHealthDamage: > 0 } &&
+            hiders.TryGetValue(ev.Player, out var hider)) hider.Hit = true;
+    }
+
+    private void ChangingRole(PlayerChangingRoleEventArgs ev)
+    {
+        if (Active && ev.ChangeReason is RoleChangeReason.Respawn or RoleChangeReason.RespawnMiniwave
+            or RoleChangeReason.LateJoin or RoleChangeReason.Revived or RoleChangeReason.Resurrected)
+            ev.IsAllowed = false;
+    }
+    private void LeavingRole(ReferenceHub hub, RoleTypeId next, RoleChangeReason reason)
+    {
+        if (Active && Player.Get(hub) is { } player) Forget(player);
+    }
+    private void Left(PlayerLeftEventArgs ev)
+    {
+        Forget(ev.Player);
+        if (ev.Player == hunter) hunter = null;
+    }
+    private void Forget(Player player)
+    {
+        if (player == hunter && hunterMovement != null)
+        {
+            if (!player.IsDestroyed) hunterMovement.Restore(player);
+            hunterMovement = null;
+        }
+        if (hiders.TryGetValue(player, out var state))
+        {
+            hiders.Remove(player);
+            Voice.Forget(player.NetworkId);
+            if (!player.IsDestroyed)
+            {
+                player.Scale = state.Scale;
+                player.InfoArea = state.Info;
+                state.Movement.Restore(player);
+                if (state.Vision?.Intensity == NightVisionIntensity) state.Vision.ServerDisable();
+            }
+        }
+        if (viewers.Remove(player) && !player.IsDestroyed) RueDisplay.Get(player).Remove(timerTag);
+    }
+    private void Dropping(PlayerDroppingItemEventArgs ev)
+    {
+        if (IsHunter(ev.Player) || Active && issuedFlashes.Contains(ev.Item.Serial))
+            ev.IsAllowed = false;
+    }
+    private void Cuffing(PlayerCuffingEventArgs ev) { if (Active) ev.IsAllowed = false; }
+    private void Elevator(PlayerInteractingElevatorEventArgs ev) { if (Active) ev.IsAllowed = false; }
+    private void Respawning(WaveRespawningEventArgs ev) { if (Active) ev.IsAllowed = false; }
+    private void Candy(PlayerPickingUpScp330EventArgs ev) { if (Active) ev.IsAllowed = false; }
+    private void PickingUp(PlayerPickingUpItemEventArgs ev)
+    {
+        if (Active && (!hiders.ContainsKey(ev.Player) || ev.Pickup.Type != ItemType.SCP268 || ev.Pickup.Serial != hatSerial))
+            ev.IsAllowed = false;
+    }
+    private void Resurrecting(PlayerScp1509ResurrectingEventArgs ev) { if (Active) ev.IsAllowed = false; }
+
+    private Item? GrantStartingItem(Player player, ItemType type)
+    {
+        loadoutGrant = (player.Inventory, type);
+        try { return player.AddItem(type); }
+        finally { loadoutGrant = null; }
+    }
+
+    internal bool AllowsItem(Inventory owner, ItemType type, ushort serial)
+    {
+        if (!Active) return true;
+        if (loadoutGrant is { } grant && owner == grant.Inventory && type == grant.Type) return true;
+        return type == ItemType.SCP268 && hatSerial != 0 && serial == hatSerial &&
+            Player.Get(owner.gameObject) is { } player && hiders.ContainsKey(player);
+    }
+
+    private void PickupAdded(ItemPickupBase native)
+    {
+        if (arena == null) return;
+        var round = arena;
+        Timing.CallDelayed(0, () =>
+        {
+            if (arena != round || !native || native.Info.Serial == hatSerial && native.Info.ItemId == ItemType.SCP268) return;
+            if (native is FlashbangGrenade { TargetTime: > 0 } && issuedFlashes.Contains(native.Info.Serial)) return;
+            var pickup = Pickup.Get(native);
+            if (pickup.IsSpawned && !pickup.IsDestroyed) pickup.Destroy();
+        });
+    }
+
+    internal void Reset()
+    {
+        StaticUnityMethods.OnFixedUpdate -= Tick;
+        clock = null;
+        winner = null;
+        foreach (var player in hiders.Keys.ToArray()) Forget(player);
+        foreach (var player in viewers.ToArray()) Forget(player);
+        if (hunter != null) Forget(hunter);
+        if (lamp != null && !lamp.IsDestroyed) lamp.Destroy();
+        lamp = null;
+        signals.Stop();
+        Voice.Reset();
+        planned = null;
+        var previous = arena;
+        arena = null;
+        previous?.Restore();
+        hunter = null;
+        hatSerial = 0;
+        issuedFlashes.Clear();
+        nextTick = 0;
+    }
+
+    internal void Disable()
+    {
+        ServerEvents.RoundEndingConditionsCheck -= CheckEnding;
+        ServerEvents.RoundEnding -= Ending;
+        ServerEvents.WaveRespawning -= Respawning;
+        PlayerEvents.ChangingRole -= ChangingRole;
+        PlayerRoleManager.OnServerRoleSet -= LeavingRole;
+        PlayerEvents.Left -= Left;
+        PlayerEvents.Cuffing -= Cuffing;
+        PlayerEvents.InteractingElevator -= Elevator;
+        PlayerEvents.DroppingItem -= Dropping;
+        PlayerEvents.PickingUpItem -= PickingUp;
+        PlayerEvents.PickingUpScp330 -= Candy;
+        PlayerEvents.Hurting -= Hurting;
+        PlayerEvents.Hurt -= Hurt;
+        PlayerEvents.Scp1509Resurrecting -= Resurrecting;
+        ItemPickupBase.OnPickupAdded -= PickupAdded;
+        Reset();
+        signals.Dispose();
+    }
+}

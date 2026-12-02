@@ -157,14 +157,22 @@ internal sealed class BlackoutRound
 internal static class BlackoutLightsPatch
 {
     private static void Prefix(RoomLightController __instance, ref bool __0)
-        => ServerPlugin.Instance?.Blackout.HoldDark(__instance, ref __0);
+    {
+        if (ServerPlugin.Instance?.HideAndSeek.Hunting == true) __0 = false;
+        else ServerPlugin.Instance?.Blackout.HoldDark(__instance, ref __0);
+    }
 }
 
 [HarmonyPatch(typeof(InventoryExtensions), nameof(InventoryExtensions.ServerAddItem))]
 internal static class BlackoutRadioGrantPatch
 {
-    private static bool Prefix(ItemType type)
-        => type != ItemType.Radio || ServerPlugin.Instance?.Blackout.Active != true;
+    private static bool Prefix(Inventory inv, ItemType type, ushort itemSerial, ItemPickupBase pickup)
+    {
+        var plugin = ServerPlugin.Instance;
+        if (plugin == null) return true;
+        return (type != ItemType.Radio || !plugin.Blackout.Active) &&
+            plugin.HideAndSeek.AllowsItem(inv, type, pickup ? pickup.Info.Serial : itemSerial);
+    }
 }
 
 [HarmonyPatch]
@@ -177,5 +185,5 @@ internal static class BlackoutTeslaPatch
         yield return AccessTools.Method(typeof(TeslaGate), nameof(TeslaGate.RpcInstantBurst));
     }
 
-    private static bool Prefix() => !BlackoutWarnings.Muted;
+    private static bool Prefix() => !BlackoutWarnings.Muted && ServerPlugin.Instance?.HideAndSeek.Active != true;
 }

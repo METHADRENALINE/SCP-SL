@@ -63,8 +63,11 @@ internal sealed class PerkRoundController : IDisposable
             !NextMode.HasValue && ModeVotePolicy.AllowsPerks(mode) && random.Next(2) == 1);
         if (mode == CommunityRoundMode.Perks) mode = CommunityRoundMode.Plain;
         NextMode = null;
-        if (mode == CommunityRoundMode.Paravoz && count < 2 ||
+        if (mode == CommunityRoundMode.HideAndSeek && EventDirector.Participants.Count(p => PlayerRoles.RoleAssign.RoleAssigner.CheckPlayer(p.ReferenceHub)) < 2 ||
+            mode == CommunityRoundMode.Paravoz && count < 2 ||
             mode == CommunityRoundMode.Escort && EventDirector.Participants.Count(p => PlayerRoles.RoleAssign.RoleAssigner.CheckPlayer(p.ReferenceHub)) < ModeVotePolicy.EscortMinimum)
+            mode = CommunityRoundMode.Plain;
+        if (mode == CommunityRoundMode.HideAndSeek && ServerPlugin.Instance?.HideAndSeek.Plan() != true)
             mode = CommunityRoundMode.Plain;
         prepared = mode;
         return mode;

@@ -26,9 +26,9 @@ public sealed class ModeVotePolicy
     public static bool AllowsPerks(CommunityRoundMode mode) => mode is CommunityRoundMode.Plain or CommunityRoundMode.Blackout;
 
     private static CommunityRoundMode[] Eligible(int players) => players >= EscortMinimum
-        ? new[] { CommunityRoundMode.Plain, CommunityRoundMode.Paravoz, CommunityRoundMode.Blackout, CommunityRoundMode.Escort }
+        ? new[] { CommunityRoundMode.Plain, CommunityRoundMode.Paravoz, CommunityRoundMode.Blackout, CommunityRoundMode.Escort, CommunityRoundMode.HideAndSeek }
         : players >= MinimumPlayers
-        ? new[] { CommunityRoundMode.Plain, CommunityRoundMode.Paravoz, CommunityRoundMode.Blackout }
+        ? new[] { CommunityRoundMode.Plain, CommunityRoundMode.Paravoz, CommunityRoundMode.Blackout, CommunityRoundMode.HideAndSeek }
         : new[] { CommunityRoundMode.Plain, CommunityRoundMode.Blackout };
 
     internal static CommunityRoundMode RandomMode(int players, Func<int, int> random)
@@ -49,7 +49,7 @@ public sealed class ModeVotePolicy
                 votes.Remove(voter);
 
         if (Selected == CommunityRoundMode.Escort && Players < EscortMinimum ||
-            Selected == CommunityRoundMode.Paravoz && Players < MinimumPlayers)
+            (Selected == CommunityRoundMode.Paravoz || Selected == CommunityRoundMode.HideAndSeek) && Players < MinimumPlayers)
         {
             Reset();
             InLobby = true;
@@ -159,7 +159,7 @@ public sealed class ModeVotePolicy
     public static string Id(CommunityRoundMode mode) => mode.ToString().ToLowerInvariant();
     public static string Label(CommunityRoundMode mode, bool withPerks = false)
     {
-        string name = mode == CommunityRoundMode.Plain ? "Vanilla (almost)" : mode.ToString();
+        string name = mode == CommunityRoundMode.Plain ? "Vanilla (almost)" : mode == CommunityRoundMode.HideAndSeek ? "Hide and Seek" : mode.ToString();
         return withPerks && AllowsPerks(mode) ? name + " + perks" : name;
     }
     public static bool TryMode(string? value, out CommunityRoundMode mode)
@@ -169,6 +169,7 @@ public sealed class ModeVotePolicy
         {
             case "plain": return true;
             case "perks": mode = CommunityRoundMode.Perks; return true;
+            case "hideandseek": mode = CommunityRoundMode.HideAndSeek; return true;
             case "escort": mode = CommunityRoundMode.Escort; return true;
             case "blackout": mode = CommunityRoundMode.Blackout; return true;
             case "paravoz": mode = CommunityRoundMode.Paravoz; return true;

@@ -2,7 +2,7 @@ using System;
 
 namespace Methadrenaline.Server.Core;
 
-public enum CommunityRoundMode { Plain, Perks, Paravoz, Blackout, Escort }
+public enum CommunityRoundMode { Plain, Perks, Paravoz, Blackout, Escort, HideAndSeek }
 
 public sealed class PerkRoundPolicy
 {
@@ -13,6 +13,7 @@ public sealed class PerkRoundPolicy
     public bool? HasPerks { get; private set; }
     public string Message => Mode switch
     {
+        CommunityRoundMode.HideAndSeek => ModeVotePolicy.Label(CommunityRoundMode.HideAndSeek),
         CommunityRoundMode.Escort => "Escort",
         CommunityRoundMode.Blackout => ModeVotePolicy.Label(CommunityRoundMode.Blackout, HasPerks == true),
         CommunityRoundMode.Paravoz => ParavozMessage,
