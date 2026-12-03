@@ -36,12 +36,12 @@ internal sealed class HideAndSeekSignals
         }
     }
 
-    internal void Play(Player source, Player hunter)
+    internal void Play(Player source, Func<Player?, bool> isActiveHunter)
     {
         if (!AudioClipStorage.AudioClips.ContainsKey(clip)) return;
         var audio = AudioPlayer.Create(clip + "-" + source.NetworkId, destroyWhenAllClipsPlayed: false,
-            sendSoundGlobally: false, condition: hub => hub == hunter.ReferenceHub && !source.IsDestroyed &&
-                !hunter.IsDestroyed && hunter.IsAlive && source.IsAlive && (hunter.Position - source.Position).sqrMagnitude <= AudibleRadius * AudibleRadius);
+            sendSoundGlobally: false, condition: hub => Player.Get(hub) is { } hunter && isActiveHunter(hunter) &&
+                !source.IsDestroyed && source.IsAlive && (hunter.Position - source.Position).sqrMagnitude <= AudibleRadius * AudibleRadius);
         if (audio == null) return;
         var speaker = audio.AddSpeaker("hider", source.Camera.position, volume: 1f, isSpatial: true, minDistance: FullVolumeRadius, maxDistance: AudibleRadius);
         if (speaker == null) { audio.Destroy(); return; }

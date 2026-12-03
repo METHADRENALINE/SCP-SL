@@ -21,6 +21,13 @@ internal sealed class HideAndSeekArena
     private DecontaminationController.DecontaminationStatus oldDecon;
     private double oldStart;
     internal FacilityZone Zone { get; }
+    internal int HuntSeconds => Zone switch
+    {
+        FacilityZone.LightContainment => 9 * 60,
+        FacilityZone.HeavyContainment => 13 * 60,
+        FacilityZone.Entrance => 7 * 60,
+        _ => throw new InvalidOperationException("Unsupported Hide and Seek zone.")
+    };
 
     internal HideAndSeekArena()
     {

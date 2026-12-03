@@ -5,24 +5,39 @@ namespace Methadrenaline.Server.Tests;
 
 public sealed class HideAndSeekTests
 {
-    [Fact]
-    public void SignalsFireOnceEveryThirtySecondsDuringTheSevenMinuteHunt()
+    [Theory]
+    [InlineData(7 * 60)]
+    [InlineData(9 * 60)]
+    [InlineData(13 * 60)]
+    public void SignalsFireOnceEveryThirtySecondsDuringTheHunt(int huntSeconds)
     {
-        var clock = new HideAndSeekClock(15);
+        var clock = new HideAndSeekClock(15, huntSeconds);
         Assert.False(clock.SignalDue(74));
         Assert.False(clock.StartHunt(74.99));
         Assert.True(clock.StartHunt(75.1));
         Assert.False(clock.StartHunt(76));
-        Assert.Equal(495.1, clock.Deadline);
-        for (int elapsed = 30; elapsed < 420; elapsed += 30)
+        double deadline = 75.1 + huntSeconds;
+        Assert.Equal(deadline, clock.Deadline);
+        for (int elapsed = 30; elapsed < huntSeconds; elapsed += 30)
         {
             double signal = 75.1 + elapsed;
             Assert.False(clock.SignalDue(signal - .01));
             Assert.True(clock.SignalDue(signal + .01));
             Assert.False(clock.SignalDue(signal + .01));
         }
-        Assert.False(clock.SignalDue(495.09));
-        Assert.False(clock.SignalDue(495.1));
+        Assert.False(clock.SignalDue(deadline - .01));
+        Assert.False(clock.SignalDue(deadline));
+    }
+
+    [Theory]
+    [InlineData(2, 1)]
+    [InlineData(5, 1)]
+    [InlineData(6, 2)]
+    [InlineData(10, 2)]
+    [InlineData(11, 3)]
+    public void HunterCountRoundsUp(int players, int hunters)
+    {
+        Assert.Equal(hunters, HideAndSeekClock.HunterCount(players));
     }
 
     [Fact]
