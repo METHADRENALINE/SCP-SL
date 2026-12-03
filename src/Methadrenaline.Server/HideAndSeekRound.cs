@@ -44,6 +44,13 @@ internal sealed class HideAndSeekRound
         internal NightVision? Vision;
         internal bool Hit;
     }
+    private sealed class Hunter(Player player)
+    {
+        internal readonly int Life = player.LifeId;
+        internal readonly WallMovement Movement = new(player);
+        internal LightSourceToy? Lamp;
+    }
+
     private const float CupScale = .15f;
     private const byte NightVisionIntensity = 100;
     private readonly Dictionary<Player, Hider> hiders = new();
@@ -53,13 +60,10 @@ internal sealed class HideAndSeekRound
     private readonly HashSet<Player> viewers = new();
     private HideAndSeekArena? planned, arena;
     private HideAndSeekClock? clock;
-    private Player? hunter;
-    private WallMovement? hunterMovement;
-    private int hunterLife;
+    private readonly Dictionary<Player, Hunter> hunters = new();
     private Vector3 tower;
     private ushort hatSerial;
     private (Inventory Inventory, ItemType Type)? loadoutGrant;
-    private LightSourceToy? lamp;
     private RoundSummary.LeadingTeam? winner;
     private float nextTick;
     internal HideAndSeekRound() => Voice = new VoicePacketProcessor("Hide and Seek", IsHider, () =>
@@ -71,7 +75,8 @@ internal sealed class HideAndSeekRound
     internal VoicePacketProcessor Voice { get; }
     internal bool Active => arena != null;
     internal bool Hunting => clock?.Hunting == true;
-    internal bool IsHunter(Player? player) => player != null && player == hunter && player.Role == RoleTypeId.NtfPrivate && player.LifeId == hunterLife;
+    internal bool IsHunter(Player? player) => player != null && player.Role == RoleTypeId.NtfPrivate &&
+        hunters.TryGetValue(player, out var hunter) && player.LifeId == hunter.Life;
 
     private bool IsHider(Player player) => player.Role == RoleTypeId.ClassD &&
         hiders.TryGetValue(player, out var hider) && hider.Life == player.LifeId;
@@ -120,16 +125,22 @@ internal sealed class HideAndSeekRound
         if (players.Length < 2 || !Plan()) return false;
         arena = planned!;
         planned = null;
-        hunter = players[Random.Range(0, players.Length)];
-        hunter.SetRole(RoleTypeId.NtfPrivate, RoleChangeReason.RoundStart, RoleSpawnFlags.None);
-        hunterLife = hunter.LifeId;
-        hunterMovement = new WallMovement(hunter);
-        hunter.Position = tower;
-        hunter.ClearInventory();
-        hunter.CurrentItem = GrantStartingItem(hunter, ItemType.SCP1509);
+        var candidates = (Player[])players.Clone();
+        int hunterCount = HideAndSeekClock.HunterCount(candidates.Length);
+        for (int i = 0; i < hunterCount; i++)
+        {
+            int selected = Random.Range(i, candidates.Length);
+            (candidates[i], candidates[selected]) = (candidates[selected], candidates[i]);
+            var player = candidates[i];
+            player.SetRole(RoleTypeId.NtfPrivate, RoleChangeReason.RoundStart, RoleSpawnFlags.None);
+            hunters.Add(player, new Hunter(player));
+            player.Position = tower;
+            player.ClearInventory();
+            player.CurrentItem = GrantStartingItem(player, ItemType.SCP1509);
+        }
         foreach (var player in players)
         {
-            if (player == hunter) continue;
+            if (hunters.ContainsKey(player)) continue;
             player.SetRole(RoleTypeId.ClassD, RoleChangeReason.RoundStart, RoleSpawnFlags.None);
             player.ClearInventory();
             hiders.Add(player, new Hider(player));
@@ -161,8 +172,8 @@ internal sealed class HideAndSeekRound
         var hat = Pickup.Create(ItemType.SCP268, arena.RandomFloor() + Vector3.up * .18f);
         hatSerial = (hat ?? throw new InvalidOperationException("SCP-268 pickup unavailable.")).Serial;
         signals.Load();
-        clock = new HideAndSeekClock(Time.realtimeSinceStartup);
-        foreach (var player in hiders.Keys.Concat(new[] { hunter! }))
+        clock = new HideAndSeekClock(Time.realtimeSinceStartup, arena.HuntSeconds);
+        foreach (var player in hiders.Keys.Concat(hunters.Keys))
         {
             if (player.IsDestroyed || player.IsDummy || player.IsNpc) continue;
             viewers.Add(player);
@@ -187,12 +198,13 @@ internal sealed class HideAndSeekRound
         if (arena == null || clock == null || now < nextTick) return;
         nextTick = now + .1f;
         if (winner.HasValue) return;
-        if (hunter == null || hunter.IsDestroyed || !IsHunter(hunter) || !hunter.IsAlive)
+        foreach (var player in hunters.Keys.Where(player => !IsActiveHunter(player)).ToArray())
+            Forget(player);
+        if (hunters.Count == 0)
         { Finish(hiders.Count > 0 ? RoundSummary.LeadingTeam.ChaosInsurgency : RoundSummary.LeadingTeam.Draw); return; }
         if (hiders.Count == 0) { Finish(RoundSummary.LeadingTeam.FacilityForces); return; }
         if (clock.StartHunt(now))
         {
-            hunter.Position = arena.RandomFloor() + Vector3.up;
             arena.CutPower();
             foreach (var pair in hiders)
             {
@@ -201,34 +213,32 @@ internal sealed class HideAndSeekRound
                 vision.ServerSetState(NightVisionIntensity);
                 pair.Value.Vision = vision;
             }
-            var eye = hunter.Camera;
-            lamp = LightSourceToy.Create(eye.position, eye.rotation, null, networkSpawn: false);
-            lamp.Type = LightType.Spot;
-            lamp.SpotAngle = 90;
-            lamp.InnerSpotAngle = 55;
-            lamp.Range = 32;
-            lamp.Intensity = 7;
-            lamp.ShadowType = LightShadows.None;
-            lamp.IsStatic = false;
-            lamp.SyncInterval = .1f;
-            lamp.Spawn();
-        }
-        if (Hunting && now >= clock.Deadline) { Finish(RoundSummary.LeadingTeam.ChaosInsurgency); return; }
-        if (Hunting)
-        {
-            if (hunter.Room?.Zone != arena.Zone) hunter.Position = arena.RandomFloor() + Vector3.up;
-            if (hunterMovement != null) Crawl(hunter, hunterMovement);
-            if (lamp != null)
+            foreach (var pair in hunters)
             {
-                lamp.Position = hunter.Camera.position + hunter.Camera.forward * .25f;
-                lamp.Rotation = hunter.Camera.rotation;
+                pair.Key.Position = arena.RandomFloor() + Vector3.up;
+                pair.Value.Lamp = SpawnLamp(pair.Key);
             }
         }
-        else
+        if (Hunting && now >= clock.Deadline) { Finish(RoundSummary.LeadingTeam.ChaosInsurgency); return; }
+        foreach (var pair in hunters)
         {
-            Vector3 offset = hunter.Position - tower;
-            if (Mathf.Abs(offset.x) > 7f || Mathf.Abs(offset.z) > 7f || offset.y < -1f || offset.y > 4f)
-                hunter.Position = tower;
+            var player = pair.Key;
+            if (Hunting)
+            {
+                if (player.Room?.Zone != arena.Zone) player.Position = arena.RandomFloor() + Vector3.up;
+                Crawl(player, pair.Value.Movement);
+                if (pair.Value.Lamp is { } lamp)
+                {
+                    lamp.Position = player.Camera.position + player.Camera.forward * .25f;
+                    lamp.Rotation = player.Camera.rotation;
+                }
+            }
+            else
+            {
+                Vector3 offset = player.Position - tower;
+                if (Mathf.Abs(offset.x) > 7f || Mathf.Abs(offset.z) > 7f || offset.y < -1f || offset.y > 4f)
+                    player.Position = tower;
+            }
         }
         bool call = clock.SignalDue(now);
         foreach (var pair in hiders)
@@ -237,9 +247,28 @@ internal sealed class HideAndSeekRound
             if (player.IsDestroyed || !player.IsAlive || player.LifeId != pair.Value.Life) continue;
             if (player.Room is not { } room || room.Zone != arena.Zone || room.Name == MapGeneration.RoomName.Pocket) player.Position = arena.RandomFloor() + Vector3.up * .25f;
             Crawl(player, pair.Value.Movement);
-            if (call) signals.Play(player, hunter);
+            if (call) signals.Play(player, IsActiveHunter);
         }
         signals.Update();
+    }
+
+    private bool IsActiveHunter(Player? player) =>
+        player != null && !player.IsDestroyed && player.IsAlive && IsHunter(player);
+
+    private static LightSourceToy SpawnLamp(Player player)
+    {
+        var eye = player.Camera;
+        var lamp = LightSourceToy.Create(eye.position, eye.rotation, null, networkSpawn: false);
+        lamp.Type = LightType.Spot;
+        lamp.SpotAngle = 90;
+        lamp.InnerSpotAngle = 55;
+        lamp.Range = 32;
+        lamp.Intensity = 7;
+        lamp.ShadowType = LightShadows.None;
+        lamp.IsStatic = false;
+        lamp.SyncInterval = .1f;
+        lamp.Spawn();
+        return lamp;
     }
 
     private static void Crawl(Player player, WallMovement state)
@@ -317,17 +346,15 @@ internal sealed class HideAndSeekRound
     {
         if (Active && Player.Get(hub) is { } player) Forget(player);
     }
-    private void Left(PlayerLeftEventArgs ev)
-    {
-        Forget(ev.Player);
-        if (ev.Player == hunter) hunter = null;
-    }
+    private void Left(PlayerLeftEventArgs ev) => Forget(ev.Player);
+
     private void Forget(Player player)
     {
-        if (player == hunter && hunterMovement != null)
+        if (hunters.TryGetValue(player, out var hunter))
         {
-            if (!player.IsDestroyed) hunterMovement.Restore(player);
-            hunterMovement = null;
+            hunters.Remove(player);
+            if (!player.IsDestroyed) hunter.Movement.Restore(player);
+            if (hunter.Lamp is { IsDestroyed: false } lamp) lamp.Destroy();
         }
         if (hiders.TryGetValue(player, out var state))
         {
@@ -393,17 +420,14 @@ internal sealed class HideAndSeekRound
         clock = null;
         winner = null;
         foreach (var player in hiders.Keys.ToArray()) Forget(player);
+        foreach (var player in hunters.Keys.ToArray()) Forget(player);
         foreach (var player in viewers.ToArray()) Forget(player);
-        if (hunter != null) Forget(hunter);
-        if (lamp != null && !lamp.IsDestroyed) lamp.Destroy();
-        lamp = null;
         signals.Stop();
         Voice.Reset();
         planned = null;
         var previous = arena;
         arena = null;
         previous?.Restore();
-        hunter = null;
         hatSerial = 0;
         issuedFlashes.Clear();
         nextTick = 0;
