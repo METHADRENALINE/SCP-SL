@@ -7,7 +7,7 @@ namespace Methadrenaline.Server.Core;
 public static class RolePolicy
 {
     public static int ScpCount(int participants, int willingPlayers)
-        => Math.Min(Math.Max(0, willingPlayers), participants < 2 ? 0 : 1);
+        => Math.Min(Math.Max(0, willingPlayers), participants < 2 ? 0 : participants < 10 ? 1 : participants < 17 ? 2 : participants < 24 ? 3 : 4);
 
     public static IReadOnlyDictionary<int, int> Allocate(
         IReadOnlyList<IReadOnlyDictionary<int, int>> preferences,
@@ -15,7 +15,7 @@ public static class RolePolicy
         Random random,
         Func<int, IReadOnlyCollection<int>, bool>? allowed = null)
     {
-        if (preferences.Count > 2) throw new ArgumentOutOfRangeException(nameof(preferences), "This policy supports at most two SCP players.");
+        if (preferences.Count > 4) throw new ArgumentOutOfRangeException(nameof(preferences));
         var order = Enumerable.Range(0, preferences.Count).ToArray();
         for (int i = order.Length - 1; i > 0; i--)
         {
@@ -25,21 +25,29 @@ public static class RolePolicy
 
         var assignments = new Dictionary<int, int>();
         var used = new HashSet<int>();
-        var empty = Array.Empty<int>();
-        bool PairAllowed(int a, int b) => allowed == null ||
-            allowed(a, empty) && allowed(b, new[] { a }) ||
-            allowed(b, empty) && allowed(a, new[] { b });
-        bool Compatible(int role)
+        var candidates = roles.Distinct().ToArray();
+        var teams = new List<int[]>();
+        var lineup = new List<int>(order.Length);
+        void CollectTeams()
         {
-            if (allowed == null) return true;
-            if (preferences.Count == 1) return allowed(role, empty);
-            return used.Count == 0
-                ? roles.Any(other => other != role && PairAllowed(role, other))
-                : PairAllowed(used.Single(), role);
+            if (lineup.Count == order.Length)
+            {
+                teams.Add(lineup.ToArray());
+                return;
+            }
+            foreach (int role in candidates)
+            {
+                if (lineup.Contains(role) || allowed != null && !allowed(role, lineup)) continue;
+                lineup.Add(role);
+                CollectTeams();
+                lineup.RemoveAt(lineup.Count - 1);
+            }
         }
+
+        CollectTeams();
         foreach (int index in order)
         {
-            var available = roles.Distinct().Where(r => !used.Contains(r) && Compatible(r)).ToArray();
+            var available = teams.SelectMany(team => team).Distinct().Where(r => !used.Contains(r)).ToArray();
             if (available.Length == 0)
                 throw new InvalidOperationException("No compatible SCP role remains.");
 
@@ -49,6 +57,7 @@ public static class RolePolicy
             int selected = choices[random.Next(choices.Length)];
             assignments.Add(index, selected);
             used.Add(selected);
+            teams.RemoveAll(team => !team.Contains(selected));
         }
         return assignments;
     }

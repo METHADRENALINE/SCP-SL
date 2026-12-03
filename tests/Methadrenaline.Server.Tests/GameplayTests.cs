@@ -25,10 +25,42 @@ public sealed class GameplayTests
     [InlineData(4, 4, 1)]
     [InlineData(5, 5, 1)]
     [InlineData(6, 6, 1)]
+    [InlineData(9, 9, 1)]
+    [InlineData(10, 10, 2)]
+    [InlineData(16, 16, 2)]
+    [InlineData(17, 17, 3)]
+    [InlineData(20, 20, 3)]
+    [InlineData(23, 23, 3)]
+    [InlineData(24, 24, 4)]
+    [InlineData(30, 30, 4)]
+    [InlineData(30, 1, 1)]
     [InlineData(5, 1, 1)]
     [InlineData(6, 0, 0)]
     public void PlayerThresholdAndOptOutCap(int players, int willing, int expected)
         => Assert.Equal(expected, RolePolicy.ScpCount(players, willing));
+
+    [Theory]
+    [InlineData(0, 5, 1, 1)]
+    [InlineData(1, 4, 1, 2)]
+    [InlineData(2, 6, 1, 3)]
+    [InlineData(1, 16, 3, 8)]
+    [InlineData(1, 25, 4, 12)]
+    [InlineData(2, 9, 2, 5)]
+    public void NextTeamUpgradeUsesLivingRoster(int level, int humans, int scps, int cost)
+        => Assert.Equal(cost, ScpUpgradeCost.Next(level, humans, scps));
+
+    [Fact]
+    public void FourPreferencesCanRequireACompletelyDifferentSpawnOrder()
+    {
+        var ballots = Enumerable.Range(1, 4)
+            .Select(id => (IReadOnlyDictionary<int, int>)new Dictionary<int, int> { [id] = 5 }).ToArray();
+        for (int seed = 0; seed < 25; seed++)
+        {
+            var result = RolePolicy.Allocate(ballots, new[] { 5, 4, 3, 2, 1 }, new Random(seed),
+                (r, prev) => r == 1 || prev.Contains(r - 1));
+            Assert.Equal(new[] { 1, 2, 3, 4 }, Enumerable.Range(0, 4).Select(i => result[i]));
+        }
+    }
 
     [Fact]
     public void DifferentFirstChoicesAreRespected()

@@ -9,6 +9,7 @@ public sealed class Config
     public string BlackoutEffectsDirectory { get; set; } = "";
     public string BlackoutPrivateAmbienceFile { get; set; } = "";
     public string FortuneCoinVoiceArchive { get; set; } = "";
+    public string[] FortuneCoinVoiceArchives { get; set; } = Array.Empty<string>();
     public string FortuneCoinMisfortuneFile { get; set; } = "";
     public bool ModeVotingEnabled { get; set; } = false;
     public string ModeVotingBindAddress { get; set; } = "127.0.0.1";

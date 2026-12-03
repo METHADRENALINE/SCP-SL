@@ -26,6 +26,38 @@ public sealed class FortuneVoiceBankTests
         Assert.Throws<EndOfStreamException>(() => FortuneVoiceBank.Read(archive));
     }
 
+    [Fact]
+    public void CoinsRotateThroughVoicesAndKeepTheSameVoiceForTheirSerial()
+    {
+        using var archive = Archive(FortuneVoiceBank.ClipCount);
+        var first = FortuneVoiceBank.Read(archive);
+        archive.Position = 0;
+        var second = FortuneVoiceBank.Read(archive);
+        var roster = new FortuneVoiceRoster();
+        roster.StartRound(new[] { first, second }, new Random(7));
+
+        roster.Add(41);
+        roster.Add(42);
+        Assert.True(roster.TryGet(41, out var initial));
+        Assert.True(roster.TryGet(42, out var other));
+        Assert.NotSame(initial, other);
+
+        roster.Add(41);
+        roster.Add(43);
+        Assert.True(roster.TryGet(41, out var transferred));
+        Assert.True(roster.TryGet(43, out var subsequent));
+        Assert.Same(initial, transferred);
+        Assert.Same(initial, subsequent);
+        Assert.Equal(3, roster.Count);
+
+        roster.Clear();
+        Assert.False(roster.TryGet(41, out _));
+        roster.StartRound(new[] { second }, new Random(7));
+        roster.Add(41);
+        Assert.True(roster.TryGet(41, out var only));
+        Assert.Same(second, only);
+    }
+
     private static MemoryStream Archive(int recordedClips)
     {
         var archive = new MemoryStream();

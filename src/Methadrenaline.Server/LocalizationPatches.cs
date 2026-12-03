@@ -35,7 +35,13 @@ internal static class LocalizedHintPatch
 [HarmonyPatch(typeof(Broadcast), nameof(Broadcast.TargetAddElement))]
 internal static class LocalizedTargetBroadcastPatch
 {
-    private static void Prefix(NetworkConnection conn, ref string data) => data = Localizer.Text(Localizer.Hub(conn), data);
+    private static void Prefix(NetworkConnection conn, ref string data)
+    {
+        var hub = Localizer.Hub(conn);
+        bool levelUp = ArcadeGate.Controller?.Active == true && data?.StartsWith("SCP Team Leveled Up! \nCurrent Level: ", StringComparison.Ordinal) == true;
+        data = Localizer.Text(hub, data!);
+        if (levelUp) data += "\n" + Localizer.Text(hub, "Team kills to next level") + ": " + ScpPerkProgression.Cost;
+    }
 }
 
 [HarmonyPatch(typeof(Broadcast), nameof(Broadcast.RpcAddElement))]

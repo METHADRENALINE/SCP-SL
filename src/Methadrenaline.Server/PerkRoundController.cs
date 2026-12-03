@@ -52,6 +52,7 @@ internal sealed class PerkRoundController : IDisposable
 
     private CommunityRoundMode? prepared;
     private bool preparedPerks;
+    internal bool RoundHasPerks => Policy.HasPerks ?? preparedPerks;
     internal CommunityRoundMode PrepareMode()
     {
         if (Policy.Mode is { } activeMode) return activeMode;
@@ -118,6 +119,8 @@ internal sealed class PerkRoundController : IDisposable
         try
         {
             arcade.Enable();
+            ScpPerkProgression.Enable();
+            Scp096Upgrades.Enable();
             ArcadeContentPolicy.Apply();
             foreach (Player player in Player.List.Where(p => !p.IsHost && !p.IsNpc))
                 player.GetPerkInventory().BaseLimit = player.IsSCP ? 2 : 5;
@@ -132,6 +135,8 @@ internal sealed class PerkRoundController : IDisposable
     internal void Suspend()
     {
         Epoch++;
+        ScpPerkProgression.Disable();
+        Scp096Upgrades.Disable();
         Active = false;
         if (Cleaning) return;
         Cleaning = true;

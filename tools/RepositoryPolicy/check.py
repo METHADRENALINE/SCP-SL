@@ -139,6 +139,8 @@ def template_problems(path: str, text: str) -> list[str]:
                     'fortune_coin_voice_command', 'fortune_coin_voice_archive', 'fortune_coin_misfortune_file'):
             if re.search(r'^' + key + r':', text, re.M):
                 expected[key] = "''"
+        if re.search(r'^fortune_coin_voice_archives:', text, re.M):
+            expected['fortune_coin_voice_archives'] = '[]'
     elif path == 'configs/plugins/InventoryControl/config.yml':
         expected = {'inventory_rank': '{}'}
     elif path == 'configs/game/hoster_policy.txt':

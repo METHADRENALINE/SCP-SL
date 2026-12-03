@@ -20,7 +20,7 @@ internal sealed class FortuneCoin : IDisposable
     private const float PocketAudioLength = 7;
     private const float GroundCoinScale = 2.6f;
     private readonly System.Random random = new();
-    private readonly HashSet<ushort> serials = new();
+    private readonly FortuneVoiceRoster serials = new();
     private readonly Dictionary<Player, Session> sessions = new();
     private readonly Dictionary<Player, float> cooldowns = new();
     private readonly Dictionary<Player, Pickup> targets = new();
@@ -28,11 +28,12 @@ internal sealed class FortuneCoin : IDisposable
     private FortuneCoinNavigation? navigation;
     private float nextBriefing;
 
-    private sealed class Session(Player player, ushort serial)
+    private sealed class Session(Player player, ushort serial, FortuneVoiceBank? voiceBank)
     {
         internal readonly Player Player = player;
         internal readonly int Life = player.LifeId;
         internal readonly ushort Serial = serial;
+        internal readonly FortuneVoiceBank? VoiceBank = voiceBank;
         internal readonly FortuneCoinVoice.SpeechPlayer Speech = new(player);
         internal LightSourceToy? ExitLight;
         internal PrimitiveObjectToy? ExitMarker;
@@ -57,6 +58,7 @@ internal sealed class FortuneCoin : IDisposable
     internal void BeginRound(IReadOnlyList<Vector3> positions)
     {
         Reset();
+        serials.StartRound(voice.Banks, random);
         try
         {
             foreach (var position in positions)
@@ -94,7 +96,7 @@ internal sealed class FortuneCoin : IDisposable
         return Equipped;
     }
 
-    private bool IsCoin(ItemType type, ushort serial) => type == ItemType.Coin && serials.Contains(serial);
+    private bool IsCoin(ItemType type, ushort serial) => type == ItemType.Coin && serials.TryGet(serial, out _);
 
     private void ProcessingItem(Scp914ProcessingInventoryItemEventArgs ev)
     {
@@ -114,18 +116,18 @@ internal sealed class FortuneCoin : IDisposable
     private void Flipped(PlayerFlippedCoinEventArgs ev)
     {
         var player = ev.Player;
-        if (!IsCoin(ItemType.Coin, ev.CoinItem.Serial) || !Round.IsRoundInProgress || !player.IsAlive || !player.IsHuman ||
+        if (!serials.TryGet(ev.CoinItem.Serial, out var bank) || !Round.IsRoundInProgress || !player.IsAlive || !player.IsHuman ||
             player.IsHost || player.IsNpc || player.IsDummy || PocketDimension.IsPlayerInside(player)) return;
         if (sessions.ContainsKey(player)) return;
         float now = Time.unscaledTime;
         if (cooldowns.TryGetValue(player, out float next) && next > now) return;
         cooldowns[player] = now + FlipCooldown;
-        StartSession(player, ev.CoinItem.Serial, random.Next(100) < MisfortuneChance);
+        StartSession(player, ev.CoinItem.Serial, bank, random.Next(100) < MisfortuneChance);
     }
 
-    private void StartSession(Player player, ushort serial, bool unlucky)
+    private void StartSession(Player player, ushort serial, FortuneVoiceBank? bank, bool unlucky)
     {
-        var session = new Session(player, serial);
+        var session = new Session(player, serial, bank);
         sessions.Add(player, session);
         session.Coroutine = Timing.RunCoroutine(Run(session, unlucky), Segment.Update);
     }
@@ -134,7 +136,7 @@ internal sealed class FortuneCoin : IDisposable
     {
         try
         {
-            if (unlucky && voice.MisfortuneClip is { } clip && voice.Available && !AlphaWarheadController.Detonated &&
+            if (unlucky && voice.MisfortuneClip is { } clip && session.VoiceBank != null && !AlphaWarheadController.Detonated &&
                 !session.Player.IsDisarmed && PocketReady() && session.Speech.Prepare())
             {
                 session.PocketTrip = true;
@@ -169,13 +171,13 @@ internal sealed class FortuneCoin : IDisposable
             if (player.Room is not { } room) yield break;
             targets.TryGetValue(player, out var preferred);
             var advice = navigation.NextStep(player, room, includeSituation: true, preferred);
-            if (!voice.Available || !session.Speech.Prepare()) yield break;
+            if (session.VoiceBank == null || !session.Speech.Prepare()) yield break;
 
             float delay = session.Speech.ReadyIn;
             if (delay > 0) yield return Timing.WaitForSeconds(delay);
             if (!CanPlay(session)) yield break;
             if (advice.Target is { } target && (target.IsDestroyed || target.IsInUse)) continue;
-            if (voice.Compose(advice.Speech) is not { } samples) yield break;
+            if (FortuneCoinVoice.Compose(session.VoiceBank, advice.Speech) is not { } samples) yield break;
             if (advice.Target != null) targets[player] = advice.Target;
             else targets.Remove(player);
             yield return Timing.WaitForSeconds(session.Speech.Play(samples) + .18f);
@@ -216,7 +218,7 @@ internal sealed class FortuneCoin : IDisposable
             if (final) session.PromisedExit = portal;
             previous = portal;
             shown.Add(portal);
-            float duration = voice.Compose(new[] { FortunePocketAdvice.VoiceClip(step, final) }) is { } samples
+            float duration = FortuneCoinVoice.Compose(session.VoiceBank, new[] { FortunePocketAdvice.VoiceClip(step, final) }) is { } samples
                 ? session.Speech.Play(samples) : 1.2f;
             yield return Timing.WaitForSeconds(duration + .25f);
         }

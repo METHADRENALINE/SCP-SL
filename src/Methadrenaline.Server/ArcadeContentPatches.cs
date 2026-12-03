@@ -49,9 +49,10 @@ internal static class BlockCasterBattlePatch
 [HarmonyPatch(typeof(PerkInventory), nameof(PerkInventory.AddPerk))]
 internal static class BlockArcadeClassGrantsPatch
 {
-    private static bool Prefix(PerkAttribute type, ref bool __result)
+    private static bool Prefix(PerkInventory __instance, PerkAttribute type, ref bool __result)
     {
-        if (!ArcadeContentPolicy.IsExcluded(type?.Perk)) return true;
+        if (!ArcadeContentPolicy.IsExcluded(type?.Perk) &&
+            !(Scp096Upgrades.IsShyPath(type?.Perk) && __instance.Parent?.Role != PlayerRoles.RoleTypeId.Scp096)) return true;
         __result = false;
         return false;
     }
