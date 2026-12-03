@@ -29,7 +29,7 @@ internal sealed class BraceletController : IDisposable
     private readonly Dictionary<BraceletLife, Vector3> lastPositions = new();
     private readonly Dictionary<BraceletLife, Footprint> sequenceOwners = new();
     private readonly HashSet<Player> hudPlayers = new();
-    private readonly Queue<(Footprint Owner, Vector3 Position)> explosions = new();
+    private readonly Queue<(Footprint Owner, Vector3 Position, bool Escort)> explosions = new();
     internal BraceletLedger Ledger { get; } = new();
     internal BraceletAudio Audio { get; } = new();
     internal bool Diagnostic { get; set; }
@@ -228,7 +228,8 @@ internal sealed class BraceletController : IDisposable
         if (!Ledger.Complete(binding.Prisoner, Now, out _)) return;
         Player? captor = Resolve(binding.Captor), prisoner = Resolve(binding.Prisoner);
         Footprint owner = sequenceOwners.TryGetValue(binding.Prisoner, out var originalOwner) ? originalOwner : new Footprint(captor?.ReferenceHub);
-        explosions.Enqueue((owner, position + Vector3.up * 0.5f));
+        bool escort = ServerPlugin.Instance?.Escort is { Active: true } round && round.IsPrisoner(binding.Prisoner);
+        explosions.Enqueue((owner, position + Vector3.up * 0.5f, escort));
         Forget(binding.Prisoner);
         if (prisoner != null && ServerPlugin.Instance?.Paravoz is { Active: true } mode && mode.IsParavoz(prisoner) && !mode.IsHunter(captor)) killPrisoner = false;
         if (!killPrisoner || prisoner == null || !prisoner.IsAlive) return;
@@ -265,9 +266,14 @@ internal sealed class BraceletController : IDisposable
                 try
                 {
                     BraceletDeathPresentation.Exploding = true;
+                    EscortBraceletDamage.Pending = blast.Escort;
                     ExplosionGrenade.Explode(blast.Owner, blast.Position, grenade, ExplosionType.Grenade);
                 }
-                finally { BraceletDeathPresentation.Exploding = previous; }
+                finally
+                {
+                    EscortBraceletDamage.Pending = false;
+                    BraceletDeathPresentation.Exploding = previous;
+                }
                 TimedGrenadeProjectile.PlayEffect(blast.Position, ItemType.GrenadeHE);
                 LastExplosionPosition = blast.Position;
                 ExplosionCount++;
