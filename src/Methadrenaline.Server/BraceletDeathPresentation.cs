@@ -16,7 +16,11 @@ internal static class BraceletDeathPresentation
     internal const string WearerBodyText = "Severe blast injuries are present. The explosion originated at the wrist.";
     internal const string UnknownDeathText = "The cause of death could not be determined.";
     internal const string BystanderBodyText = UnknownDeathText;
-    private sealed class Cause(bool wearer) { internal readonly bool Wearer = wearer; }
+    private sealed class Cause(bool wearer, bool escort = false)
+    {
+        internal readonly bool Wearer = wearer;
+        internal readonly bool Escort = escort;
+    }
     private static readonly ConditionalWeakTable<DamageHandlerBase, Cause> Causes = new();
     private static readonly FieldInfo SpectatorHandler = AccessTools.Field(typeof(SpectatorRole), "_damageHandler");
     private static readonly Dictionary<NetworkConnectionToClient, HashSet<BasicRagdoll>> Pending = new();
@@ -31,8 +35,11 @@ internal static class BraceletDeathPresentation
     }
     internal static void MarkExplosion(DamageHandlerBase handler)
     {
-        if (Exploding && handler is ExplosionDamageHandler && !Causes.TryGetValue(handler, out _)) Causes.Add(handler, new Cause(false));
+        if (Exploding && handler is ExplosionDamageHandler && !Causes.TryGetValue(handler, out _)) Causes.Add(handler, new Cause(false, EscortBraceletDamage.Active));
     }
+    internal static bool IsEscortExplosion(DamageHandlerBase handler)
+        => Causes.TryGetValue(handler, out var cause) && cause.Escort;
+
     internal static bool IsBracelet(DamageHandlerBase handler) => handler != null && Causes.TryGetValue(handler, out _);
     internal static DamageHandlerBase BodyHandler(DamageHandlerBase handler, ReferenceHub? viewer)
         => Causes.TryGetValue(handler, out var cause)
