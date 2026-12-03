@@ -5028,6 +5028,108 @@
     "ru": "Карточка подходит. Путь к выходу сейчас перекрыт."
   },
   {
+    "source": "Pursuit",
+    "en": "Pursuit",
+    "uk": "Погоня",
+    "ru": "Погоня"
+  },
+  {
+    "source": "Run faster while enraged.",
+    "en": "Run faster while enraged.",
+    "uk": "Під час люті ви бігаєте швидше.",
+    "ru": "Во время ярости вы бегаете быстрее."
+  },
+  {
+    "source": "Long strides",
+    "en": "Long strides",
+    "uk": "Широкий крок",
+    "ru": "Широкий шаг"
+  },
+  {
+    "source": "Gain 8% run speed during rage.",
+    "en": "Gain 8% run speed during rage.",
+    "uk": "Під час люті швидкість бігу зростає на 8%.",
+    "ru": "Во время ярости скорость бега увеличивается на 8%."
+  },
+  {
+    "source": "Closing in",
+    "en": "Closing in",
+    "uk": "Скорочення дистанції",
+    "ru": "Сокращение дистанции"
+  },
+  {
+    "source": "Increase the rage speed bonus to 14%.",
+    "en": "Increase the rage speed bonus to 14%.",
+    "uk": "Бонус до швидкості бігу під час люті зростає до 14%.",
+    "ru": "Прибавка к скорости бега во время ярости возрастает до 14%."
+  },
+  {
+    "source": "Relentless pursuit",
+    "en": "Relentless pursuit",
+    "uk": "Невідступна погоня",
+    "ru": "Неотступная погоня"
+  },
+  {
+    "source": "Increase the rage speed bonus to 20%.",
+    "en": "Increase the rage speed bonus to 20%.",
+    "uk": "Бонус до швидкості бігу під час люті зростає до 20%.",
+    "ru": "Прибавка к скорости бега во время ярости возрастает до 20%."
+  },
+  {
+    "source": "Outburst",
+    "en": "Outburst",
+    "uk": "Спалах",
+    "ru": "Вспышка"
+  },
+  {
+    "source": "Enter rage sooner and stay enraged longer.",
+    "en": "Enter rage sooner and stay enraged longer.",
+    "uk": "Ви швидше впадаєте в лють і довше в ній перебуваєте.",
+    "ru": "Вы быстрее впадаете в ярость и дольше в ней остаётесь."
+  },
+  {
+    "source": "Short fuse",
+    "en": "Short fuse",
+    "uk": "Запальність",
+    "ru": "Вспыльчивость"
+  },
+  {
+    "source": "Enter rage 0.6 seconds sooner.",
+    "en": "Enter rage 0.6 seconds sooner.",
+    "uk": "Ви впадаєте в лють на 0,6 секунди раніше.",
+    "ru": "Вы впадаете в ярость на 0,6 секунды раньше."
+  },
+  {
+    "source": "Lingering rage",
+    "en": "Lingering rage",
+    "uk": "Затяжна лють",
+    "ru": "Затяжная ярость"
+  },
+  {
+    "source": "Gain 2 seconds of initial rage.",
+    "en": "Gain 2 seconds of initial rage.",
+    "uk": "Початкова тривалість люті зростає на 2 секунди.",
+    "ru": "Начальная длительность ярости увеличивается на 2 секунды."
+  },
+  {
+    "source": "Breaking point",
+    "en": "Breaking point",
+    "uk": "Межа терпіння",
+    "ru": "Предел терпения"
+  },
+  {
+    "source": "Enter rage 1.2 seconds sooner and gain 4 seconds of initial rage in total.",
+    "en": "Enter rage 1.2 seconds sooner and gain 4 seconds of initial rage in total.",
+    "uk": "Загалом лють починається на 1,2 секунди раніше і триває на 4 секунди довше.",
+    "ru": "В сумме ярость начинается на 1,2 секунды раньше и длится на 4 секунды дольше."
+  },
+  {
+    "source": "Team kills to next level",
+    "en": "Team kills to next level",
+    "uk": "Командних вбивств до наступного рівня",
+    "ru": "Командных убийств до следующего уровня"
+  },
+  {
     "source": "Hide and Seek",
     "en": "Hide and Seek",
     "uk": "Хованки",

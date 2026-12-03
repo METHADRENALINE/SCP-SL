@@ -24,5 +24,6 @@ warhead_audio_directory: ''
 blackout_effects_directory: ''
 blackout_private_ambience_file: ''
 fortune_coin_voice_archive: ''
+fortune_coin_voice_archives: []
 fortune_coin_misfortune_file: ''
 paravoz_tracks_directory: ''

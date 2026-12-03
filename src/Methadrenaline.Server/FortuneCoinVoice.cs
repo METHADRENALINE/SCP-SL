@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using LabApi.Features.Wrappers;
 using Methadrenaline.Server.Core;
 using UnityEngine;
@@ -13,7 +14,8 @@ internal sealed class FortuneCoinVoice : IDisposable
     private const int SampleRate = FortuneVoiceBank.SampleRate;
     private const float VoiceGain = 2.8f;
     private readonly string misfortuneClip = "md-coin-misfortune-" + Guid.NewGuid().ToString("N");
-    private FortuneVoiceBank? bank;
+    private readonly List<FortuneVoiceBank> banks = new();
+    internal IReadOnlyList<FortuneVoiceBank> Banks => banks;
     internal string? MisfortuneClip { get; private set; }
 
     internal void Enable(Config config)
@@ -32,22 +34,26 @@ internal sealed class FortuneCoinVoice : IDisposable
             Logger.Warn("[METHADRENALINE] Fortune Coin misfortune audio unavailable: " + error.Message);
         }
 
-        if (string.IsNullOrEmpty(config.FortuneCoinVoiceArchive)) return;
-        try
+        var archives = new[] { config.FortuneCoinVoiceArchive }
+            .Concat(config.FortuneCoinVoiceArchives ?? Array.Empty<string>())
+            .Where(path => !string.IsNullOrWhiteSpace(path)).Distinct(StringComparer.Ordinal);
+        foreach (string archive in archives)
         {
-            using var stream = File.OpenRead(config.FortuneCoinVoiceArchive);
-            bank = FortuneVoiceBank.Read(stream);
-            Logger.Info($"[METHADRENALINE] Loaded {FortuneVoiceBank.ClipCount} Fortune Coin voice clips.");
+            try
+            {
+                using var stream = File.OpenRead(archive);
+                banks.Add(FortuneVoiceBank.Read(stream));
+            }
+            catch (Exception error)
+            {
+                Logger.Warn("[METHADRENALINE] Fortune Coin voice unavailable: " + error.Message);
+            }
         }
-        catch (Exception error)
-        {
-            Logger.Warn("[METHADRENALINE] Fortune Coin voice unavailable: " + error.Message);
-        }
+        if (banks.Count != 0)
+            Logger.Info($"[METHADRENALINE] Loaded {banks.Count} Fortune Coin voice banks ({FortuneVoiceBank.ClipCount} clips each).");
     }
 
-    internal bool Available => bank != null;
-
-    internal float[]? Compose(IReadOnlyList<int> parts)
+    internal static float[]? Compose(FortuneVoiceBank? bank, IReadOnlyList<int> parts)
     {
         if (bank == null) return null;
         var samples = bank.Compose(parts);
@@ -57,7 +63,7 @@ internal sealed class FortuneCoinVoice : IDisposable
 
     public void Dispose()
     {
-        bank = null;
+        banks.Clear();
         if (MisfortuneClip != null) AudioClipStorage.DestroyClip(MisfortuneClip);
         MisfortuneClip = null;
     }

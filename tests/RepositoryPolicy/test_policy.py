@@ -59,6 +59,8 @@ class PublicationPolicyTests(unittest.TestCase):
                          ('mode_voting_enabled: false', 'mode_voting_enabled: true'),
                          ("mode_voting_token_file: ''", 'mode_voting_token_file: /private/token'),
                          ("fortune_coin_voice_archive: ''", 'fortune_coin_voice_archive: /private/voice.bin.gz'),
+                         ('fortune_coin_voice_archives: []', 'fortune_coin_voice_archives: [/private/voice.bin.gz]'),
+                         ('fortune_coin_voice_archives: []', 'fortune_coin_voice_archives: []\n  - /private/voice.bin.gz'),
                          ("fortune_coin_misfortune_file: ''", 'fortune_coin_misfortune_file: /private/coin.ogg'),
                          ("warhead_audio_directory: ''", 'warhead_audio_directory: /private/audio')]:
             self.assertTrue(policy.problems(name, text.replace(old, new).encode()))

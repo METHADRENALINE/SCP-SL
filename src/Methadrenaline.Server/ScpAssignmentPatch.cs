@@ -16,7 +16,7 @@ internal static class ScpAssignmentPatch
 {
     private static readonly Random Random = new();
 
-    internal static IReadOnlyDictionary<int, int> ChooseRoles(ReferenceHub[] chosen)
+    internal static IReadOnlyDictionary<int, int> ChooseRoles(ReferenceHub[] chosen, bool soloShy = false)
     {
         var pool = PlayerRoleLoader.AllRoles.Where(pair => pair.Value is ISpawnableScp).ToDictionary(pair => (int)pair.Key, pair => (ISpawnableScp)pair.Value);
         var ballots = chosen.Select(hub =>
@@ -27,7 +27,7 @@ internal static class ScpAssignmentPatch
         }).ToArray();
 
         return RolePolicy.Allocate(ballots, pool.Keys.ToArray(), Random,
-            (role, previous) => pool[role].GetSpawnChance(previous.Select(r => (RoleTypeId)r).ToList()) > 0);
+            (role, previous) => (soloShy && role == (int)RoleTypeId.Scp096) || pool[role].GetSpawnChance(previous.Select(r => (RoleTypeId)r).ToList()) > 0);
     }
 
     private static bool Prefix(ref int targetScpNumber)
@@ -35,29 +35,32 @@ internal static class ScpAssignmentPatch
         var plugin = ServerPlugin.Instance;
         if (plugin == null) return true;
         var mode = plugin.PerkRounds?.PrepareMode();
-        if (mode == CommunityRoundMode.HideAndSeek &&
-            plugin.HideAndSeek.Spawn(EventDirector.Participants.Where(p => RoleAssigner.CheckPlayer(p.ReferenceHub)).ToArray()))
-            return false;
+        if (mode == CommunityRoundMode.HideAndSeek)
+        {
+            if (plugin.HideAndSeek.Spawn(EventDirector.Participants.Where(p => RoleAssigner.CheckPlayer(p.ReferenceHub)).ToArray()))
+                return false;
+            mode = CommunityRoundMode.Plain;
+        }
         if (mode == CommunityRoundMode.Escort)
         {
             plugin.Escort.Spawn(EventDirector.Participants.Where(p => RoleAssigner.CheckPlayer(p.ReferenceHub)).ToArray());
             return false;
         }
-        targetScpNumber = Math.Min(targetScpNumber, 1);
+        var participants = EventDirector.Participants.Where(p => RoleAssigner.CheckPlayer(p.ReferenceHub)).ToArray();
+        int willing = participants.Count(p => !ScpPlayerPicker.IsOptedOutOfScp(p.ReferenceHub));
+        targetScpNumber = RolePolicy.ScpCount(participants.Length, willing);
+        if (mode == CommunityRoundMode.Paravoz) targetScpNumber = Math.Min(1, targetScpNumber);
         if (!plugin.Config.PreferredScpRoles) return true;
         bool committed = false;
         try
         {
-            var participants = Player.List.Where(p => !p.IsHost && !p.IsNpc && !p.IsDummy && RoleAssigner.CheckPlayer(p.ReferenceHub)).ToArray();
-            int willing = participants.Count(p => !ScpPlayerPicker.IsOptedOutOfScp(p.ReferenceHub));
-            targetScpNumber = RolePolicy.ScpCount(participants.Length, willing);
             if (targetScpNumber == 0) return false;
 
             var chosen = ScpPlayerPicker.ChoosePlayers(targetScpNumber).ToArray();
             if (chosen.Length != targetScpNumber || chosen.Any(ScpPlayerPicker.IsOptedOutOfScp))
                 throw new InvalidOperationException("Native player selection did not produce the expected eligible participants.");
 
-            var assignments = ChooseRoles(chosen);
+            var assignments = ChooseRoles(chosen, targetScpNumber == 1 && plugin.PerkRounds?.RoundHasPerks == true);
             committed = true;
             foreach (var assignment in assignments)
                 chosen[assignment.Key].roleManager.ServerSetRole((RoleTypeId)assignment.Value, RoleChangeReason.RoundStart);
