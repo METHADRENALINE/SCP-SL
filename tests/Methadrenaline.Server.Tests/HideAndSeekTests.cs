@@ -6,23 +6,23 @@ namespace Methadrenaline.Server.Tests;
 public sealed class HideAndSeekTests
 {
     [Fact]
-    public void SignalsFireOnceEveryThirtySecondsDuringTheFiveMinuteHunt()
+    public void SignalsFireOnceEveryThirtySecondsDuringTheSevenMinuteHunt()
     {
         var clock = new HideAndSeekClock(15);
         Assert.False(clock.SignalDue(74));
         Assert.False(clock.StartHunt(74.99));
         Assert.True(clock.StartHunt(75.1));
         Assert.False(clock.StartHunt(76));
-        Assert.Equal(375.1, clock.Deadline);
-        for (int elapsed = 30; elapsed < 300; elapsed += 30)
+        Assert.Equal(495.1, clock.Deadline);
+        for (int elapsed = 30; elapsed < 420; elapsed += 30)
         {
             double signal = 75.1 + elapsed;
             Assert.False(clock.SignalDue(signal - .01));
             Assert.True(clock.SignalDue(signal + .01));
             Assert.False(clock.SignalDue(signal + .01));
         }
-        Assert.False(clock.SignalDue(375.09));
-        Assert.False(clock.SignalDue(375.1));
+        Assert.False(clock.SignalDue(495.09));
+        Assert.False(clock.SignalDue(495.1));
     }
 
     [Fact]

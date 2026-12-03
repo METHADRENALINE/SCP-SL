@@ -3,7 +3,7 @@ namespace Methadrenaline.Server.Core;
 internal sealed class HideAndSeekClock
 {
     internal const int HidingSeconds = 60;
-    internal const int HuntSeconds = 300;
+    internal const int HuntSeconds = 420;
     private const int SignalInterval = 30;
     private int nextSignal = SignalInterval;
     internal bool Hunting { get; private set; }
