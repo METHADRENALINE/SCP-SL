@@ -72,8 +72,17 @@ internal static class LocalizationDiagnostics
             }
             Check("shared_ruei_element", Render(basic, a).Contains("Постріл") && Render(basic, b).Contains("Выстрел"));
             var voiceTip = new BasicElement(58, "<align=center><size=34><nobr>Press {0} to switch between nearby players and the SCP team.</nobr></size></align>");
-            Check("scp_bind_tip_localized", Render(voiceTip, a).Contains("між гравцями поруч") &&
-                Render(voiceTip, b).Contains("между игроками рядом"));
+            Check("scp_bind_tip_localized", Render(voiceTip, a).Contains("{0} — змінити канал: поруч / SCP.") &&
+                Render(voiceTip, b).Contains("{0} — сменить канал: рядом / SCP."));
+            var enabledHint = new TextHint("Proximity Chat enabled.", null, null, 3);
+            var disabledHint = new TextHint("Proximity Chat disabled.", null, null, 3);
+            var statusWords = new (ReferenceHub? Hub, string Enabled, string Disabled)[]
+            {
+                (null, "enabled", "disabled"), (a, "увімкнено", "вимкнено"), (b, "включён", "выключен")
+            };
+            Check("scp_toggle_status_colors", statusWords.All(sample =>
+                ((string)textProperty.GetValue(localization.HintFor(sample.Hub, enabledHint))!).Contains("<color=#55FF55>" + sample.Enabled + "</color>") &&
+                ((string)textProperty.GetValue(localization.HintFor(sample.Hub, disabledHint))!).Contains("<color=#FF5252>" + sample.Disabled + "</color>")));
             var dynamic = new DynamicElement(100, () => "Generators: 1/3 | Warhead: Armed");
             var cached = new CachedElement(100, TimeSpan.FromSeconds(10), () => "Generators: 1/3 | Warhead: Armed");
             Check("dynamic_and_cached_hud", Render(dynamic, a).Contains("Генератори") && Render(cached, b).Contains("Генераторы"));

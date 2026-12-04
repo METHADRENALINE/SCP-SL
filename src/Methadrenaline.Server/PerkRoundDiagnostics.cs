@@ -8,6 +8,7 @@ using MEC;
 using Mirror;
 using NetworkManagerUtils.Dummies;
 using PlayerRoles;
+using PlayerRoles.FirstPersonControl;
 using SwiftArcadeMode.Features;
 using SwiftArcadeMode.Features.Game.Modes;
 using SwiftArcadeMode.Features.Humans.Perks;
@@ -29,6 +30,7 @@ internal static class PerkRoundDiagnostics
     internal static string Run(PerkRoundController controller)
     {
         if (Round.IsRoundInProgress || Player.List.Any(p => !p.IsHost && !p.IsNpc)) return "Perk diagnostics require an empty waiting server.";
+        const int expectedPerkCount = 56;
         var checks = new List<string>();
         ReferenceHub? hub = null;
         bool removed = false;
@@ -38,10 +40,10 @@ internal static class PerkRoundDiagnostics
             for (int cycle = 0; cycle < 3; cycle++)
             {
                 controller.Resume();
-                Check("enabled_registry_cycle_" + cycle, PerkManager.RegisteredPerks.Count == 54 && RecipeManager.All.Count == 5 && GameModeManager.Registry.Count == 0 && ScoringManager.Events.Count > 0 && ServerSpecificSettingsSync.DefinedSettings.Count(PerkRoundController.IsArcadeSetting) == 6);
+                Check("enabled_registry_cycle_" + cycle, PerkManager.RegisteredPerks.Count == expectedPerkCount && RecipeManager.All.Count == 5 && GameModeManager.Registry.Count == 0 && ScoringManager.Events.Count > 0 && ServerSpecificSettingsSync.DefinedSettings.Count(PerkRoundController.IsArcadeSetting) == 6);
                 int events = ScoringManager.Events.Count;
                 controller.Resume();
-                Check("enable_idempotent_" + cycle, ScoringManager.Events.Count == events && PerkManager.RegisteredPerks.Count == 54);
+                Check("enable_idempotent_" + cycle, ScoringManager.Events.Count == events && PerkManager.RegisteredPerks.Count == expectedPerkCount);
                 Check("class_perks_absent_cycle_" + cycle, !PerkManager.RegisteredPerks.Values.Any(p => ArcadeContentPolicy.IsExcluded(p.Perk)));
                 GameModeManager.Current = new CasterBattle();
                 Check("caster_battle_blocked_cycle_" + cycle, GameModeManager.Current == null);
@@ -61,6 +63,18 @@ internal static class PerkRoundDiagnostics
                     PerkSpawner.SpawnPerks();
                     Check("perk_pickups_spawn", PerkSpawner.PerkPickups.Count > 0 && PerkSpawner.LightSources.Count > 0);
                     Check("spawned_perks_have_no_classes", PerkSpawner.PerkPickups.Values.All(p => !ArcadeContentPolicy.IsExcluded(p.Perk)));
+                    foreach (var room in Room.List.Where(room => room.Base != null))
+                    {
+                        var spawn = PerkRoomSpawnPatch.SpawnPosition(room);
+                        if (spawn == room.Position + Vector3.up * 2f) continue;
+                        Check("clear_perk_floor_" + room.Base.name, Room.GetRoomAtPosition(spawn) == room &&
+                            Physics.Raycast(spawn, Vector3.down, out var floor, .7f, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
+                            floor.normal.y > .95f && floor.distance > .25f &&
+                            !Physics.CheckCapsule(spawn, spawn + Vector3.up, .25f, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore));
+                        if (room.Name == MapGeneration.RoomName.Hcz096)
+                            Check("scp096_perk_spawn_uses_new_position", Pickup.List.Any(p =>
+                                PerkSpawner.PerkPickups.ContainsKey(p.Serial) && (p.Position - spawn).sqrMagnitude < .01f));
+                    }
                     player.AddCustomEffect(new ProbeEffect(() => removed = true));
                     Check("custom_effect_added", CustomEffectManager.Containers[player].ActiveEffects.Count == 1);
                     var spell = new Fireball();
