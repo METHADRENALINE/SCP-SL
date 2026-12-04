@@ -2,14 +2,18 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using CommandSystem;
 using HarmonyLib;
 using LabApi.Events.Handlers;
+using LabApi.Features.Wrappers;
+using MapGeneration;
 using MEC;
 using SwiftArcadeMode.Features;
 using SwiftArcadeMode.Features.Humans.Perks;
 using SwiftArcadeMode.Features.Scoring;
 using SwiftArcadeMode.Utils.Effects;
+using UnityEngine;
 using ArcadeCore = SwiftArcadeMode.Core;
 
 namespace Methadrenaline.Server;
@@ -86,6 +90,34 @@ internal static class BlockArcadeEntryPointsPatch
         yield return AccessTools.Method(typeof(ScoringManager), nameof(ScoringManager.AddScore));
     }
     private static bool Prefix() => ArcadeGate.Allowed;
+}
+
+[HarmonyPatch(typeof(PerkSpawnRulesBasic), nameof(PerkSpawnRulesBasic.SpawnPerks))]
+internal static class PerkRoomSpawnPatch
+{
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+    {
+        var position = AccessTools.PropertyGetter(typeof(Room), nameof(Room.Position));
+        var up = AccessTools.PropertyGetter(typeof(Vector3), nameof(Vector3.up));
+        return new CodeMatcher(instructions)
+            .MatchStartForward(new CodeMatch(i => i.Calls(position)), new CodeMatch(i => i.Calls(up)),
+                new CodeMatch(OpCodes.Ldc_R4, 2f), new CodeMatch(OpCodes.Call, AccessTools.Method(typeof(Vector3), "op_Multiply", new[] { typeof(Vector3), typeof(float) })),
+                new CodeMatch(OpCodes.Call, AccessTools.Method(typeof(Vector3), "op_Addition")))
+            .ThrowIfInvalid("SwiftArcade's default room perk position has changed.")
+            .SetInstructionAndAdvance(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(PerkRoomSpawnPatch), nameof(SpawnPosition))))
+            .RemoveInstructions(4)
+            .InstructionEnumeration();
+    }
+
+    internal static Vector3 SpawnPosition(Room room)
+    {
+        // The chamber door and the pipe corridor's tarp both cross their room origins.
+        if (room.Name == RoomName.Hcz096)
+            return room.Base.transform.TransformPoint(new Vector3(-4.2f, 0.4f, 0f));
+        if (room.Base.name.StartsWith("HCZ_Straight_PipeRoom", StringComparison.Ordinal))
+            return room.Base.transform.TransformPoint(new Vector3(3.5f, 0.4f, 0f));
+        return room.Position + Vector3.up * 2f;
+    }
 }
 
 [HarmonyPatch(typeof(Timing), "RunCoroutineInternal")]

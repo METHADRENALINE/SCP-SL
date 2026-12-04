@@ -2819,14 +2819,14 @@
   {
     "source": "Press {0} to switch between nearby players and the SCP team.",
     "en": "Press {0} to switch between nearby players and the SCP team.",
-    "uk": "Натисни {0}, щоб перемкнути голос між гравцями поруч і командою SCP.",
-    "ru": "Нажми {0}, чтобы переключить голос между игроками рядом и командой SCP."
+    "uk": "{0} — змінити канал: поруч / SCP.",
+    "ru": "{0} — сменить канал: рядом / SCP."
   },
   {
     "source": "Hold {0} to talk to nearby players.",
     "en": "Hold {0} to talk to nearby players.",
-    "uk": "Затисни {0}, щоб говорити з гравцями поруч.",
-    "ru": "Зажми {0}, чтобы говорить с игроками рядом."
+    "uk": "Утримуй {0} для чату поруч.",
+    "ru": "Удерживай {0} для чата рядом."
   },
   {
     "source": "Press {0} to toggle.",
@@ -3917,15 +3917,15 @@
   },
   {
     "source": "Proximity Chat disabled.",
-    "en": "Proximity Chat disabled.",
-    "uk": "Голосовий чат поруч вимкнено.",
-    "ru": "Голосовой чат рядом выключен."
+    "en": "Proximity Chat <color=#FF5252>disabled</color>.",
+    "uk": "Голосовий чат поруч <color=#FF5252>вимкнено</color>.",
+    "ru": "Голосовой чат рядом <color=#FF5252>выключен</color>."
   },
   {
     "source": "Proximity Chat enabled.",
-    "en": "Proximity Chat enabled.",
-    "uk": "Голосовий чат поруч увімкнено.",
-    "ru": "Голосовой чат рядом включён."
+    "en": "Proximity Chat <color=#55FF55>enabled</color>.",
+    "uk": "Голосовий чат поруч <color=#55FF55>увімкнено</color>.",
+    "ru": "Голосовой чат рядом <color=#55FF55>включён</color>."
   },
   {
     "source": "Volume for: {0}",
