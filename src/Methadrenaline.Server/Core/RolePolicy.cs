@@ -7,7 +7,7 @@ namespace Methadrenaline.Server.Core;
 public static class RolePolicy
 {
     public static int ScpCount(int participants, int willingPlayers)
-        => Math.Min(Math.Max(0, willingPlayers), participants < 2 ? 0 : participants < 10 ? 1 : participants < 17 ? 2 : participants < 24 ? 3 : 4);
+        => Math.Min(Math.Max(0, willingPlayers), participants < 2 ? 0 : participants < 7 ? 1 : participants < 10 ? 2 : participants < 24 ? 3 : 4);
 
     public static IReadOnlyDictionary<int, int> Allocate(
         IReadOnlyList<IReadOnlyDictionary<int, int>> preferences,
