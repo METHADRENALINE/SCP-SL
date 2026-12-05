@@ -1,10 +1,6 @@
 using System;
-using System.Collections.Generic;
-using System.Reflection;
-using System.Reflection.Emit;
 using CustomPlayerEffects;
 using HarmonyLib;
-using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.Scp096Events;
 using LabApi.Events.Handlers;
 using LabApi.Features.Wrappers;
@@ -14,84 +10,6 @@ using SwiftArcadeMode.Features;
 using SwiftArcadeMode.Features.SCPs.Upgrades;
 
 namespace Methadrenaline.Server;
-
-internal static class Scp096Upgrades
-{
-    internal static void Enable()
-    {
-        var inventory = new PerkInventory(null);
-        Register(new Pursuit(inventory));
-        Register(new Outburst(inventory));
-        PlayerEvents.ChangedRole += ChangedRole;
-        PlayerEvents.Left += Left;
-    }
-
-    internal static void Disable()
-    {
-        PlayerEvents.ChangedRole -= ChangedRole;
-        PlayerEvents.Left -= Left;
-    }
-
-    private static void ChangedRole(PlayerChangedRoleEventArgs ev)
-    {
-        if (ev.OldRole == RoleTypeId.Scp096) EndLife(ev.Player);
-    }
-
-    private static void Left(PlayerLeftEventArgs ev) => EndLife(ev.Player);
-
-    private static void EndLife(Player player)
-    {
-        if (!PerkManager.Inventories.TryGetValue(player, out var inventory)) return;
-        for (int i = inventory.Perks.Count - 1; i >= 0; i--)
-        {
-            if (inventory.Perks[i] is not (Pursuit or Outburst)) continue;
-            inventory.Perks[i].Remove();
-            inventory.Perks.RemoveAt(i);
-        }
-        var queue = inventory.UpgradeQueue.Upgrades;
-        for (int i = queue.Count; i > 0; i--)
-        {
-            var item = queue.Dequeue();
-            if (!Array.Exists(item.Choices, choice => IsShyPath(choice.Perk.Perk))) queue.Enqueue(item);
-        }
-    }
-
-    internal static bool IsShyPath(Type? type) => type == typeof(Pursuit) || type == typeof(Outburst);
-
-    private static void Register(UpgradePathPerkBase path)
-    {
-        Type type = path.GetType();
-        var perk = type.GetCustomAttribute<PerkAttribute>()!;
-        perk.Perk = type;
-        perk.Profile = new PerkManager.PerkProfile(perk.Rarity, path.Name, path.Description);
-        PerkManager.RegisteredPerks.Add(perk.ID.ToLowerInvariant(), perk);
-        var upgrade = type.GetCustomAttribute<UpgradePathAttribute>()!;
-        upgrade.Perk = perk;
-        UpgradePathManager.RegisteredUpgrades.Add(upgrade);
-    }
-}
-
-[HarmonyPatch(typeof(UpgradeQueue), nameof(UpgradeQueue.Create))]
-internal static class Scp096UpgradeChoices
-{
-    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
-    {
-        var count = AccessTools.PropertyGetter(typeof(List<UpgradePathAttribute>), "Count");
-        return new CodeMatcher(instructions)
-            .MatchStartForward(new CodeMatch(OpCodes.Callvirt, count))
-            .ThrowIfInvalid("UpgradeQueue.Create no longer checks the choice count.")
-            .SetInstructionAndAdvance(new CodeInstruction(OpCodes.Ldarg_0))
-            .Insert(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(Scp096UpgradeChoices), nameof(Available))))
-            .InstructionEnumeration();
-    }
-
-    private static int Available(List<UpgradePathAttribute> choices, UpgradeQueue queue)
-    {
-        if (queue.Parent.Role == RoleTypeId.Scp096 && queue.Parent.TryGetPerkInventory(out var inventory))
-            choices.RemoveAll(path => inventory.GetPerk(path.Perk.Perk) is UpgradePathPerkBase { Maxed: true });
-        return choices.Count;
-    }
-}
 
 [UpgradePath(RoleTypeId.Scp096)]
 [Perk("096.Pursuit", Rarity.Uncommon, PerkRestriction.SCP)]

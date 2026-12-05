@@ -17,6 +17,7 @@ internal static class ArcadeContentPolicy
     {
         FilterPerks();
         FilterModes();
+        LockPickerPerk.Register();
     }
 
     internal static void FilterPerks()
@@ -52,7 +53,7 @@ internal static class BlockArcadeClassGrantsPatch
     private static bool Prefix(PerkInventory __instance, PerkAttribute type, ref bool __result)
     {
         if (!ArcadeContentPolicy.IsExcluded(type?.Perk) &&
-            !(Scp096Upgrades.IsShyPath(type?.Perk) && __instance.Parent?.Role != PlayerRoles.RoleTypeId.Scp096)) return true;
+            !(ScpRoleUpgrades.RequiredRole(type?.Perk) is { } role && __instance.Parent?.Role != role)) return true;
         __result = false;
         return false;
     }
