@@ -47,6 +47,13 @@ internal static class LocalizationDiagnostics
                 localization.SettingsFor(a, ServerSpecificSettingsSync.DefinedSettings)[0].Label == headingSpace + "<nobr><size=90%>Локалізація</size></nobr>");
             var selector = localizedSettings.Single(s => s.SettingId == LocalizationService.LanguageSettingId);
             Check("language_tooltip_is_concise", selector.Label == "🌐" && selector.HintDescription == "Язык перков, сообщений и настроек сервера.");
+            var lobbyEn = LobbyLanguageHint.Text(localization.Catalog, ServerLanguage.English);
+            var lobbyUk = LobbyLanguageHint.Text(localization.Catalog, localization.Language(a));
+            var lobbyRu = LobbyLanguageHint.Text(localization.Catalog, localization.Language(b));
+            Check("lobby_language_hint_translations", lobbyEn.Contains("Server language") && lobbyEn.Contains("→ Localization") &&
+                lobbyUk.Contains("Esc → Налаштування") && lobbyUk.Contains("→ Локалізація") &&
+                lobbyRu.Contains("Esc → Настройки") && lobbyRu.Contains("→ Локализация") &&
+                new[] { lobbyEn, lobbyUk, lobbyRu }.All(text => text.Contains("<pos=42>") && text.Contains("→ Server-Specific")));
             var settingSource = new ServerSpecificSettingBase[] { new SSKeybindSetting(12341234, "See Perks", hint: "Shows you your perks."), new SSDropdownSetting(12341235, "Input Method", new[] { "Toggle", "Hold" }) };
             var uk = localization.SettingsFor(a, settingSource);
             var ru = localization.SettingsFor(b, settingSource);

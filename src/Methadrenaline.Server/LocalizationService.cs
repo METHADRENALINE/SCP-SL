@@ -20,6 +20,7 @@ internal sealed class LocalizationService : IDisposable
     private static readonly MethodInfo CloneObject = typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic)!;
     private readonly Dictionary<ReferenceHub, ServerLanguage> languages = new();
     private readonly ServerSpecificSettingBase[] ownSettings;
+    private readonly LobbyLanguageHint lobbyHint;
     private bool disposed;
     internal LocalizationCatalog Catalog { get; }
 
@@ -27,6 +28,7 @@ internal sealed class LocalizationService : IDisposable
     {
         using (var stream = typeof(ServerPlugin).Assembly.GetManifestResourceStream("Methadrenaline.Server.Localization.catalog.xml") ?? throw new InvalidOperationException("Localization resource is missing."))
             Catalog = LocalizationCatalog.Read(stream);
+        lobbyHint = new LobbyLanguageHint(this);
         ownSettings = new ServerSpecificSettingBase[]
         {
             new SSGroupHeader(HeaderId, "Localization"),
@@ -46,6 +48,7 @@ internal sealed class LocalizationService : IDisposable
         ServerSpecificSettingsSync.ServerOnSettingValueReceived += Received;
         PlayerEvents.Left += Left;
         foreach (Player player in Player.List.Where(p => !p.IsHost && !p.IsNpc)) Refresh(player.ReferenceHub);
+        lobbyHint.Enable();
     }
 
     internal ServerLanguage Language(ReferenceHub? hub) => hub != null && languages.TryGetValue(hub, out var language) ? language : ServerLanguage.English;
@@ -157,6 +160,7 @@ internal sealed class LocalizationService : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        lobbyHint.Dispose();
         ServerSpecificSettingsSync.ServerOnSettingValueReceived -= Received;
         PlayerEvents.Left -= Left;
         ServerSpecificSettingsSync.DefinedSettings = (ServerSpecificSettingsSync.DefinedSettings ?? Array.Empty<ServerSpecificSettingBase>()).Where(s => !ownSettings.Contains(s)).ToArray();

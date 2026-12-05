@@ -9,6 +9,7 @@ using LabApi.Events.Handlers;
 using LabApi.Features.Wrappers;
 using MapGeneration;
 using MEC;
+using PlayerRoles.FirstPersonControl;
 using SwiftArcadeMode.Features;
 using SwiftArcadeMode.Features.Humans.Perks;
 using SwiftArcadeMode.Features.Scoring;
@@ -102,21 +103,64 @@ internal static class PerkRoomSpawnPatch
         return new CodeMatcher(instructions)
             .MatchStartForward(new CodeMatch(i => i.Calls(position)), new CodeMatch(i => i.Calls(up)),
                 new CodeMatch(OpCodes.Ldc_R4, 2f), new CodeMatch(OpCodes.Call, AccessTools.Method(typeof(Vector3), "op_Multiply", new[] { typeof(Vector3), typeof(float) })),
-                new CodeMatch(OpCodes.Call, AccessTools.Method(typeof(Vector3), "op_Addition")))
+                new CodeMatch(OpCodes.Call, AccessTools.Method(typeof(Vector3), "op_Addition")),
+                new CodeMatch(i => i.Calls(AccessTools.Method(typeof(PerkSpawner), nameof(PerkSpawner.SpawnPerk)))))
             .ThrowIfInvalid("SwiftArcade's default room perk position has changed.")
-            .SetInstructionAndAdvance(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(PerkRoomSpawnPatch), nameof(SpawnPosition))))
-            .RemoveInstructions(4)
+            .SetInstructionAndAdvance(new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(PerkRoomSpawnPatch), nameof(SpawnRoomPerk))))
+            .RemoveInstructions(5)
             .InstructionEnumeration();
     }
 
-    internal static Vector3 SpawnPosition(Room room)
+    private static Pickup? SpawnRoomPerk(PerkAttribute perk, Room room) =>
+        SpawnPosition(room) is { } position ? PerkSpawner.SpawnPerk(perk, position) : null;
+
+    internal static Vector3? SpawnPosition(Room room)
     {
+        if (room.Name is RoomName.HczWaysideIncinerator or RoomName.EzGateB or RoomName.EzCollapsedTunnel)
+            return EntranceSpawnPosition(room);
         // The chamber door and the pipe corridor's tarp both cross their room origins.
         if (room.Name == RoomName.Hcz096)
             return room.Base.transform.TransformPoint(new Vector3(-4.2f, 0.4f, 0f));
         if (room.Base.name.StartsWith("HCZ_Straight_PipeRoom", StringComparison.Ordinal))
             return room.Base.transform.TransformPoint(new Vector3(3.5f, 0.4f, 0f));
         return room.Position + Vector3.up * 2f;
+    }
+
+    private static Vector3? EntranceSpawnPosition(Room room)
+    {
+        foreach (var neighbor in room.AdjacentRooms)
+        {
+            var gridOffset = neighbor.Base.MainCoords - room.Base.MainCoords;
+            if (gridOffset.y != 0 || Math.Abs(gridOffset.x) + Math.Abs(gridOffset.z) != 1) continue;
+            var offset = Vector3.Scale((Vector3)gridOffset, RoomIdentifier.GridScale);
+            var entrance = room.Position + offset * .5f;
+            var inward = -offset.normalized;
+            var across = Vector3.Cross(Vector3.up, inward) * .3f;
+            for (float distance = .9f; distance < 2f; distance += .3f)
+            {
+                var point = entrance + inward * distance;
+                if (!TryFloor(point, out var floor) || Room.GetRoomAtPosition(floor + Vector3.up) != room ||
+                    Physics.CheckCapsule(floor + Vector3.up * .36f, floor + Vector3.up * 1.5f, .28f,
+                        FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore)) continue;
+
+                // Check the approach and both sides of the coin for a continuous level surface.
+                if (LevelFloor(point - inward * .35f, floor.y) && LevelFloor(point + across, floor.y) &&
+                    LevelFloor(point - across, floor.y))
+                    return floor + Vector3.up * .4f;
+            }
+        }
+        return null;
+    }
+
+    private static bool LevelFloor(Vector3 point, float height) =>
+        TryFloor(point, out var floor) && Mathf.Abs(floor.y - height) < .15f;
+
+    private static bool TryFloor(Vector3 point, out Vector3 floor)
+    {
+        bool hit = Physics.Raycast(point + Vector3.up, Vector3.down, out var surface, 1.75f,
+            FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore);
+        floor = surface.point;
+        return hit && surface.normal.y > .95f;
     }
 }
 

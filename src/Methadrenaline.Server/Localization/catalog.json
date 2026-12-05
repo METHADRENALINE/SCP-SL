@@ -360,6 +360,18 @@
     "ru": "Самоплавление через {0} с! Беги, чтобы выжить!"
   },
   {
+    "source": "Server language",
+    "en": "Server language",
+    "uk": "Мова сервера",
+    "ru": "Язык сервера"
+  },
+  {
+    "source": "Esc → Settings",
+    "en": "Esc → Settings",
+    "uk": "Esc → Налаштування",
+    "ru": "Esc → Настройки"
+  },
+  {
     "source": "Localization",
     "en": "Localization",
     "uk": "Локалізація",
@@ -1498,6 +1510,12 @@
     "en": "No upgrades available.",
     "uk": "Поки немає покращень.",
     "ru": "Пока нет улучшений."
+  },
+  {
+    "source": "Open keycard doors, lockers and generators, and bypass SCP door locks.",
+    "en": "Open keycard doors, lockers and generators, and bypass SCP door locks.",
+    "uk": "Відчиняйте двері, шафки й генератори без картки та обходьте блокування дверей SCP.",
+    "ru": "Открывайте двери, ящики и генераторы без ключ-карты и обходите блокировки дверей SCP."
   },
   {
     "source": "Open any door, even locked ones.",

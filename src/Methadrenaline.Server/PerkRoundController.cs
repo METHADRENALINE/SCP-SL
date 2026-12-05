@@ -102,6 +102,39 @@ internal sealed class PerkRoundController : IDisposable
 
     internal bool IsCurrent(int epoch) => !disposed && Active && epoch == Epoch;
 
+    internal bool TryRespawnPerks(out string response)
+    {
+        if (!Round.IsRoundInProgress || RoundRestarting.RoundRestart.IsRoundRestarting)
+        {
+            response = "Perk respawn requires an active round.";
+            return false;
+        }
+        if (!Active || !PerkSpawner.AllowSpawn)
+        {
+            response = "Perk spawning is disabled in this round.";
+            return false;
+        }
+
+        response = $"Spawned {RespawnPerkPickups()} perk pickups.";
+        return true;
+    }
+
+    internal static int RespawnPerkPickups()
+    {
+        ClearPerkPickups(action => action());
+        PerkSpawner.SpawnPerks();
+        return PerkSpawner.PerkPickups.Count;
+    }
+
+    private static void ClearPerkPickups(Action<Action> clean)
+    {
+        foreach (var pickup in Pickup.List.Where(p => PerkSpawner.PerkPickups.ContainsKey(p.Serial)).ToArray()) clean(pickup.Destroy);
+        PerkSpawner.PerkPickups.Clear();
+        foreach (var light in PerkSpawner.LightSources.Values.ToArray())
+            if (light.Base != null) clean(light.Destroy);
+        PerkSpawner.LightSources.Clear();
+    }
+
     internal void Resume()
     {
         if (Active) return;
@@ -120,7 +153,7 @@ internal sealed class PerkRoundController : IDisposable
         {
             arcade.Enable();
             ScpPerkProgression.Enable();
-            Scp096Upgrades.Enable();
+            ScpRoleUpgrades.Enable();
             ArcadeContentPolicy.Apply();
             foreach (Player player in Player.List.Where(p => !p.IsHost && !p.IsNpc))
                 player.GetPerkInventory().BaseLimit = player.IsSCP ? 2 : 5;
@@ -136,7 +169,7 @@ internal sealed class PerkRoundController : IDisposable
     {
         Epoch++;
         ScpPerkProgression.Disable();
-        Scp096Upgrades.Disable();
+        ScpRoleUpgrades.Disable();
         Active = false;
         if (Cleaning) return;
         Cleaning = true;
@@ -170,11 +203,7 @@ internal sealed class PerkRoundController : IDisposable
             ProjectileManager.All.Clear();
             foreach (var deployable in DeployableManager.AllDeployables.ToArray()) Clean(deployable.Destroy);
             DeployableManager.AllDeployables.Clear();
-            foreach (var pickup in Pickup.List.Where(p => PerkSpawner.PerkPickups.ContainsKey(p.Serial)).ToArray()) Clean(pickup.Destroy);
-            PerkSpawner.PerkPickups.Clear();
-            foreach (var light in PerkSpawner.LightSources.Values.ToArray())
-                if (light.Base != null) Clean(light.Destroy);
-            PerkSpawner.LightSources.Clear();
+            ClearPerkPickups(Clean);
             Shopkeeper.ClaimStatus.Clear();
             RecipeManager.All.Clear();
             ScoringManager.Events.Clear();

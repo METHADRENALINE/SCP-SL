@@ -314,7 +314,47 @@ public sealed class CommunityCommand : ICommand
 {
     public string Command => "md";
     public string[] Aliases => Array.Empty<string>();
-    public string Description => "Facility events: status, event <name>, map <player ID>, coin <player ID>, stop, pause, resume, diagnose, localization.";
+    public string Description => "Manage METHADRENALINE. Use md help to list commands.";
+
+    private const string Help = """
+        METHADRENALINE commands (FacilityManagement)
+
+        Status and items
+          md [status]                     Show event, round and plugin status.
+          md map <player ID>              Equip a Site-02 Map.
+          md coin <player ID>             Equip a Fortune Coin.
+          md grenade                      Spawn a grenade during an active round.
+
+        Events
+          md event <name>                 Start chaos, gravity, levitation, blackout, doors or signals.
+          md stop                         Stop active events.
+          md pause | md resume             Pause or resume automatic events.
+
+        Modes and perks
+          md mode                         Show Paravoz and the next mode override.
+          md mode next <mode>             Override the next round (Plain, Perks, Paravoz, Blackout, Escort or HideAndSeek).
+          md mode solo carrier|runner <player ID>   Start a Paravoz solo test.
+          md mode solo hunter|hider <player ID>     Start a Hide and Seek solo test.
+          md mode cancel                  Cancel the active solo test.
+          md perks [status]               Show the current perk status.
+          md perks respawn                Replace perk pickups on the map in an active perks round.
+
+        Bracelets
+          md bracelets                    Show bracelet status.
+          md bracelets test <player ID>    Start the prisoner playtest.
+          md bracelets captor-test <player ID>   Start the captor playtest.
+          md bracelets cancel             Cancel the bracelet playtest.
+
+        Diagnostics
+          md diagnose                     Check the facility event director.
+          md gameplay                     Run gameplay checks.
+          md environmentcheck             Run Paravoz environment checks.
+          md mapcheck                     Run Site-02 Map checks.
+          md localization                 Check localization.
+          md voting                       Check mode voting.
+          md perks diagnose               Check perks on an empty server in the lobby.
+          md bracelets diagnose           Check bracelets on an empty server in the lobby.
+        """;
 
     public bool Execute(ArraySegment<string> arguments, ICommandSender sender, out string response)
     {
@@ -324,6 +364,7 @@ public sealed class CommunityCommand : ICommand
         string action = arguments.Count == 0 ? "status" : arguments.Array![arguments.Offset].ToLowerInvariant();
         switch (action)
         {
+            case "help": response = Help; return true;
             case "environmentcheck": response = ParavozEnvironmentDiagnostics.Run(plugin); return response == "Environment diagnostics started.";
             case "mapcheck": response = SiteMapOnlyDiagnostics.Run(plugin); return response == "Site map diagnostics started.";
             case "map":
@@ -353,7 +394,19 @@ public sealed class CommunityCommand : ICommand
             case "gameplay": response = GameplayDiagnostics.Run(plugin); return response == "Gameplay diagnostics started.";
             case "voting": response = VotingDiagnostics.Run(plugin); return !response.Contains("FAIL") && !response.Contains("require");
             case "localization": response = plugin.Localization == null ? "Localization is disabled." : plugin.Localization.Diagnostics() + "\n" + LocalizationDiagnostics.Run(plugin.Localization); return !response.Contains("FAIL");
-            case "perks": response = arguments.Count == 2 && arguments.Array![arguments.Offset + 1] == "diagnose" ? PerkRoundDiagnostics.Run(plugin.PerkRounds!) : plugin.PerkRounds!.Status; return !response.Contains("FAIL");
+            case "perks":
+                if (arguments.Count == 1) { response = plugin.PerkRounds!.Status; return true; }
+                if (arguments.Count == 2)
+                {
+                    switch (arguments.Array![arguments.Offset + 1].ToLowerInvariant())
+                    {
+                        case "status": response = plugin.PerkRounds!.Status; return true;
+                        case "respawn": return plugin.PerkRounds!.TryRespawnPerks(out response);
+                        case "diagnose": response = PerkRoundDiagnostics.Run(plugin.PerkRounds!); return !response.Contains("FAIL") && !response.Contains("require");
+                    }
+                }
+                response = "Use md perks status, md perks respawn or md perks diagnose.";
+                return false;
             case "bracelets":
                 if (arguments.Count == 3 && arguments.Array![arguments.Offset + 1] == "captor-test" && int.TryParse(arguments.Array![arguments.Offset + 2], out int captorId))
                 { response = plugin.Bracelets!.Playtest!.StartCaptor(captorId); return response == "Captor bracelet playtest preparing."; }

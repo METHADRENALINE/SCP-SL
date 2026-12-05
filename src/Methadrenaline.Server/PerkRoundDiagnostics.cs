@@ -3,12 +3,17 @@ using System.Collections.Generic;
 using System.Linq;
 using CommandSystem;
 using HarmonyLib;
+using Interactables.Interobjects.DoorUtils;
+using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Handlers;
 using LabApi.Features.Wrappers;
 using MEC;
 using Mirror;
 using NetworkManagerUtils.Dummies;
 using PlayerRoles;
 using PlayerRoles.FirstPersonControl;
+using PlayerRoles.PlayableScps.Scp079;
+using PlayerRoles.PlayableScps.Scp079.Cameras;
 using SwiftArcadeMode.Features;
 using SwiftArcadeMode.Features.Game.Modes;
 using SwiftArcadeMode.Features.Humans.Perks;
@@ -30,7 +35,7 @@ internal static class PerkRoundDiagnostics
     internal static string Run(PerkRoundController controller)
     {
         if (Round.IsRoundInProgress || Player.List.Any(p => !p.IsHost && !p.IsNpc)) return "Perk diagnostics require an empty waiting server.";
-        const int expectedPerkCount = 56;
+        const int expectedPerkCount = 59;
         var checks = new List<string>();
         ReferenceHub? hub = null;
         bool removed = false;
@@ -59,13 +64,19 @@ internal static class PerkRoundDiagnostics
                         Check("class_pickups_blocked_" + type.Name, PerkSpawner.SpawnPerk(stale, player.Position) == null);
                     }
                     Check("vanilla_role_preserved", player.Role == RoleTypeId.Tutorial);
+                    ProbeLockPicker(player, Check);
+                    ProbeComputerUpgrades(player, Check);
                     Check("perk_grant_enabled", player.GivePerk(typeof(Turret)));
                     PerkSpawner.SpawnPerks();
                     Check("perk_pickups_spawn", PerkSpawner.PerkPickups.Count > 0 && PerkSpawner.LightSources.Count > 0);
                     Check("spawned_perks_have_no_classes", PerkSpawner.PerkPickups.Values.All(p => !ArcadeContentPolicy.IsExcluded(p.Perk)));
                     foreach (var room in Room.List.Where(room => room.Base != null))
                     {
-                        var spawn = PerkRoomSpawnPatch.SpawnPosition(room);
+                        if (PerkRoomSpawnPatch.SpawnPosition(room) is not { } spawn)
+                        {
+                            Check("clear_perk_floor_" + room.Base.name, false);
+                            continue;
+                        }
                         if (spawn == room.Position + Vector3.up * 2f) continue;
                         Check("clear_perk_floor_" + room.Base.name, Room.GetRoomAtPosition(spawn) == room &&
                             Physics.Raycast(spawn, Vector3.down, out var floor, .7f, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
@@ -75,6 +86,7 @@ internal static class PerkRoundDiagnostics
                             Check("scp096_perk_spawn_uses_new_position", Pickup.List.Any(p =>
                                 PerkSpawner.PerkPickups.ContainsKey(p.Serial) && (p.Position - spawn).sqrMagnitude < .01f));
                     }
+                    ProbePerkRespawn(player, Check);
                     player.AddCustomEffect(new ProbeEffect(() => removed = true));
                     Check("custom_effect_added", CustomEffectManager.Containers[player].ActiveEffects.Count == 1);
                     var spell = new Fireball();
@@ -115,6 +127,166 @@ internal static class PerkRoundDiagnostics
             if (hub != null) NetworkServer.Destroy(hub.gameObject);
         }
         return string.Join("\n", checks);
+    }
+
+    private static void ProbeLockPicker(Player player, Action<string, bool> check)
+    {
+        var perk = PerkManager.GetPerk("lockpicker");
+        check("legendary_lock_picker_in_spawn_pool", perk is { Rarity: Rarity.Legendary } &&
+            PerkSpawner.PerkSpawnRules is PerkSpawnRulesBasic rules && rules.Criteria(perk));
+
+        var door = Door.List.FirstOrDefault(door => !door.IsOpened && door.LockReason == DoorLockReason.None &&
+            door is not ElevatorDoor && door.Permissions != 0 &&
+            door.DoorName is not (LabApi.Features.Enums.DoorName.Hcz079FirstGate or LabApi.Features.Enums.DoorName.Hcz079SecondGate));
+        var chamber = Locker.List.Where(locker => locker.Base is MapGeneration.Distributors.PedestalScpLocker)
+            .SelectMany(locker => locker.Chambers)
+            .FirstOrDefault(chamber => !chamber.IsOpen && chamber.RequiredPermissions != 0);
+        var generator = Generator.List.FirstOrDefault(generator => !generator.IsUnlocked && generator.RequiredPermissions != 0);
+        if (door == null || !player.GivePerk(typeof(LockPickerPerk)))
+        {
+            check("lock_picker_open_permissions", false);
+            return;
+        }
+
+        bool CanOpen()
+        {
+            var ev = new PlayerInteractingDoorEventArgs(player.ReferenceHub, door.Base, false);
+            PlayerEvents.OnInteractingDoor(ev);
+            return ev.IsAllowed && ev.CanOpen;
+        }
+
+        bool CanOpenLocker(bool allowed = true)
+        {
+            if (chamber == null) return false;
+            var ev = new PlayerInteractingLockerEventArgs(player.ReferenceHub, chamber.Locker.Base, chamber.Base, false)
+                { IsAllowed = allowed };
+            PlayerEvents.OnInteractingLocker(ev);
+            return ev.CanOpen;
+        }
+
+        bool CanUnlockGenerator(bool allowed = true)
+        {
+            if (generator == null) return false;
+            var ev = new PlayerUnlockingGeneratorEventArgs(player.ReferenceHub, generator.Base, false)
+                { IsAllowed = allowed };
+            PlayerEvents.OnUnlockingGenerator(ev);
+            return ev.CanOpen;
+        }
+
+        check("lock_picker_open_permissions", CanOpen());
+        try
+        {
+            check("lock_picker_opens_scp_locker", CanOpenLocker());
+            check("lock_picker_unlocks_generator", CanUnlockGenerator());
+            check("lock_picker_keeps_locker_and_generator_vetoes", !CanOpenLocker(false) && !CanUnlockGenerator(false));
+            door.Lock(DoorLockReason.Regular079, true);
+            check("lock_picker_open_scp_lock", CanOpen());
+            door.Lock(DoorLockReason.Isolation, true);
+            check("lock_picker_keeps_isolation", !CanOpen());
+        }
+        finally
+        {
+            door.Lock(DoorLockReason.Isolation, false);
+            door.Lock(DoorLockReason.Regular079, false);
+            player.RemovePerk(typeof(LockPickerPerk));
+        }
+        check("lock_picker_removal_restores_permissions", !CanOpen());
+        check("lock_picker_removal_restores_locker_and_generator_permissions", !CanOpenLocker() && !CanUnlockGenerator());
+    }
+
+    private static void ProbeComputerUpgrades(Player player, Action<string, bool> check)
+    {
+        Type recharge = typeof(Scp079Recharge), efficiency = typeof(Scp079Efficiency);
+        check("scp079_paths_restricted_to_role", !player.GivePerk(recharge) && !player.GivePerk(efficiency));
+        player.SetRole(RoleTypeId.Scp079);
+        try
+        {
+            if (player.RoleBase is not Scp079Role role || !role.SubroutineModule.TryGetSubroutine<Scp079AuxManager>(out var energy) ||
+                !role.SubroutineModule.TryGetSubroutine<Scp079CurrentCameraSync>(out var camera))
+            {
+                check("scp079_native_energy_available", false);
+                return;
+            }
+
+            var inventory = player.GetPerkInventory();
+            var queue = inventory.UpgradeQueue;
+            var regenGetter = AccessTools.PropertyGetter(typeof(Scp079AuxManager), "RegenSpeed");
+            float Regen() => (float)regenGetter.Invoke(energy, null);
+            float baseRegen = Regen(), baseMax = energy.MaxAux;
+            for (int i = 0; i < 7; i++) queue.Create(3, new List<UpgradePathAttribute>());
+
+            bool Choose(Type type) => queue.Upgrades.Count > 0 && queue.Choose(
+                Array.FindIndex(queue.Upgrades.Peek().Choices, path => path.Perk.Perk == type), out _);
+
+            for (int level = 1; level <= 3; level++)
+            {
+                float multiplier = 1f + level * .1f;
+                check("scp079_recharge_level_" + level, Choose(recharge) && baseRegen > 0 &&
+                    Mathf.Abs(Regen() - baseRegen * multiplier) < .001f);
+                float factor = (10 - level) / 10f;
+                check("scp079_efficiency_level_" + level, Choose(efficiency) && energy.MaxAux == baseMax &&
+                    Mathf.Abs(Scp079AuxCostPatch.Cost(100f, camera) - 100f * factor) < .001f);
+                CheckCameraCost("scp079_switch_cost_level_" + level, camera, energy, factor, check);
+            }
+            queue.Create(3, new List<UpgradePathAttribute>());
+            check("scp079_no_queued_maxed_paths", queue.Upgrades.Count == 0);
+            inventory.RemovePerk(efficiency);
+            CheckCameraCost("scp079_full_price_restored", camera, energy, 1f, check);
+        }
+        finally { player.SetRole(RoleTypeId.Tutorial); }
+        check("scp079_paths_cleared_on_role_change", !player.GetPerkInventory().HasPerk(recharge) &&
+            !player.GetPerkInventory().HasPerk(efficiency));
+    }
+
+    private static void CheckCameraCost(string name, Scp079CurrentCameraSync camera, Scp079AuxManager energy,
+        float factor, Action<string, bool> check)
+    {
+        var cameras = Scp079InteractableBase.AllInstances.OfType<Scp079Camera>().Where(candidate =>
+            candidate && candidate.Room && candidate.Room.Zone == MapGeneration.FacilityZone.HeavyContainment &&
+            Scp079InteractableBase.TryGetInteractable<Scp079Camera>(candidate.SyncId, out var registered) &&
+            registered == candidate).ToArray();
+        var setCamera = AccessTools.PropertySetter(typeof(Scp079CurrentCameraSync), nameof(Scp079CurrentCameraSync.CurrentCamera));
+        foreach (var origin in cameras)
+        {
+            setCamera.Invoke(camera, new object[] { origin });
+            var target = cameras.FirstOrDefault(candidate =>
+                candidate != origin && camera.GetSwitchCost(candidate) > 0 && camera.GetSwitchCost(candidate) < energy.MaxAux);
+            if (!target) continue;
+
+            float price = camera.GetSwitchCost(target) * factor;
+            // The discounted balance is deliberately too low to pay the original price.
+            energy.CurrentAux = price + .01f;
+            using var writer = NetworkWriterPool.Get();
+            writer.WriteByte(0); // ClientSwitchState.None accompanies a confirmed camera ID.
+            writer.WriteUShort(target.SyncId);
+            using var reader = NetworkReaderPool.Get(writer.ToArraySegment());
+            camera.ServerProcessCmd(reader);
+            bool switched = camera.CurrentCamera == target;
+            bool paid = Mathf.Abs(energy.CurrentAux - .01f) < .001f;
+            check(switched && paid ? name : $"{name} (switched {switched}, balance {energy.CurrentAux:0.###}, price {price:0.###})",
+                switched && paid);
+            return;
+        }
+        check($"{name} ({cameras.Length} registered HCZ cameras, no paid route)", false);
+    }
+
+    private static void ProbePerkRespawn(Player player, Action<string, bool> check)
+    {
+        var old = PerkSpawner.PerkPickups.Keys.ToArray();
+        var ordinaryItem = Pickup.Create(ItemType.Coin, player.Position);
+        try
+        {
+            int count = PerkRoundController.RespawnPerkPickups();
+            check("perk_respawn_replaces_map_pickups", old.Length > 0 && count > 0 &&
+                !old.Any(PerkSpawner.PerkPickups.ContainsKey) && !old.Any(PerkSpawner.LightSources.ContainsKey) &&
+                PerkSpawner.LightSources.Count == count);
+            check("perk_respawn_keeps_ordinary_loot_and_player_perks", ordinaryItem is { IsDestroyed: false } &&
+                Pickup.List.Contains(ordinaryItem) && player.GetPerkInventory().HasPerk(typeof(Turret)));
+        }
+        finally
+        {
+            if (ordinaryItem is { IsDestroyed: false }) ordinaryItem.Destroy();
+        }
     }
 
     private sealed class ProbeEffect(Action onRemoved) : CustomEffectBase(20)
