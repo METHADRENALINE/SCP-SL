@@ -6,7 +6,7 @@ using RueI.API.Parsing;
 
 namespace Methadrenaline.Server;
 
-internal sealed class SiteMapElement : Element
+internal class PositionedHudElement : Element
 {
     private static readonly ConstructorInfo Constructor = typeof(ParsedData)
         .GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
@@ -14,7 +14,7 @@ internal sealed class SiteMapElement : Element
     private static readonly Type Modifications = Constructor.GetParameters()[2].ParameterType;
     private readonly ParsedData data;
 
-    internal SiteMapElement(string content) : base(875)
+    internal PositionedHudElement(float baseline, string content) : base(baseline)
     {
         ZIndex = 20;
         data = (ParsedData)Constructor.Invoke(new[] { (object)content,
@@ -23,3 +23,5 @@ internal sealed class SiteMapElement : Element
 
     protected override ParsedData GetParsedData(ReferenceHub hub) => data;
 }
+
+internal sealed class SiteMapElement(string content) : PositionedHudElement(875, content) { }
