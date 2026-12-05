@@ -16,7 +16,8 @@ namespace Methadrenaline.Server;
 internal sealed class VoicePacketProcessor(
     string effectName,
     Func<Player, bool> applies,
-    Func<(Action<float[], int> Process, Action Reset)> createEffect) : IDisposable
+    Func<(Action<float[], int> Process, Action Reset)> createEffect,
+    Action<Player>? onAudible = null) : IDisposable
 {
     private readonly Dictionary<uint, Stream> streams = new();
     private readonly Dictionary<uint, float> retryAfter = new();
@@ -39,7 +40,7 @@ internal sealed class VoicePacketProcessor(
             if (streams.TryGetValue(id, out var stream) && stream.Life != player.LifeId)
             { Forget(id); stream = null; }
             if (stream == null) streams.Add(id, stream = new Stream(player.LifeId, createEffect()));
-            stream.Transform(ref message, now);
+            if (stream.Transform(ref message, now, onAudible != null) && !player.IsMuted) onAudible?.Invoke(player);
         }
         catch (Exception error)
         {
@@ -82,23 +83,27 @@ internal sealed class VoicePacketProcessor(
             catch { decoder.Dispose(); throw; }
         }
 
-        internal void Transform(ref VoiceMessage message, float now)
+        internal bool Transform(ref VoiceMessage message, float now, bool checkVolume)
         {
             int count = decoder.Decode(message.Data, message.DataLength, samples);
             // Stock clients produce 480-sample packets. Opus also supports the
             // shorter 120/240 frames; larger frames exceed the native buffer.
-            if (count != 120 && count != 240 && count != 480) return;
+            if (count != 120 && count != 240 && count != 480) return false;
             if (now - lastPacket > 0.5f) effect.Reset();
             lastPacket = now;
+            bool audible = false;
+            if (checkVolume && message.Channel == VoiceChat.VoiceChatChannel.Proximity)
+                for (int i = 0; i < count && !audible; i++) audible = Math.Abs(samples[i]) > .012f;
             effect.Process(samples, count);
             int length = encoder.Encode(samples, encoded, count);
-            if (length <= 0 || length > encoded.Length) return;
+            if (length <= 0 || length > encoded.Length) return false;
             // Incoming network buffers may be pooled/shared. Own the outgoing
             // bytes; never modify Talky's source data or a previous packet.
             var output = new byte[length];
             Buffer.BlockCopy(encoded, 0, output, 0, length);
             message.Data = output;
             message.DataLength = length;
+            return audible;
         }
 
         public void Dispose()

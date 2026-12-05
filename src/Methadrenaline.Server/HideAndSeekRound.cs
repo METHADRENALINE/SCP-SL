@@ -21,7 +21,7 @@ using Random = UnityEngine.Random;
 
 namespace Methadrenaline.Server;
 
-internal sealed class HideAndSeekRound
+internal sealed partial class HideAndSeekRound
 {
     private sealed class WallMovement(Player player)
     {
@@ -43,12 +43,14 @@ internal sealed class HideAndSeekRound
         internal readonly WallMovement Movement = new(player);
         internal NightVision? Vision;
         internal bool Hit;
+        internal float NextVoicePulse;
     }
     private sealed class Hunter(Player player)
     {
         internal readonly int Life = player.LifeId;
         internal readonly WallMovement Movement = new(player);
         internal LightSourceToy? Lamp;
+        internal readonly HunterEchoDisplay Echoes = new();
     }
 
     private const float CupScale = .15f;
@@ -70,7 +72,7 @@ internal sealed class HideAndSeekRound
     {
         var dsp = new HiderVoicePitch();
         return (dsp.Process, dsp.Reset);
-    });
+    }, VoiceNoise);
 
     internal VoicePacketProcessor Voice { get; }
     internal bool Active => arena != null;
@@ -172,6 +174,7 @@ internal sealed class HideAndSeekRound
         var hat = Pickup.Create(ItemType.SCP268, arena.RandomFloor() + Vector3.up * .18f);
         hatSerial = (hat ?? throw new InvalidOperationException("SCP-268 pickup unavailable.")).Serial;
         signals.Load();
+        ListenForNoise(true);
         clock = new HideAndSeekClock(Time.realtimeSinceStartup, arena.HuntSeconds);
         foreach (var player in hiders.Keys.Concat(hunters.Keys))
         {
@@ -195,9 +198,13 @@ internal sealed class HideAndSeekRound
     private void Tick()
     {
         float now = Time.realtimeSinceStartup;
-        if (arena == null || clock == null || now < nextTick) return;
+        if (arena == null || clock == null || winner.HasValue) return;
+        if (Hunting)
+            foreach (var pair in hunters)
+                if (pair.Value.Lamp is { IsDestroyed: false } lamp && !pair.Key.IsDestroyed)
+                    AimLamp(lamp, pair.Key);
+        if (now < nextTick) return;
         nextTick = now + .1f;
-        if (winner.HasValue) return;
         foreach (var player in hunters.Keys.Where(player => !IsActiveHunter(player)).ToArray())
             Forget(player);
         if (hunters.Count == 0)
@@ -227,11 +234,7 @@ internal sealed class HideAndSeekRound
             {
                 if (player.Room?.Zone != arena.Zone) player.Position = arena.RandomFloor() + Vector3.up;
                 Crawl(player, pair.Value.Movement);
-                if (pair.Value.Lamp is { } lamp)
-                {
-                    lamp.Position = player.Camera.position + player.Camera.forward * .25f;
-                    lamp.Rotation = player.Camera.rotation;
-                }
+                if (viewers.Contains(player)) pair.Value.Echoes.Draw(player, now);
             }
             else
             {
@@ -247,7 +250,8 @@ internal sealed class HideAndSeekRound
             if (player.IsDestroyed || !player.IsAlive || player.LifeId != pair.Value.Life) continue;
             if (player.Room is not { } room || room.Zone != arena.Zone || room.Name == MapGeneration.RoomName.Pocket) player.Position = arena.RandomFloor() + Vector3.up * .25f;
             Crawl(player, pair.Value.Movement);
-            if (call) signals.Play(player, IsActiveHunter);
+            if (call && signals.Play(player, IsActiveHunter))
+                Pulse(player, player.Camera.position, HideAndSeekSignals.AudibleRadius);
         }
         signals.Update();
     }
@@ -257,8 +261,11 @@ internal sealed class HideAndSeekRound
 
     private static LightSourceToy SpawnLamp(Player player)
     {
-        var eye = player.Camera;
-        var lamp = LightSourceToy.Create(eye.position, eye.rotation, null, networkSpawn: false);
+        var lamp = LightSourceToy.Create(Vector3.zero, player.ReferenceHub.transform, networkSpawn: false);
+        AimLamp(lamp, player);
+        lamp.Base.NetworkPosition = lamp.Transform.localPosition;
+        lamp.Base.NetworkRotation = lamp.Transform.localRotation;
+        lamp.Base.NetworkScale = lamp.Transform.localScale;
         lamp.Type = LightType.Spot;
         lamp.SpotAngle = 90;
         lamp.InnerSpotAngle = 55;
@@ -266,9 +273,18 @@ internal sealed class HideAndSeekRound
         lamp.Intensity = 7;
         lamp.ShadowType = LightShadows.None;
         lamp.IsStatic = false;
-        lamp.SyncInterval = .1f;
+        lamp.SyncInterval = .05f;
+        lamp.MovementSmoothing = 64;
         lamp.Spawn();
         return lamp;
+    }
+
+    private static void AimLamp(LightSourceToy lamp, Player player)
+    {
+        var eye = player.Camera;
+        var root = player.ReferenceHub.transform;
+        lamp.Transform.localPosition = root.InverseTransformPoint(eye.position + eye.forward * .16f);
+        lamp.Transform.localRotation = Quaternion.Inverse(root.rotation) * eye.rotation;
     }
 
     private static void Crawl(Player player, WallMovement state)
@@ -304,6 +320,7 @@ internal sealed class HideAndSeekRound
     private void Finish(RoundSummary.LeadingTeam team)
     {
         winner = team;
+        foreach (var pair in hunters) pair.Value.Echoes.Clear(pair.Key);
         if (!Round.IsLocked) Round.End(force: true);
     }
 
@@ -353,6 +370,7 @@ internal sealed class HideAndSeekRound
         if (hunters.TryGetValue(player, out var hunter))
         {
             hunters.Remove(player);
+            hunter.Echoes.Clear(player);
             if (!player.IsDestroyed) hunter.Movement.Restore(player);
             if (hunter.Lamp is { IsDestroyed: false } lamp) lamp.Destroy();
         }
@@ -417,6 +435,7 @@ internal sealed class HideAndSeekRound
     internal void Reset()
     {
         StaticUnityMethods.OnFixedUpdate -= Tick;
+        ListenForNoise(false);
         clock = null;
         winner = null;
         foreach (var player in hiders.Keys.ToArray()) Forget(player);

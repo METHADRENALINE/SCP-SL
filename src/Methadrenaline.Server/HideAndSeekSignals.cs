@@ -11,7 +11,7 @@ namespace Methadrenaline.Server;
 
 internal sealed class HideAndSeekSignals
 {
-    private const float AudibleRadius = 30f;
+    internal const float AudibleRadius = 30f;
     private const float FullVolumeRadius = 8f;
     private const float CueGain = 3.2f;
     private readonly string clip = "md-hide-" + Guid.NewGuid().ToString("N");
@@ -36,15 +36,15 @@ internal sealed class HideAndSeekSignals
         }
     }
 
-    internal void Play(Player source, Func<Player?, bool> isActiveHunter)
+    internal bool Play(Player source, Func<Player?, bool> isActiveHunter)
     {
-        if (!AudioClipStorage.AudioClips.ContainsKey(clip)) return;
+        if (!AudioClipStorage.AudioClips.ContainsKey(clip)) return false;
         var audio = AudioPlayer.Create(clip + "-" + source.NetworkId, destroyWhenAllClipsPlayed: false,
             sendSoundGlobally: false, condition: hub => Player.Get(hub) is { } hunter && isActiveHunter(hunter) &&
                 !source.IsDestroyed && source.IsAlive && (hunter.Position - source.Position).sqrMagnitude <= AudibleRadius * AudibleRadius);
-        if (audio == null) return;
+        if (audio == null) return false;
         var speaker = audio.AddSpeaker("hider", source.Camera.position, volume: 1f, isSpatial: true, minDistance: FullVolumeRadius, maxDistance: AudibleRadius);
-        if (speaker == null) { audio.Destroy(); return; }
+        if (speaker == null) { audio.Destroy(); return false; }
         speaker.Base.NetworkIsStatic = false;
         playing.Add((source, audio, speaker));
         Timing.CallDelayed(BlackoutAudio.SpeakerWarmup, () =>
@@ -53,6 +53,7 @@ internal sealed class HideAndSeekSignals
             audio.AddClip(clip, destroyOnEnd: false);
             audio.DestroyWhenAllClipsPlayed = true;
         });
+        return true;
     }
 
     internal void Update()
