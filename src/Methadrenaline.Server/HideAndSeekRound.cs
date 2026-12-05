@@ -12,6 +12,8 @@ using LabApi.Events.Handlers;
 using LabApi.Features.Wrappers;
 using MEC;
 using Methadrenaline.Server.Core;
+using Mirror;
+using NetworkManagerUtils.Dummies;
 using PlayerRoles;
 using PlayerRoles.FirstPersonControl;
 using RueI.API;
@@ -67,6 +69,8 @@ internal sealed partial class HideAndSeekRound
     private ushort hatSerial;
     private (Inventory Inventory, ItemType Type)? loadoutGrant;
     private RoundSummary.LeadingTeam? winner;
+    private ReferenceHub? soloDummy;
+    private Player? soloPlayer;
     private float nextTick;
     internal HideAndSeekRound() => Voice = new VoicePacketProcessor("Hide and Seek", IsHider, () =>
     {
@@ -76,6 +80,7 @@ internal sealed partial class HideAndSeekRound
 
     internal VoicePacketProcessor Voice { get; }
     internal bool Active => arena != null;
+    internal bool SoloActive => soloDummy is not null;
     internal bool Hunting => clock?.Hunting == true;
     internal bool IsHunter(Player? player) => player != null && player.Role == RoleTypeId.NtfPrivate &&
         hunters.TryGetValue(player, out var hunter) && player.LifeId == hunter.Life;
@@ -121,7 +126,20 @@ internal sealed partial class HideAndSeekRound
         return true;
     }
 
-    internal bool Spawn(Player[] players)
+    internal void BeginSolo(Player player, bool asHunter)
+    {
+        var hub = DummyUtils.SpawnDummy("HideAndSeekTest");
+        soloDummy = hub;
+        soloPlayer = player;
+        hub.authManager.UserId = "ID_Dummy";
+        var dummy = Player.Get(hub) ?? throw new InvalidOperationException("Hide and Seek dummy unavailable.");
+        Player hunter = asHunter ? player : dummy;
+        Player hider = asHunter ? dummy : player;
+        if (!Spawn(new[] { hunter, hider }, firstPlayerIsHunter: true) || !IsHunter(hunter) || !IsHider(hider))
+            throw new InvalidOperationException("Hide and Seek solo roles could not be assigned.");
+    }
+
+    internal bool Spawn(Player[] players, bool firstPlayerIsHunter = false)
     {
         if (Active) return true;
         if (players.Length < 2 || !Plan()) return false;
@@ -131,7 +149,7 @@ internal sealed partial class HideAndSeekRound
         int hunterCount = HideAndSeekClock.HunterCount(candidates.Length);
         for (int i = 0; i < hunterCount; i++)
         {
-            int selected = Random.Range(i, candidates.Length);
+            int selected = i == 0 && firstPlayerIsHunter ? 0 : Random.Range(i, candidates.Length);
             (candidates[i], candidates[selected]) = (candidates[selected], candidates[i]);
             var player = candidates[i];
             player.SetRole(RoleTypeId.NtfPrivate, RoleChangeReason.RoundStart, RoleSpawnFlags.None);
@@ -232,7 +250,8 @@ internal sealed partial class HideAndSeekRound
             var player = pair.Key;
             if (Hunting)
             {
-                if (player.Room?.Zone != arena.Zone) player.Position = arena.RandomFloor() + Vector3.up;
+                if (player.Room?.Zone != arena.Zone && !arena.IsInAllowedElevator(player))
+                    player.Position = arena.RandomFloor() + Vector3.up;
                 Crawl(player, pair.Value.Movement);
                 if (viewers.Contains(player)) pair.Value.Echoes.Draw(player, now);
             }
@@ -248,7 +267,9 @@ internal sealed partial class HideAndSeekRound
         {
             var player = pair.Key;
             if (player.IsDestroyed || !player.IsAlive || player.LifeId != pair.Value.Life) continue;
-            if (player.Room is not { } room || room.Zone != arena.Zone || room.Name == MapGeneration.RoomName.Pocket) player.Position = arena.RandomFloor() + Vector3.up * .25f;
+            if ((player.Room is not { } room || room.Zone != arena.Zone || room.Name == MapGeneration.RoomName.Pocket) &&
+                !arena.IsInAllowedElevator(player))
+                player.Position = arena.RandomFloor() + Vector3.up * .25f;
             Crawl(player, pair.Value.Movement);
             if (call && signals.Play(player, IsActiveHunter))
                 Pulse(player, player.Camera.position, HideAndSeekSignals.AudibleRadius);
@@ -363,7 +384,13 @@ internal sealed partial class HideAndSeekRound
     {
         if (Active && Player.Get(hub) is { } player) Forget(player);
     }
-    private void Left(PlayerLeftEventArgs ev) => Forget(ev.Player);
+    private void Left(PlayerLeftEventArgs ev)
+    {
+        Forget(ev.Player);
+        if (ev.Player != soloPlayer || RoundRestarting.RoundRestart.IsRoundRestarting) return;
+        Reset();
+        Round.Restart();
+    }
 
     private void Forget(Player player)
     {
@@ -394,7 +421,10 @@ internal sealed partial class HideAndSeekRound
             ev.IsAllowed = false;
     }
     private void Cuffing(PlayerCuffingEventArgs ev) { if (Active) ev.IsAllowed = false; }
-    private void Elevator(PlayerInteractingElevatorEventArgs ev) { if (Active) ev.IsAllowed = false; }
+    private void Elevator(PlayerInteractingElevatorEventArgs ev)
+    {
+        if (arena is { } current && !current.AllowsElevator(ev.Elevator.Group)) ev.IsAllowed = false;
+    }
     private void Respawning(WaveRespawningEventArgs ev) { if (Active) ev.IsAllowed = false; }
     private void Candy(PlayerPickingUpScp330EventArgs ev) { if (Active) ev.IsAllowed = false; }
     private void PickingUp(PlayerPickingUpItemEventArgs ev)
@@ -441,6 +471,10 @@ internal sealed partial class HideAndSeekRound
         foreach (var player in hiders.Keys.ToArray()) Forget(player);
         foreach (var player in hunters.Keys.ToArray()) Forget(player);
         foreach (var player in viewers.ToArray()) Forget(player);
+        var dummy = soloDummy;
+        soloDummy = null;
+        soloPlayer = null;
+        if (dummy != null) NetworkServer.Destroy(dummy.gameObject);
         signals.Stop();
         Voice.Reset();
         planned = null;
