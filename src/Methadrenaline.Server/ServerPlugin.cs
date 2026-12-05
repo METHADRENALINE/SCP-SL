@@ -10,6 +10,7 @@ using LabApi.Features.Console;
 using LabApi.Features.Wrappers;
 using LabApi.Loader.Features.Plugins;
 using MEC;
+using Methadrenaline.Server.Core;
 using PlayerRoles;
 using PlayerStatsSystem;
 using UnityEngine;
@@ -91,7 +92,7 @@ public sealed class ServerPlugin : Plugin<Config>
             PlayerEvents.InteractingDoor += InteractingDoor;
             PlayerEvents.UsingRadio += UsingRadio;
             PlayerEvents.ChangingRadioRange += ChangingRadioRange;
-            Logger.Info($"[METHADRENALINE] Enabled: preferences={Config.PreferredScpRoles}, maximum SCPs=1, radios={Config.RadiosForHumans}, events={Config.EventsEnabled}, chaos=1-2 bundles/round, chaos notifications=off; modes=Vanilla (almost)/Paravoz/Blackout/Escort/Hide and Seek; radios=infinite; random_grenades=off.");
+            Logger.Info($"[METHADRENALINE] Enabled: preferences={Config.PreferredScpRoles}, maximum SCPs={RolePolicy.MaxScps}, radios={Config.RadiosForHumans}, events={Config.EventsEnabled}, chaos=1-2 bundles/round, chaos notifications=off; modes=Vanilla (almost)/Paravoz/Blackout/Escort/Hide and Seek; radios=infinite; random_grenades=off.");
         }
         catch
         {

@@ -28,18 +28,49 @@ public sealed class GameplayTests
     [InlineData(7, 7, 2)]
     [InlineData(9, 9, 2)]
     [InlineData(10, 10, 3)]
-    [InlineData(16, 16, 3)]
-    [InlineData(17, 17, 3)]
-    [InlineData(20, 20, 3)]
-    [InlineData(23, 23, 3)]
+    [InlineData(15, 15, 3)]
+    [InlineData(16, 16, 4)]
     [InlineData(24, 24, 4)]
-    [InlineData(30, 30, 4)]
+    [InlineData(25, 25, 5)]
+    [InlineData(29, 29, 5)]
+    [InlineData(30, 30, 6)]
+    [InlineData(255, 255, 6)]
+    [InlineData(30, 5, 5)]
     [InlineData(30, 1, 1)]
     [InlineData(10, 2, 2)]
     [InlineData(5, 1, 1)]
     [InlineData(6, 0, 0)]
     public void PlayerThresholdAndOptOutCap(int players, int willing, int expected)
         => Assert.Equal(expected, RolePolicy.ScpCount(players, willing));
+
+    [Fact]
+    public void FullTeamCanIncludeShyGuyAndComputerWithoutSeasonalScps()
+    {
+        const int computer = 7, shyGuy = 9, skeleton = 23;
+        int[] roster = { 0, 3, 5, computer, shyGuy, 16, skeleton };
+        bool NativeAllows(int role, IReadOnlyCollection<int> previous) => role switch
+        {
+            computer => previous.Count > 0 && !previous.Contains(shyGuy),
+            shyGuy => previous.Count > 0 && !previous.Contains(computer),
+            skeleton => false,
+            _ => true,
+        };
+
+        var teams = RolePolicy.FindLargestTeams(RolePolicy.ScpCount(30, 30), roster, NativeAllows, (shyGuy, computer));
+        var ballots = Enumerable.Repeat<IReadOnlyDictionary<int, int>>(new Dictionary<int, int>(), 6).ToArray();
+        var result = RolePolicy.Allocate(ballots, teams, new Random(2));
+        Assert.Equal(new[] { 0, 3, 5, computer, shyGuy, 16 }, result.Values.Order().ToArray());
+    }
+
+    [Fact]
+    public void ShyGuyAndComputerCanMakeACompletePairButStillRequireCompany()
+    {
+        const int computer = 7, shyGuy = 9;
+        int[] roster = { computer, shyGuy };
+        var pair = Assert.Single(RolePolicy.FindLargestTeams(2, roster, (_, _) => false, (shyGuy, computer)));
+        Assert.Equal(new[] { shyGuy, computer }, pair);
+        Assert.Empty(Assert.Single(RolePolicy.FindLargestTeams(1, roster, (_, _) => false, (shyGuy, computer))));
+    }
 
     [Theory]
     [InlineData(0, 5, 1, 1)]
@@ -58,7 +89,7 @@ public sealed class GameplayTests
             .Select(id => (IReadOnlyDictionary<int, int>)new Dictionary<int, int> { [id] = 5 }).ToArray();
         for (int seed = 0; seed < 25; seed++)
         {
-            var result = RolePolicy.Allocate(ballots, new[] { 5, 4, 3, 2, 1 }, new Random(seed),
+            var result = AllocateRoles(ballots, new[] { 5, 4, 3, 2, 1 }, new Random(seed),
                 (r, prev) => r == 1 || prev.Contains(r - 1));
             Assert.Equal(new[] { 1, 2, 3, 4 }, Enumerable.Range(0, 4).Select(i => result[i]));
         }
@@ -67,7 +98,7 @@ public sealed class GameplayTests
     [Fact]
     public void DifferentFirstChoicesAreRespected()
     {
-        var result = RolePolicy.Allocate(Ballots((5, 0, -5), (0, 5, -5)), new[] { 1, 2, 3 }, new Random(42));
+        var result = AllocateRoles(Ballots((5, 0, -5), (0, 5, -5)), new[] { 1, 2, 3 }, new Random(42));
         Assert.Equal(1, result[0]);
         Assert.Equal(2, result[1]);
     }
@@ -79,7 +110,7 @@ public sealed class GameplayTests
         var random = new Random(1129);
         for (int i = 0; i < 10000; i++)
         {
-            var result = RolePolicy.Allocate(Ballots((5, 3, -5), (5, -5, 3)), new[] { 1, 2, 3 }, random);
+            var result = AllocateRoles(Ballots((5, 3, -5), (5, -5, 3)), new[] { 1, 2, 3 }, random);
             Assert.Equal(2, result.Values.Distinct().Count());
             if (result[0] == 1) { firstWins++; Assert.Equal(3, result[1]); }
             else { Assert.Equal(1, result[1]); Assert.Equal(2, result[0]); }
@@ -90,21 +121,21 @@ public sealed class GameplayTests
     [Fact]
     public void UnavailablePreferencesFallThroughWithoutDuplicateRoles()
     {
-        var result = RolePolicy.Allocate(Ballots((5, 4, 3), (5, 4, 3)), new[] { 1, 2, 3 }, new Random(15), (role, _) => role != 2);
+        var result = AllocateRoles(Ballots((5, 4, 3), (5, 4, 3)), new[] { 1, 2, 3 }, new Random(15), (role, _) => role != 2);
         Assert.Equal(new[] { 1, 3 }, result.Values.Order().ToArray());
     }
 
     [Fact]
     public void NativePairConstraintsAreAppliedBeforeAssignment()
     {
-        var result = RolePolicy.Allocate(Ballots((5, 4, 3), (5, 4, 3)), new[] { 1, 2, 3 }, new Random(15),
+        var result = AllocateRoles(Ballots((5, 4, 3), (5, 4, 3)), new[] { 1, 2, 3 }, new Random(15),
             (role, used) => !(role == 2 && used.Contains(1) || role == 1 && used.Contains(2)));
         Assert.False(result.Values.Contains(1) && result.Values.Contains(2));
     }
 
     [Fact]
     public void EmptyOrInsufficientPoolFailsBeforeAnyRolesAreCommitted()
-        => Assert.Throws<InvalidOperationException>(() => RolePolicy.Allocate(Ballots((5, 0, 0), (5, 0, 0)), new[] { 1 }, new Random(1)));
+        => Assert.Throws<InvalidOperationException>(() => AllocateRoles(Ballots((5, 0, 0), (5, 0, 0)), new[] { 1 }, new Random(1)));
 
     [Fact]
     public void SupportScpCanWinFirstPreferenceWhenCompanionSpawnsFirst()
@@ -113,7 +144,7 @@ public sealed class GameplayTests
         int wins = 0;
         for (int i = 0; i < 1000; i++)
         {
-            var result = RolePolicy.Allocate(Ballots((4, 5, -5), (4, 5, -5)), new[] { 1, 2, 3 }, random,
+            var result = AllocateRoles(Ballots((4, 5, -5), (4, 5, -5)), new[] { 1, 2, 3 }, random,
                 (role, previous) => role != 2 || previous.Contains(1));
             Assert.Equal(new[] { 1, 2 }, result.Values.Order().ToArray());
             if (result[0] == 2) wins++;
@@ -124,7 +155,7 @@ public sealed class GameplayTests
     [Fact]
     public void LoneScpCannotBeSupportRoleRequiringCompanion()
     {
-        var result = RolePolicy.Allocate(Ballots((4, 5, -5)), new[] { 1, 2, 3 }, new Random(2),
+        var result = AllocateRoles(Ballots((4, 5, -5)), new[] { 1, 2, 3 }, new Random(2),
             (role, previous) => role != 2 || previous.Contains(1));
         Assert.Equal(1, result[0]);
     }
@@ -162,4 +193,11 @@ public sealed class GameplayTests
 
     private static IReadOnlyDictionary<int, int>[] Ballots(params (int A, int B, int C)[] entries)
         => entries.Select(e => (IReadOnlyDictionary<int, int>)new Dictionary<int, int> { [1] = e.A, [2] = e.B, [3] = e.C }).ToArray();
+
+    private static IReadOnlyDictionary<int, int> AllocateRoles(
+        IReadOnlyList<IReadOnlyDictionary<int, int>> preferences,
+        IReadOnlyList<int> roles,
+        Random random,
+        Func<int, IReadOnlyCollection<int>, bool>? allowed = null)
+        => RolePolicy.Allocate(preferences, RolePolicy.FindLargestTeams(preferences.Count, roles, allowed), random);
 }
