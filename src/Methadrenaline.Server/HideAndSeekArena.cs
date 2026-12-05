@@ -8,6 +8,8 @@ using MapGeneration;
 using Mirror;
 using PlayerRoles.FirstPersonControl;
 using UnityEngine;
+using ElevatorChamber = Interactables.Interobjects.ElevatorChamber;
+using ElevatorGroup = Interactables.Interobjects.ElevatorGroup;
 using Random = UnityEngine.Random;
 
 namespace Methadrenaline.Server;
@@ -61,6 +63,17 @@ internal sealed class HideAndSeekArena
 
     internal Vector3 RandomFloor() => floors[Random.Range(0, floors.Count)];
 
+    internal bool AllowsElevator(ElevatorGroup group) =>
+        Zone == FacilityZone.HeavyContainment && group == ElevatorGroup.ServerRoom;
+
+    internal bool IsInAllowedElevator(Player player)
+    {
+        if (player.RoleBase is not IFpcRole role) return false;
+        byte waypoint = role.FpcModule.RelativePosition.WaypointId;
+        return waypoint != 0 && ElevatorChamber.AllChambers.Any(lift =>
+            lift.Network_waypointId == waypoint && AllowsElevator(lift.AssignedGroup));
+    }
+
     internal void Prepare()
     {
         foreach (var light in LightsController.List)
@@ -78,6 +91,7 @@ internal sealed class HideAndSeekArena
         }
         foreach (var door in Door.List)
         {
+            if (door is ElevatorDoor elevatorDoor && AllowsElevator(elevatorDoor.Group)) continue;
             if (!(door is ElevatorDoor or CheckpointDoor) &&
                 (door.Permissions & (DoorPermissionFlags.Checkpoints | DoorPermissionFlags.ExitGates)) == 0 &&
                 !door.Rooms.Any(r => r != null && r.Zone != door.Zone)) continue;

@@ -180,6 +180,11 @@ public sealed class ServerPlugin : Plugin<Config>
     private void ResetRound(bool keepBlackoutAnnouncementsMuted)
     {
         HideAndSeek.Reset();
+        ResetOtherRoundModes(keepBlackoutAnnouncementsMuted);
+    }
+
+    private void ResetOtherRoundModes(bool keepBlackoutAnnouncementsMuted)
+    {
         Escort.Reset();
         Director.Reset();
         Blackout.Reset(keepBlackoutAnnouncementsMuted);
@@ -187,6 +192,40 @@ public sealed class ServerPlugin : Plugin<Config>
         SiteMaps?.Reset();
         Coin.Reset();
     }
+
+    internal bool BeginHideAndSeekSolo(int playerId, bool asHunter, out string response)
+    {
+        var players = EventDirector.Participants.ToArray();
+        if (!Round.IsRoundInProgress || RoundRestarting.RoundRestart.IsRoundRestarting || players.Length != 1)
+        { response = "Solo Hide and Seek requires exactly one connected player and an active round."; return false; }
+        if (players[0].PlayerId != playerId)
+        { response = "Player not found."; return false; }
+        if (HideAndSeek.Active)
+        { response = "Hide and Seek is already active."; return false; }
+        if (!HideAndSeek.Plan())
+        { response = "Hide and Seek could not find a playable arena."; return false; }
+
+        try
+        {
+            ResetOtherRoundModes(keepBlackoutAnnouncementsMuted: false);
+            PerkRounds!.Reset();
+            var mode = PerkRounds.Policy.BeginMode(() => Methadrenaline.Server.Core.CommunityRoundMode.HideAndSeek);
+            Director.BeginRound(mode);
+            HideAndSeek.BeginSolo(players[0], asHunter);
+            LabApi.Features.Wrappers.Server.SendBroadcast(PerkRounds.Policy.Message, 10, Broadcast.BroadcastFlags.Normal, true);
+            response = "Solo Hide and Seek started. The dummy is the " + (asHunter ? "hider." : "hunter.");
+            return true;
+        }
+        catch (Exception error)
+        {
+            Logger.Error("[METHADRENALINE] Solo Hide and Seek setup failed: " + error);
+            HideAndSeek.Reset();
+            Round.Restart();
+            response = "Solo Hide and Seek setup failed. Restarting the round.";
+            return false;
+        }
+    }
+
     private void UsingRadio(PlayerUsingRadioEventArgs ev) { ev.Drain = 0; }
     private void ChangingRadioRange(PlayerChangingRadioRangeEventArgs ev) { ev.IsAllowed = false; }
     private void DecontaminationStarting(LczDecontaminationStartingEventArgs _) => Director.Stop();
@@ -325,13 +364,32 @@ public sealed class CommunityCommand : ICommand
                 response = arguments.Count == 2 && arguments.Array![arguments.Offset + 1] == "diagnose" ? BraceletDiagnostics.Run(plugin.Bracelets!) : plugin.Bracelets!.Status;
                 return !response.Contains("FAIL");
             case "mode":
-                if (arguments.Count == 4 && arguments.Array![arguments.Offset + 1].Equals("solo", StringComparison.OrdinalIgnoreCase) &&
-                    (arguments.Array[arguments.Offset + 2].Equals("carrier", StringComparison.OrdinalIgnoreCase) || arguments.Array[arguments.Offset + 2].Equals("runner", StringComparison.OrdinalIgnoreCase)) &&
-                    int.TryParse(arguments.Array[arguments.Offset + 3], out int soloId))
-                { response = plugin.Paravoz!.BeginSolo(soloId, arguments.Array[arguments.Offset + 2].Equals("carrier", StringComparison.OrdinalIgnoreCase)); return response == "Solo Paravoz test started."; }
+                if (arguments.Count >= 2 && arguments.Array![arguments.Offset + 1].Equals("solo", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (arguments.Count == 4 && int.TryParse(arguments.Array[arguments.Offset + 3], out int soloId))
+                    {
+                        string role = arguments.Array[arguments.Offset + 2].ToLowerInvariant();
+                        if (role is "hunter" or "hider") return plugin.BeginHideAndSeekSolo(soloId, role == "hunter", out response);
+                        if (role is "carrier" or "runner")
+                        {
+                            if (plugin.HideAndSeek.Active) { response = "Hide and Seek is already active."; return false; }
+                            response = plugin.Paravoz!.BeginSolo(soloId, role == "carrier");
+                            return response == "Solo Paravoz test started.";
+                        }
+                    }
+                    response = "Usage: md mode solo carrier|runner|hunter|hider <player ID>";
+                    return false;
+                }
                 if (arguments.Count == 2 && arguments.Array![arguments.Offset + 1].Equals("cancel", StringComparison.OrdinalIgnoreCase))
                 {
-                    if (!plugin.Paravoz!.SoloActive) { response = "Solo Paravoz test is not active."; return false; }
+                    if (plugin.HideAndSeek.SoloActive)
+                    {
+                        plugin.HideAndSeek.Reset();
+                        Round.Restart();
+                        response = "Solo Hide and Seek test stopped. Restarting the round.";
+                        return true;
+                    }
+                    if (!plugin.Paravoz!.SoloActive) { response = "No solo test is active."; return false; }
                     plugin.Paravoz.Reset(); response = "Solo Paravoz test stopped."; return true;
                 }
                 if (arguments.Count == 3 && arguments.Array![arguments.Offset + 1].Equals("next", StringComparison.OrdinalIgnoreCase) &&
