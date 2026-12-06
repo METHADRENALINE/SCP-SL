@@ -16,6 +16,7 @@ using Mirror;
 using NetworkManagerUtils.Dummies;
 using PlayerRoles;
 using PlayerRoles.FirstPersonControl;
+using PlayerRoles.FirstPersonControl.NetworkMessages;
 using RueI.API;
 using RueI.API.Elements;
 using UnityEngine;
@@ -29,11 +30,33 @@ internal sealed partial class HideAndSeekRound
     {
         internal readonly Vector3 Gravity = player.Gravity;
         internal bool Climbing;
+        internal float SettleUntil;
+        private readonly HideClimbSync sync = new();
 
         internal void Restore(Player player)
         {
             if (Climbing) player.Gravity = Gravity;
             Climbing = false;
+        }
+
+        internal void SyncHeight(Player player, float now, bool onWall)
+        {
+            if (onWall) SettleUntil = now + 2f;
+            if (now >= SettleUntil || player.ReferenceHub.Mode != CentralAuth.ClientInstanceMode.ReadyClient ||
+                player.RoleBase is not IFpcRole role || !role.FpcModule.ModuleReady)
+            {
+                sync.Reset();
+                return;
+            }
+
+            var module = role.FpcModule;
+            var reported = module.Motor.ReceivedPosition;
+            Vector3 position = module.Position;
+            var offset = reported.Position - position;
+            if (!sync.ShouldCorrect(now, offset.x * offset.x + offset.z * offset.z, offset.y,
+                    reported.WaypointId == module.RelativePosition.WaypointId))
+                return;
+            player.ReferenceHub.connectionToClient.Send(new FpcPositionOverrideMessage(position));
         }
     }
 
@@ -252,7 +275,7 @@ internal sealed partial class HideAndSeekRound
             {
                 if (player.Room?.Zone != arena.Zone && !arena.IsInAllowedElevator(player))
                     player.Position = arena.RandomFloor() + Vector3.up;
-                Crawl(player, pair.Value.Movement);
+                Crawl(player, pair.Value.Movement, now);
                 if (viewers.Contains(player)) pair.Value.Echoes.Draw(player, now);
             }
             else
@@ -270,7 +293,7 @@ internal sealed partial class HideAndSeekRound
             if ((player.Room is not { } room || room.Zone != arena.Zone || room.Name == MapGeneration.RoomName.Pocket) &&
                 !arena.IsInAllowedElevator(player))
                 player.Position = arena.RandomFloor() + Vector3.up * .25f;
-            Crawl(player, pair.Value.Movement);
+            Crawl(player, pair.Value.Movement, now);
             if (call && signals.Play(player, IsActiveHunter))
                 Pulse(player, player.Camera.position, HideAndSeekSignals.AudibleRadius);
         }
@@ -308,7 +331,7 @@ internal sealed partial class HideAndSeekRound
         lamp.Transform.localRotation = Quaternion.Inverse(root.rotation) * eye.rotation;
     }
 
-    private static void Crawl(Player player, WallMovement state)
+    private static void Crawl(Player player, WallMovement state, float now)
     {
         var eye = player.Camera;
         var forward = Vector3.ProjectOnPlane(eye.forward, Vector3.up).normalized;
@@ -317,6 +340,7 @@ internal sealed partial class HideAndSeekRound
         if (!onWall)
         {
             state.Restore(player);
+            state.SyncHeight(player, now, false);
             return;
         }
         float targetSpeed = Mathf.Abs(eye.forward.y) < .18f ? 0f : Mathf.Sign(eye.forward.y) * 1.3f;
@@ -336,6 +360,7 @@ internal sealed partial class HideAndSeekRound
         }
         state.Climbing = true;
         if ((player.Gravity - gravity).sqrMagnitude > .01f) player.Gravity = gravity;
+        state.SyncHeight(player, now, targetSpeed != 0f);
     }
 
     private void Finish(RoundSummary.LeadingTeam team)
