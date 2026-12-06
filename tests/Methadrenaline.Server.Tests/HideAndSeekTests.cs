@@ -5,6 +5,25 @@ namespace Methadrenaline.Server.Tests;
 
 public sealed class HideAndSeekTests
 {
+    [Fact]
+    public void VerticalClimbCorrectionRequiresPersistentDriftOnTheSameWaypoint()
+    {
+        var sync = new HideClimbSync();
+        Assert.False(sync.ShouldCorrect(1f, 0f, .8f, true));
+        Assert.False(sync.ShouldCorrect(1.2f, 0f, .8f, true));
+        Assert.False(sync.ShouldCorrect(1.3f, 0f, .8f, false));
+        Assert.False(sync.ShouldCorrect(1.4f, 0f, .8f, true));
+        Assert.True(sync.ShouldCorrect(1.8f, 0f, .8f, true));
+        Assert.False(sync.ShouldCorrect(1.9f, 0f, .8f, true));
+        Assert.False(sync.ShouldCorrect(2.4f, 0f, .8f, true));
+        Assert.False(sync.ShouldCorrect(2.8f, 1f, .8f, true));
+        Assert.False(sync.ShouldCorrect(2.9f, 0f, .1f, true));
+        Assert.False(sync.ShouldCorrect(3f, 0f, -.8f, true));
+        sync.Reset();
+        Assert.False(sync.ShouldCorrect(3.5f, 0f, -.8f, true));
+        Assert.True(sync.ShouldCorrect(3.9f, 0f, -.8f, true));
+    }
+
     [Theory]
     [InlineData(7 * 60)]
     [InlineData(9 * 60)]
