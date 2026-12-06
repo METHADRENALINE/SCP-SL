@@ -17,6 +17,7 @@ using PlayerRoles;
 using RueI.API;
 using RueI.API.Elements;
 using UnityEngine;
+using Utils.Networking;
 using Logger = LabApi.Features.Console.Logger;
 using ThrowableItem = InventorySystem.Items.ThrowableProjectiles.ThrowableItem;
 
@@ -89,19 +90,14 @@ internal sealed class BraceletController : IDisposable
 
     private void Uncuffed(PlayerUncuffedEventArgs ev)
     {
-        if (ev.Target != null) ReleasePrisoner(ev.Target.NetworkId);
+        if (ev.Target != null && ServerPlugin.Instance?.Escort.Locked(ev.Target) != true)
+            ReleasePrisoner(ev.Target.NetworkId);
         UpdateHud();
     }
 
     private void Death(PlayerDeathEventArgs ev)
     {
-        if (ServerPlugin.Instance?.Escort is { } escort && escort.IsGuardIdentity(ev.Player))
-        {
-            escort.MarkGuardKilled();
-            foreach (var tied in Ledger.Active.Where(b => b.Captor.NetworkId == ev.Player.NetworkId && escort.IsPrisoner(b.Prisoner)))
-                if (Resolve(tied.Prisoner) is { IsAlive: true } prisoner)
-                    BeginDetonation(tied, ev.Player, prisoner, Now);
-        }
+        EscortGuardLost(ev.Player);
         ReleaseCaptor(ev.Player.NetworkId);
         var binding = Ledger.Active.FirstOrDefault(b => b.Prisoner.NetworkId == ev.Player.NetworkId);
         if (binding != null) Complete(binding, ev.OldPosition, killPrisoner: false);
@@ -118,12 +114,22 @@ internal sealed class BraceletController : IDisposable
 
     private void Left(PlayerLeftEventArgs ev)
     {
+        EscortGuardLost(ev.Player);
         ReleaseCaptor(ev.Player.NetworkId);
         var committed = Ledger.Active.FirstOrDefault(b => b.Prisoner.NetworkId == ev.Player.NetworkId && b.Committed);
         if (committed != null) Complete(committed, lastPositions.TryGetValue(committed.Prisoner, out var position) ? position : ev.Player.Position, killPrisoner: false);
         else ReleasePrisoner(ev.Player.NetworkId);
         if (hudPlayers.Remove(ev.Player)) RueDisplay.Get(ev.Player).Remove(HudTag);
         UpdateHud();
+    }
+
+    private void EscortGuardLost(Player captor)
+    {
+        if (ServerPlugin.Instance?.Escort is not { } escort || !escort.IsGuardIdentity(captor)) return;
+        escort.MarkGuardKilled();
+        foreach (var binding in Ledger.Active.Where(b => b.Captor.NetworkId == captor.NetworkId && escort.IsPrisoner(b.Prisoner)))
+            if (Resolve(binding.Prisoner) is { IsAlive: true } prisoner)
+                BeginDetonation(binding, escort.GuardFootprint, prisoner, Now);
     }
 
     private void ReleasePrisoner(uint networkId)
@@ -185,19 +191,39 @@ internal sealed class BraceletController : IDisposable
                     }
                     continue;
                 }
-                if (captor == null || !captor.IsAlive || !EligibleCaptor(captor)) { ReleaseCaptor(binding.Captor.NetworkId); continue; }
+                if (captor == null || !EligibleCaptor(captor))
+                {
+                    if (prisoner is { IsAlive: true } && ServerPlugin.Instance?.Escort is { } escort &&
+                        escort.IsGuardLife(binding.Captor) && escort.IsPrisoner(binding.Prisoner))
+                    {
+                        escort.MarkGuardKilled();
+                        BeginDetonation(binding, escort.GuardFootprint, prisoner, now);
+                    }
+                    else ReleaseCaptor(binding.Captor.NetworkId);
+                    continue;
+                }
                 if (prisoner == null) { Ledger.Release(binding.Prisoner); Forget(binding.Prisoner); continue; }
                 if (!prisoner.IsAlive)
                 {
                     Complete(binding, lastPositions.TryGetValue(binding.Prisoner, out var position) ? position : prisoner.Position, killPrisoner: false);
                     continue;
                 }
-                if (!prisoner.IsDisarmed || prisoner.DisarmedBy != captor) { Ledger.Release(binding.Prisoner); Forget(binding.Prisoner); continue; }
+                if (!prisoner.IsDisarmed || prisoner.DisarmedBy != captor)
+                {
+                    if (ServerPlugin.Instance?.Escort.CuffOwner(prisoner) != captor)
+                    {
+                        Ledger.Release(binding.Prisoner);
+                        Forget(binding.Prisoner);
+                        continue;
+                    }
+                    DisarmedPlayers.SetDisarmedStatus(prisoner.ReferenceHub.inventory, captor.ReferenceHub.inventory);
+                    NetworkUtils.SendToAuthenticated(new DisarmedPlayersListMessage(DisarmedPlayers.Entries));
+                }
                 lastPositions[binding.Prisoner] = prisoner.Position;
                 double distance = Vector3.Distance(captor.Position, prisoner.Position);
                 if (distance < binding.PreviousDistance) Audio.CancelPendingWarning(binding.Prisoner);
                 int warning = binding.ObserveDistance(distance, now);
-                if (BraceletPolicy.MustDetonate(distance)) BeginDetonation(binding, captor, prisoner, now);
+                if (BraceletPolicy.MustDetonate(distance)) BeginDetonation(binding, new Footprint(captor.ReferenceHub), prisoner, now);
                 else if (warning != 0) Audio.Play(prisoner, warning);
                 Audio.Flush(binding.Prisoner, distance);
             }
@@ -210,10 +236,10 @@ internal sealed class BraceletController : IDisposable
 
     internal void CheckNow() { nextCheck = 0; Tick(); }
 
-    private void BeginDetonation(BraceletBinding binding, Player captor, Player prisoner, float now)
+    private void BeginDetonation(BraceletBinding binding, Footprint captor, Player prisoner, float now)
     {
         if (!binding.BeginSequence(now)) return;
-        sequenceOwners[binding.Prisoner] = new Footprint(captor.ReferenceHub);
+        sequenceOwners[binding.Prisoner] = captor;
         Audio.PlaySequence(prisoner);
     }
     internal void AdvanceDiagnosticTime(float seconds)
