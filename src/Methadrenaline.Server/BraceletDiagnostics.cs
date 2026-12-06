@@ -438,6 +438,7 @@ internal static class BraceletDiagnostics
             Check("collateral_is_recognized", BraceletDeathPresentation.IsBracelet(ordinary));
             Check("collateral_keeps_real_handler_and_attacker", ordinary.Attacker.Equals(originalAttacker) && ordinary.Damage == 100);
             Check("collateral_body_identifies_nearby_bracelet", BraceletDeathPresentation.BodyHandler(ordinary, null).RagdollInspectText == BraceletDeathPresentation.BystanderBodyText);
+            CheckEscortCuffs(controller, new[] { captor, prisoner, witness }, Check);
         }
         catch (Exception error) { checks.Add("FAIL: " + error); }
         finally
@@ -449,5 +450,56 @@ internal static class BraceletDiagnostics
                 if (hub != null) NetworkServer.Destroy(hub.gameObject);
         }
         return string.Join("\n", checks);
+    }
+
+    private static void CheckEscortCuffs(BraceletController controller, Player[] players, Action<string, bool> check)
+    {
+        var escort = ServerPlugin.Instance!.Escort;
+        try
+        {
+            controller.Reset();
+            escort.Spawn(players);
+            var guard = players.Single(escort.IsGuard);
+            var prisoner = players.Single(p => p.Role == RoleTypeId.ClassD);
+            bool Tied() => prisoner.IsDisarmed && prisoner.DisarmedBy == guard &&
+                controller.Ledger.TryGet(BraceletController.Life(prisoner), out var binding) &&
+                binding.Captor.Equals(BraceletController.Life(guard));
+            check("escort_starts_bound", Tied());
+
+            var inventory = guard.ReferenceHub.inventory;
+            guard.ClearInventory();
+            AccessTools.Method(typeof(Inventory), "Update").Invoke(inventory, null);
+            check("escort_native_inventory_loss_keeps_cuffs", Tied());
+
+            prisoner.IsDisarmed = false;
+            prisoner.DisarmedBy = null;
+            DisarmedPlayers.SetDisarmedStatus(prisoner.ReferenceHub.inventory, null);
+            check("escort_native_and_labapi_release_blocked", Tied());
+
+            DisarmedPlayers.Entries.RemoveAll(e => e.DisarmedPlayer == prisoner.NetworkId);
+            controller.CheckNow();
+            check("escort_recovers_missing_native_entry", Tied() &&
+                DisarmedPlayers.Entries.Count(e => e.DisarmedPlayer == prisoner.NetworkId) == 1);
+
+            guard.SetRole(RoleTypeId.Scientist);
+            prisoner.SetRole(RoleTypeId.Scientist);
+            check("escort_live_role_changes_keep_cuffs", guard.Role == RoleTypeId.FacilityGuard &&
+                prisoner.Role == RoleTypeId.ClassD && Tied());
+
+            var escape = new PlayerEscapingEventArgs(prisoner.ReferenceHub, RoleTypeId.ClassD,
+                RoleTypeId.NtfPrivate, Escape.EscapeScenarioType.CuffedClassD, default);
+            PlayerEvents.OnEscaping(escape);
+            var changing = new PlayerChangingRoleEventArgs(prisoner.ReferenceHub, prisoner.RoleBase, RoleTypeId.NtfPrivate,
+                RoleChangeReason.Escaped, RoleSpawnFlags.All);
+            PlayerEvents.OnChangingRole(changing);
+            check("escort_cuffed_escape_allowed", escape.IsAllowed && changing.IsAllowed);
+
+            PlayerEvents.OnLeft(new PlayerLeftEventArgs(guard.ReferenceHub));
+            controller.CheckNow();
+            check("escort_guard_disconnect_commits_bracelet", controller.IsCommitted(prisoner));
+            controller.AdvanceDiagnosticTime(7.01f);
+            check("escort_guard_disconnect_explodes", !prisoner.IsAlive);
+        }
+        finally { escort.Reset(); }
     }
 }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Footprinting;
 using HarmonyLib;
 using InventorySystem.Disarming;
 using LabApi.Events.Arguments.PlayerEvents;
@@ -22,6 +23,7 @@ internal sealed class EscortRound
     private readonly HashSet<uint> pendingEscapes = new();
     private readonly HashSet<BraceletLife> evacuees = new();
     private BraceletLife? guard;
+    internal Footprint GuardFootprint { get; private set; }
     private bool guardKilled;
     internal bool Active { get; private set; }
 
@@ -72,6 +74,7 @@ internal sealed class EscortRound
         officer.SetRole(RoleTypeId.FacilityGuard, RoleChangeReason.RoundStart, RoleSpawnFlags.AssignInventory);
         officer.Position = places[0];
         guard = BraceletController.Life(officer);
+        GuardFootprint = new Footprint(officer.ReferenceHub);
         int slot = 0;
         foreach (var prisoner in humans.Where(p => p != officer))
         {
@@ -91,6 +94,7 @@ internal sealed class EscortRound
         guard.HasValue && guard.Value.Equals(BraceletController.Life(player));
 
     internal bool IsGuardIdentity(Player player) => Active && guard?.NetworkId == player.NetworkId;
+    internal bool IsGuardLife(BraceletLife life) => Active && guard is { } officer && officer.Equals(life);
     internal bool IsPrisoner(BraceletLife life) => prisoners.Contains(life);
     internal void MarkGuardKilled() => guardKilled = true;
 
@@ -141,8 +145,19 @@ internal sealed class EscortRound
             evacuees.Add(BraceletController.Life(ev.Player));
     }
 
-    internal bool Locked(Player? target) => Active && target?.Role == RoleTypeId.ClassD &&
-        prisoners.Contains(BraceletController.Life(target)) && target.DisarmedBy is { } owner && IsGuard(owner);
+    internal Player? CuffOwner(Player? target)
+    {
+        if (!Active || guardKilled || guard is not { } officer ||
+            target is not { IsDestroyed: false, Role: RoleTypeId.ClassD } ||
+            !prisoners.Contains(BraceletController.Life(target))) return null;
+        var owner = Player.Get(officer.NetworkId);
+        return owner is { IsDestroyed: false, IsAlive: true } && IsGuard(owner) ? owner : null;
+    }
+
+    internal bool Locked(Player? target) => CuffOwner(target) != null;
+
+    internal bool ProtectsCuffs(DisarmedPlayers.DisarmedEntry entry) =>
+        CuffOwner(Player.Get(entry.DisarmedPlayer))?.NetworkId == entry.Disarmer;
 
     private void Uncuffing(PlayerUncuffingEventArgs ev)
     {
@@ -156,8 +171,13 @@ internal sealed class EscortRound
 
     private void ChangingRole(PlayerChangingRoleEventArgs ev)
     {
-        if (Active && ev.ChangeReason is RoleChangeReason.Respawn or RoleChangeReason.RespawnMiniwave
-            or RoleChangeReason.LateJoin or RoleChangeReason.Revived or RoleChangeReason.Resurrected)
+        if (!Active) return;
+        if (ev.ChangeReason is RoleChangeReason.Respawn or RoleChangeReason.RespawnMiniwave
+            or RoleChangeReason.LateJoin or RoleChangeReason.Revived or RoleChangeReason.Resurrected ||
+            ev.ChangeReason != RoleChangeReason.Died &&
+            (IsGuard(ev.Player) || Locked(ev.Player) &&
+                (ev.ChangeReason != RoleChangeReason.Escaped || !pendingEscapes.Contains(ev.Player.NetworkId) ||
+                    ev.NewRole.GetTeam() != Team.FoundationForces)))
             ev.IsAllowed = false;
     }
 
@@ -168,6 +188,7 @@ internal sealed class EscortRound
         pendingEscapes.Clear();
         evacuees.Clear();
         guard = null;
+        GuardFootprint = default;
         guardKilled = false;
     }
 
