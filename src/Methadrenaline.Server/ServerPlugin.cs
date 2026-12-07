@@ -338,6 +338,8 @@ public sealed class CommunityCommand : ICommand
           md mode cancel                  Cancel the active solo test.
           md perks [status]               Show the current perk status.
           md perks respawn                Replace perk pickups on the map in an active perks round.
+          md perks spawn                  Spawn an additional wave of perk pickups.
+          md perks upgrades <count>       Give each living SCP up to that many perk upgrade choices.
 
         Bracelets
           md bracelets                    Show bracelet status.
@@ -396,16 +398,20 @@ public sealed class CommunityCommand : ICommand
             case "localization": response = plugin.Localization == null ? "Localization is disabled." : plugin.Localization.Diagnostics() + "\n" + LocalizationDiagnostics.Run(plugin.Localization); return !response.Contains("FAIL");
             case "perks":
                 if (arguments.Count == 1) { response = plugin.PerkRounds!.Status; return true; }
+                if (arguments.Count == 3 && arguments.Array![arguments.Offset + 1].Equals("upgrades", StringComparison.OrdinalIgnoreCase) &&
+                    int.TryParse(arguments.Array[arguments.Offset + 2], out int upgrades))
+                    return plugin.PerkRounds!.TryGrantScpUpgrades(upgrades, out response);
                 if (arguments.Count == 2)
                 {
                     switch (arguments.Array![arguments.Offset + 1].ToLowerInvariant())
                     {
                         case "status": response = plugin.PerkRounds!.Status; return true;
-                        case "respawn": return plugin.PerkRounds!.TryRespawnPerks(out response);
+                        case "respawn": return plugin.PerkRounds!.TrySpawnPerks(replace: true, out response);
+                        case "spawn": return plugin.PerkRounds!.TrySpawnPerks(replace: false, out response);
                         case "diagnose": response = PerkRoundDiagnostics.Run(plugin.PerkRounds!); return !response.Contains("FAIL") && !response.Contains("require");
                     }
                 }
-                response = "Use md perks status, md perks respawn or md perks diagnose.";
+                response = "Use md perks status, md perks respawn, md perks spawn, md perks upgrades <count> or md perks diagnose.";
                 return false;
             case "bracelets":
                 if (arguments.Count == 3 && arguments.Array![arguments.Offset + 1] == "captor-test" && int.TryParse(arguments.Array![arguments.Offset + 2], out int captorId))

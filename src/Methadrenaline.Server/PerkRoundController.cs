@@ -2,9 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using HarmonyLib;
+using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Arguments.WarheadEvents;
+using LabApi.Events.Handlers;
 using LabApi.Features.Wrappers;
+using MapGeneration;
 using MEC;
 using Methadrenaline.Server.Core;
+using PlayerRoles;
 using SwiftArcadeMode.Features;
 using SwiftArcadeMode.Features.Game.Modes;
 using SwiftArcadeMode.Features.Humans.Perks;
@@ -35,6 +40,8 @@ internal sealed class PerkRoundController : IDisposable
     internal bool Cleaning { get; private set; }
     private bool disposed;
     private bool upstreamEnabled = true;
+    private bool spawnedOnDetonation;
+    private bool spawnedOnDecontamination;
     internal CommunityRoundMode? NextMode { get; set; }
     internal string Status => $"perks={(Policy.HasPerks.HasValue ? Policy.HasPerks.Value ? "on" : "off" : "waiting")}; arcade_active={Active}; perk_pickups={PerkSpawner.PerkPickups.Count}; arcade_handlers={ArcadeSubscriptions.Count()}";
 
@@ -102,11 +109,38 @@ internal sealed class PerkRoundController : IDisposable
 
     internal bool IsCurrent(int epoch) => !disposed && Active && epoch == Epoch;
 
-    internal bool TryRespawnPerks(out string response)
+    private bool MapSpawningAllowed => Active && PerkSpawner.AllowSpawn && !RoundRestarting.RoundRestart.IsRoundRestarting;
+
+    internal bool CanSpawnPerkIn(FacilityZone zone) =>
+        zone == FacilityZone.Surface || (!(spawnedOnDetonation || Warhead.IsDetonated) &&
+            (zone != FacilityZone.LightContainment || !(spawnedOnDecontamination || Decontamination.IsDecontaminating)));
+
+    internal void ScpKilled(PlayerDeathEventArgs ev)
+    {
+        if (MapSpawningAllowed && ev.OldRole != RoleTypeId.Scp079 && ev.OldRole.GetTeam() == Team.SCPs &&
+            ev.Attacker != null && ev.Attacker != ev.Player)
+            PerkSpawner.SpawnPerks();
+    }
+
+    internal void WarheadDetonated(WarheadDetonatedEventArgs _)
+    {
+        if (!MapSpawningAllowed || spawnedOnDetonation) return;
+        spawnedOnDetonation = true;
+        PerkRoomSpawnPatch.SpawnAfterDetonation();
+    }
+
+    internal void LightContainmentClosed()
+    {
+        if (!MapSpawningAllowed || spawnedOnDecontamination) return;
+        spawnedOnDecontamination = true;
+        PerkSpawner.SpawnPerks();
+    }
+
+    internal bool TrySpawnPerks(bool replace, out string response)
     {
         if (!Round.IsRoundInProgress || RoundRestarting.RoundRestart.IsRoundRestarting)
         {
-            response = "Perk respawn requires an active round.";
+            response = replace ? "Perk respawn requires an active round." : "Perk spawning requires an active round.";
             return false;
         }
         if (!Active || !PerkSpawner.AllowSpawn)
@@ -115,15 +149,51 @@ internal sealed class PerkRoundController : IDisposable
             return false;
         }
 
-        response = $"Spawned {RespawnPerkPickups()} perk pickups.";
+        response = replace ? $"Spawned {RespawnPerkPickups()} perk pickups." :
+            $"Spawned {SpawnPerkWave()} additional perk pickups.";
         return true;
+    }
+
+    internal bool TryGrantScpUpgrades(int count, out string response)
+    {
+        if (count < 1)
+        {
+            response = "Enter a positive number of upgrade choices.";
+            return false;
+        }
+        if (!Round.IsRoundInProgress || RoundRestarting.RoundRestart.IsRoundRestarting)
+        {
+            response = "Granting SCP upgrade choices requires an active round.";
+            return false;
+        }
+        if (!Active || !UpgradePathGiver.AllowLeveling)
+        {
+            response = "SCP perk leveling is disabled in this round.";
+            return false;
+        }
+        var grants = Player.List.Where(player => player.IsSCP && player.IsAlive)
+            .Select(player => (player.Nickname, Choices: ScpRoleUpgrades.QueueChoices(player, count)))
+            .Where(grant => grant.Choices > 0).ToArray();
+        if (grants.Length == 0)
+        {
+            response = "No living SCP has room for more upgrade choices.";
+            return false;
+        }
+        response = "Granted SCP upgrade choices\n" + string.Join("\n", grants.Select(grant => $"{grant.Nickname} +{grant.Choices}"));
+        return true;
+    }
+
+    internal static int SpawnPerkWave()
+    {
+        int previous = PerkSpawner.PerkPickups.Count;
+        PerkSpawner.SpawnPerks();
+        return PerkSpawner.PerkPickups.Count - previous;
     }
 
     internal static int RespawnPerkPickups()
     {
         ClearPerkPickups(action => action());
-        PerkSpawner.SpawnPerks();
-        return PerkSpawner.PerkPickups.Count;
+        return SpawnPerkWave();
     }
 
     private static void ClearPerkPickups(Action<Action> clean)
@@ -149,12 +219,17 @@ internal sealed class PerkRoundController : IDisposable
         AccessTools.Field(typeof(UpgradePathGiver), "_scpTeamExperience").SetValue(null, 0);
         Active = true;
         upstreamEnabled = true;
+        spawnedOnDetonation = false;
+        spawnedOnDecontamination = false;
         try
         {
             arcade.Enable();
             ScpPerkProgression.Enable();
             ScpRoleUpgrades.Enable();
             ArcadeContentPolicy.Apply();
+            PlayerEvents.Death += ScpKilled;
+            WarheadEvents.Detonated += WarheadDetonated;
+            ServerEvents.LczDecontaminationStarted += LightContainmentClosed;
             foreach (Player player in Player.List.Where(p => !p.IsHost && !p.IsNpc))
                 player.GetPerkInventory().BaseLimit = player.IsSCP ? 2 : 5;
         }
@@ -170,6 +245,9 @@ internal sealed class PerkRoundController : IDisposable
         Epoch++;
         ScpPerkProgression.Disable();
         ScpRoleUpgrades.Disable();
+        PlayerEvents.Death -= ScpKilled;
+        WarheadEvents.Detonated -= WarheadDetonated;
+        ServerEvents.LczDecontaminationStarted -= LightContainmentClosed;
         Active = false;
         if (Cleaning) return;
         Cleaning = true;

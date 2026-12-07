@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -68,6 +69,36 @@ internal static class ScpRoleUpgrades
         }
     }
 
+    internal static int QueueChoices(Player player, int count)
+    {
+        var inventory = player.GetPerkInventory();
+        var queue = inventory.UpgradeQueue;
+        var paths = UpgradePathManager.RegisteredUpgrades.Where(path => path.Roles.Contains(player.Role)).ToArray();
+        RetainChoices(queue, path => paths.Contains(path) && ScpRoleUpgradeChoices.CanAdvance(inventory, path));
+
+        int freeSlots = Math.Max(0, inventory.Limit - inventory.LimitUsage);
+        int remaining = 0;
+        var unopened = new List<int>();
+        foreach (var path in paths)
+        {
+            Type type = path.Perk.Perk;
+            if (inventory.GetPerk(type) is UpgradePathPerkBase owned)
+                remaining += Math.Max(0, owned.AllUpgrades.Length - 1 - owned.Progress);
+            else if (freeSlots > 0)
+            {
+                // Read the unowned branch's tiers without activating the perk.
+                var preview = (UpgradePathPerkBase)Activator.CreateInstance(type, inventory)!;
+                unopened.Add(preview.AllUpgrades.Length);
+            }
+        }
+        remaining += unopened.OrderByDescending(tiers => tiers).Take(freeSlots).Sum();
+        int previous = queue.Upgrades.Count;
+        int toQueue = Math.Min(count, remaining - previous);
+        for (int i = 0; i < toQueue; i++)
+            queue.Create(paths.Length, new List<UpgradePathAttribute>());
+        return queue.Upgrades.Count - previous;
+    }
+
     private static void Register(UpgradePathPerkBase path)
     {
         Type type = path.GetType();
@@ -97,21 +128,36 @@ internal static class ScpRoleUpgradeChoices
 
     private static int Available(List<UpgradePathAttribute> choices, UpgradeQueue queue)
     {
-        if (queue.Parent.Role is (RoleTypeId.Scp096 or RoleTypeId.Scp079) && queue.Parent.TryGetPerkInventory(out var inventory))
-            choices.RemoveAll(path => IsMaxed(inventory, path));
+        if (queue.Parent.TryGetPerkInventory(out var inventory))
+            choices.RemoveAll(path => !CanAdvance(inventory, path));
         return choices.Count;
     }
 
-    internal static bool IsMaxed(PerkInventory inventory, UpgradePathAttribute path) =>
-        inventory.GetPerk(path.Perk.Perk) is UpgradePathPerkBase { Maxed: true };
+    internal static bool CanAdvance(PerkInventory inventory, UpgradePathAttribute path) =>
+        inventory.GetPerk(path.Perk.Perk) is UpgradePathPerkBase owned ? !owned.Maxed : inventory.LimitUsage < inventory.Limit;
 }
 
 [HarmonyPatch(typeof(UpgradeQueue), nameof(UpgradeQueue.Choose))]
-internal static class Scp079QueuedUpgradeChoices
+internal static class ScpQueuedUpgradeChoices
 {
+    private static bool Prefix(UpgradeQueue __instance, int __0, ref string __1, ref bool __result)
+    {
+        if (__instance.Upgrades.Count == 0 || __0 < 0 || __0 >= __instance.Upgrades.Peek().Choices.Length ||
+            !__instance.Parent.TryGetPerkInventory(out var inventory) ||
+            ScpRoleUpgradeChoices.CanAdvance(inventory, __instance.Upgrades.Peek().Choices[__0])) return true;
+
+        RemoveUnavailableChoices(__instance, inventory);
+        __1 = string.Empty;
+        __result = false;
+        return false;
+    }
+
     private static void Postfix(UpgradeQueue __instance, bool __result)
     {
-        if (__result && __instance.Parent.Role == RoleTypeId.Scp079 && __instance.Parent.TryGetPerkInventory(out var inventory))
-            ScpRoleUpgrades.RetainChoices(__instance, path => !ScpRoleUpgradeChoices.IsMaxed(inventory, path));
+        if (__result && __instance.Parent.TryGetPerkInventory(out var inventory))
+            RemoveUnavailableChoices(__instance, inventory);
     }
+
+    private static void RemoveUnavailableChoices(UpgradeQueue queue, PerkInventory inventory) =>
+        ScpRoleUpgrades.RetainChoices(queue, path => ScpRoleUpgradeChoices.CanAdvance(inventory, path));
 }
