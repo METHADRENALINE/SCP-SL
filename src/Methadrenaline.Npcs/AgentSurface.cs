@@ -10,6 +10,11 @@ internal sealed partial class Agent
     private readonly Dictionary<Vector2Int, float> surfaceVisits = new();
     private readonly HashSet<FacilityMap.Passage> surfaceLandings = new();
     private Vector3? surfaceStep, knownEvacuation;
+    private readonly NavMeshPath escapePath = new();
+    private readonly Vector3[] escapeCorners = new Vector3[128];
+    private readonly Vector3[] escapeRoute = new Vector3[128];
+    private int escapeCorner, escapeCount;
+    private float escapeProgress, escapeGap, nextEscapeScan, bypassUntil;
     private float surfaceUntil, surfaceScan;
     private readonly HashSet<Interactables.Interobjects.DoorUtils.DoorVariant> outdoorDoors = new();
 
@@ -45,18 +50,10 @@ internal sealed partial class Agent
                 if (deploymentGate || gap < 16f || gap < 34f * 34f && ClearLine(Player.Camera.position, point + Vector3.up))
                     surfaceLandings.Add(edge);
             }
-            if (evacuating && !knownEvacuation.HasValue)
+            if (evacuating && now >= nextEscapeScan && (!knownEvacuation.HasValue || RecentlyFailed(knownEvacuation.Value, now)))
             {
-                foreach (var zone in Escape.EscapeZones)
-                {
-                    Vector3 near = zone.ClosestPoint(position);
-                    if ((near - position).sqrMagnitude > 34f * 34f) continue;
-                    near = Vector3.MoveTowards(near, zone.center, 2f);
-                    if (NavMesh.SamplePosition(near, out var sample, 5f, NavMesh.AllAreas) &&
-                        zone.Contains(sample.position + Vector3.up) &&
-                        ClearLine(Player.Camera.position, sample.position + Vector3.up))
-                    { knownEvacuation = sample.position; break; }
-                }
+                nextEscapeScan = now + 3f;
+                knownEvacuation = FindEscapeDestination(position, now);
             }
         }
         if (evacuating && knownEvacuation is { } exit && !RecentlyFailed(exit, now))
@@ -100,6 +97,83 @@ internal sealed partial class Agent
         surfaceStep = target ?? RandomPoint(area!, now);
         surfaceUntil = now + (target.HasValue ? 9f : 3f);
         Set(intent, surfaceStep, true);
+    }
+
+    private Vector3? FindEscapeDestination(Vector3 position, float now)
+    {
+        escapeCount = escapeCorner = 0;
+        escapeGap = float.PositiveInfinity;
+        bypassUntil = 0;
+        if (!FloorMesh(position, out var from)) return null;
+        Vector3? best = null;
+        float shortest = float.PositiveInfinity;
+        foreach (var zone in Escape.EscapeZones)
+        {
+            for (int i = 0; i < 9; i++)
+            {
+                Vector3 probe = zone.center;
+                probe.x += ((i % 3) - 1) * zone.extents.x * .8f;
+                probe.z += ((i / 3) - 1) * zone.extents.z * .8f;
+                probe.y = Mathf.Clamp(position.y - .95f, zone.min.y, zone.max.y - .1f);
+                if (!NavMesh.SamplePosition(probe, out var hit, Mathf.Max(3f, zone.extents.y), NavMesh.AllAreas) ||
+                    !zone.Contains(hit.position + Vector3.up * .95f) || RecentlyFailed(hit.position, now)) continue;
+                if (!NavMesh.CalculatePath(from.position, hit.position, NavMesh.AllAreas, escapePath) ||
+                    escapePath.status == NavMeshPathStatus.PathInvalid) continue;
+                int count = escapePath.GetCornersNonAlloc(escapeCorners);
+                if (count == 0) continue;
+                Vector3 end = escapeCorners[count - 1];
+                if (!zone.Contains(end + Vector3.up * .95f) || RecentlyFailed(end, now)) continue;
+                float length = 0;
+                for (int j = 1; j < count; j++)
+                    length += Vector3.Distance(escapeCorners[j - 1], escapeCorners[j]);
+                if (length >= shortest) continue;
+                shortest = length;
+                best = end;
+                System.Array.Copy(escapeCorners, escapeRoute, count);
+                escapeCount = count;
+                escapeCorner = count > 1 ? 1 : 0;
+            }
+        }
+        return best;
+    }
+
+    private bool FollowEscapeRoute(Vector3 target, float now)
+    {
+        if (Intent != Intent.Escape || area?.Room.Zone != FacilityZone.Surface ||
+            knownEvacuation != target || escapeCorner >= escapeCount) return false;
+        Vector3 position = Player.Position;
+        Vector3 waypoint = escapeRoute[escapeCorner];
+        float gap = Flat(waypoint - position).magnitude;
+        while (gap < .7f && Mathf.Abs(position.y - .95f - waypoint.y) < 1.35f && escapeCorner + 1 < escapeCount)
+        {
+            waypoint = escapeRoute[++escapeCorner];
+            gap = Flat(waypoint - position).magnitude;
+            escapeGap = float.PositiveInfinity;
+            bypassUntil = 0;
+        }
+        if (gap < escapeGap - .18f)
+        {
+            escapeGap = gap;
+            escapeProgress = now;
+        }
+        if (now - escapeProgress > 3f && bypassUntil == 0)
+            bypassUntil = now + 4f;
+        if (bypassUntil > 0)
+        {
+            if (now >= bypassUntil)
+            {
+                knownEvacuation = null;
+                return true;
+            }
+            WalkToward(waypoint, now);
+            return true;
+        }
+        if (!TryDoorInWay(position, waypoint, now))
+        {
+            steeringGoal = waypoint;
+            walking = true;
+        }
+        return true;
     }
 
     private static readonly float[] StreetSightDistances = { 14f, 8f, 4f };

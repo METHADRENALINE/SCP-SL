@@ -15,6 +15,8 @@ internal sealed partial class Agent
     private readonly Dictionary<FacilityMap.Area, (FacilityMap.Passage? First, int Steps)> routes = new();
     private FacilityMap.Passage? travel;
     private FacilityZone travelZone;
+    private FacilityZone? roamingZone;
+    private float roamAfter, reconsiderRoamAt;
     private float travelUntil, travelLimit, travelClosest, nextRecall;
     private readonly HashSet<FacilityMap.Area> knownGenerators = new();
     private readonly HashSet<Generator> seenGenerators = new();
@@ -47,12 +49,14 @@ internal sealed partial class Agent
         searchCorner = null;
         surfaceVisits.Clear();
         outdoorDoors.Clear();
-        surfaceUntil = surfaceScan = 0;
+        surfaceUntil = surfaceScan = nextEscapeScan = 0;
         surfaceLandings.Clear();
         surfaceStep = knownEvacuation = null;
         routes.Clear();
         roomsToSearch.Clear();
         travel = null;
+        roamingZone = null;
+        roamAfter = 0;
         travelUntil = travelLimit = nextRecall = 0;
         travelClosest = float.PositiveInfinity;
         sawComputer = false;
@@ -65,6 +69,11 @@ internal sealed partial class Agent
     private void EnterRoom(FacilityMap.Area? previous, FacilityMap.Area here, float now)
     {
         visited[here] = now;
+        if (previous?.Room.Zone != here.Room.Zone)
+        {
+            roamingZone = null;
+            roamAfter = now + profile.Range(12f, 28f);
+        }
         searchCorner = null;
         if (previous != null && previous != here)
         {
@@ -201,6 +210,20 @@ internal sealed partial class Agent
         return true;
     }
 
+    private FacilityZone RoamingDestination(float now)
+    {
+        FacilityZone current = area!.Room.Zone;
+        if (current == FacilityZone.Surface) return FacilityZone.Entrance;
+        if (now < roamAfter) return current;
+        if (roamingZone.HasValue && now < reconsiderRoamAt && !(Service.LightZoneClosing && roamingZone == FacilityZone.LightContainment))
+            return roamingZone.Value;
+        reconsiderRoamAt = now + profile.Range(55f, 85f);
+        roamingZone = current == FacilityZone.HeavyContainment
+            ? (!Service.LightZoneClosing && random.NextDouble() < .35 ? FacilityZone.LightContainment : FacilityZone.Entrance)
+            : FacilityZone.HeavyContainment;
+        return roamingZone.Value;
+    }
+
     private bool Advance(float now, FacilityZone desiredZone, Intent intent, bool run)
     {
         if (area == null) return false;
@@ -286,7 +309,7 @@ internal sealed partial class Agent
                         wantsGun && next.Room.Name is RoomName.LczArmory or RoomName.HczArmory))
                         score += 14f;
                 }
-                if ((familiar || room == start) && start.Room.Zone != desiredZone && next.Room.Zone == desiredZone && room.Room.Zone != desiredZone)
+                if ((familiar || room == start || visited.ContainsKey(room) && LeadsToZone(room.Room.Name, desiredZone)) && start.Room.Zone != desiredZone && next.Room.Zone == desiredZone && room.Room.Zone != desiredZone)
                     score += evacuating ? 95f : 65f;
                 if (start.Room.Zone != desiredZone && next.Room.Zone == start.Room.Zone &&
                     (visited.ContainsKey(next) || learnedZones.Contains(next.Room.Zone)) && LeadsToZone(next.Room.Name, desiredZone))
