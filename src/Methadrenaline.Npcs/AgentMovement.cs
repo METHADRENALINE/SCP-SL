@@ -27,6 +27,7 @@ internal sealed partial class Agent
     private readonly List<Collider> thresholdColliders = new();
     private readonly NavMeshPath floorPath = new();
     private readonly RoomFootpath footpath = new();
+    private readonly RampTunnelRoute rampRoute = new();
     private readonly Vector3[] corners = new Vector3[64];
     private FacilityMap.Passage? passage;
     private FacilityMap.Passage? lastPassage;
@@ -67,6 +68,7 @@ internal sealed partial class Agent
 
     private void ResetRoute()
     {
+        rampRoute.Reset();
         footpath.Reset();
         panelLook = boardingFloor = null;
         lastWaypoint = null;
@@ -101,6 +103,7 @@ internal sealed partial class Agent
 
     private void RefreshRoute()
     {
+        rampRoute.Reset();
         rescanRoute = repath = 0;
         if (ridingLift || crossing || approachLocked) return;
         passage = null;
@@ -251,6 +254,9 @@ internal sealed partial class Agent
             return;
         }
 
+        if (area.Room.Name == RoomName.HczRampTunnel && (passage?.From == area || passage == null && goalArea == area) &&
+            FollowRamp(area, passage, target, now)) return;
+
         if (passage?.Door is { } door && door)
         {
             float gapToDoor = Vector3.Distance(Player.Position, passage.Entrance);
@@ -312,6 +318,31 @@ internal sealed partial class Agent
         }
         if (passage == null && FollowEscapeRoute(target, now)) return;
         WalkToward(target, now);
+    }
+
+    private bool FollowRamp(FacilityMap.Area room, FacilityMap.Passage? edge, Vector3 target, float now)
+    {
+        Vector3 position = Player.Position;
+        if (edge != null) target = edge.Across(-1.15f);
+        else if ((target - position).sqrMagnitude < 12f && CanWalkDirect(position, target, false, null)) return false;
+        int doors = RampTunnelRoute.LootDoor | RampTunnelRoute.Shortcut;
+        foreach (var door in room.InternalDoors)
+        {
+            if (!door || DoorIsBroken(door) || door.GetExactState() > .8f) continue;
+            if (door.PermissionsPolicy.RequiredPermissions != 0) doors &= ~RampTunnelRoute.Shortcut;
+            else if (door.ActiveLocks != 0) doors &= ~RampTunnelRoute.LootDoor;
+        }
+        if (!rampRoute.Step(room.Room.transform, edge, position, target, doors, now, out var waypoint, out bool progressed)) return false;
+        if (progressed && edge != null)
+        {
+            if (travel == edge) travelUntil = Mathf.Min(travelLimit, Mathf.Max(travelUntil, now + 8f));
+            if (departure == edge) departureUntil = Mathf.Max(departureUntil, now + 8f);
+            passageProgressAt = now;
+        }
+        if (now >= useAfter && TryDoorInWay(Player.Position, waypoint, now)) return true;
+        walking = true;
+        steeringGoal = waypoint;
+        return true;
     }
 
     private void CommitCrossing(float now)
@@ -900,7 +931,7 @@ internal sealed partial class Agent
                 break;
             }
         if (!door || door is ElevatorDoor || door!.TargetState || DoorIsBroken(door)) return false;
-        if ((area?.Room.Name == RoomName.HczRampTunnel && area.InternalDoors.Contains(door)) ||
+        if ((area?.Room.Name == RoomName.HczRampTunnel && area.InternalDoors.Contains(door) && door.PermissionsPolicy.RequiredPermissions != 0) ||
             Player.IsHuman && (door.ActiveLocks != 0 || !HasAccess(door.PermissionsPolicy, door)))
         {
             if (passage?.Door != door && area?.InternalDoors.Contains(door) == true)
