@@ -594,7 +594,7 @@ internal sealed partial class Agent
             (area.Room.Name == RoomName.HczCheckpointToEntranceZone || area.Exits.Exists(e =>
                 e.To.Room.Zone != area.Room.Zone && e.To.Room.Zone != FacilityZone.Surface)) && TryPatrol(now)) return;
         if (now >= threatenUntil && now >= dodgeUntil && TryTuneGun(now)) return;
-        if (TryLoot(now, false) || TryLocker(now) || SweepForSupplies(now)) return;
+        if (TryInspectCandyLab(now) || TryLoot(now, false) || TryLocker(now) || SweepForSupplies(now)) return;
         if (forgetAt > now) { Set(Intent.Search, memory, false, true); return; }
         if (Player.Role == RoleTypeId.FacilityGuard && TryPatrol(now)) return;
         if (Player.Room?.Zone == FacilityZone.Surface && TryEnterFacility(now)) return;
@@ -766,6 +766,7 @@ internal sealed partial class Agent
             WalkSurface(now, intent, evacuating: true);
             return;
         }
+        if (intent == Intent.Escape && TryInspectCandyLab(now)) return;
         if (TryUpgradeCard(now)) return;
         bool hasAccess = Carries(area!.Room.Zone == FacilityZone.LightContainment
             ? DoorPermissionFlags.Checkpoints : DoorPermissionFlags.ExitGates);

@@ -44,6 +44,8 @@ internal sealed partial class Agent
         knownGenerators.Clear();
         seenGenerators.Clear();
         lastSweep.Clear();
+        candyRoom = null;
+        nextCandyVisit = inspectCandyUntil = 0;
         inspectLanding = observed914 = null;
         inspectLandingUntil = 0;
         searchCorner = null;
