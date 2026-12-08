@@ -288,6 +288,7 @@ internal sealed partial class Agent
             ForgetGoal(target, now);
             return;
         }
+        if (passage == null && FollowEscapeRoute(target, now)) return;
         WalkToward(target, now);
     }
 
@@ -1075,6 +1076,7 @@ internal sealed partial class Agent
         float dt = Mathf.Clamp(Time.fixedDeltaTime, .01f, .04f);
         Vector3 dir = forward;
         if (walking && forward != Vector3.zero && passage == null && goalArea == area &&
+            !(Intent == Intent.Escape && area?.Room.Zone == FacilityZone.Surface) &&
             (steeringGoal - Player.Position).sqrMagnitude > 2.5f)
         {
             Vector3 right = Vector3.Cross(Vector3.up, forward);

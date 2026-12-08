@@ -584,14 +584,15 @@ internal sealed partial class Agent
         if (forgetAt > now) { Set(Intent.Search, memory, false, true); return; }
         if (Player.Role == RoleTypeId.FacilityGuard && TryPatrol(now)) return;
         if (Player.Room?.Zone == FacilityZone.Surface && TryEnterFacility(now)) return;
-        if (TryFollow(now)) return;
-        if (!Advance(now, FacilityZone.HeavyContainment, Intent.Patrol, false)) Wander(now, Intent.Explore, false);
+        var destination = RoamingDestination(now);
+        if (area!.Room.Zone == destination && TryFollow(now)) return;
+        if (!Advance(now, destination, Intent.Patrol, false)) Wander(now, Intent.Explore, false);
     }
 
     private bool TryPatrol(float now)
     {
-        var destination = Service.LightZoneClosing && patrolZone == FacilityZone.LightContainment
-            ? FacilityZone.HeavyContainment : patrolZone;
+        var destination = now >= roamAfter ? RoamingDestination(now) : patrolZone;
+        if (Service.LightZoneClosing && destination == FacilityZone.LightContainment) destination = FacilityZone.HeavyContainment;
         var current = area!.Room.Zone;
         if (current == FacilityZone.Entrance && destination == FacilityZone.LightContainment ||
             current == FacilityZone.LightContainment && destination == FacilityZone.Entrance)
@@ -664,7 +665,7 @@ internal sealed partial class Agent
             Set(Intent.Search, memory, swift, !swift);
             return;
         }
-        if (!Advance(now, area!.Room.Zone, Intent.Search, swift)) Wander(now, Intent.Search, swift);
+        if (!Advance(now, RoamingDestination(now), Intent.Search, swift)) Wander(now, Intent.Search, swift);
     }
 
     private bool TryCombat(float now, bool allowFlight)
