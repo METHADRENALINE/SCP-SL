@@ -92,7 +92,10 @@ internal sealed partial class Agent
         RoomsCrossed = 0;
         StartExploring();
         ResetReprisals();
-        cuffAfter = cuffRefusedUntil = 0;
+        cuffAfter = cuffRefusedUntil = guardFlightUntil = 0;
+        boundTo = null;
+        openedBehind = null;
+        strandsPrisoner = random.NextDouble() < .12;
         departure = null;
         leaveAfter = departureUntil = dodgeUntil = 0;
         hideout = Goal = towerStart = null;
@@ -267,6 +270,7 @@ internal sealed partial class Agent
             body.stepOffset = Mathf.Min(body.height, DefaultStepHeight(Motor));
         }
         if (MovingCabin(fpc.FpcModule) != null) return;
+        CheckDoorBehind(now);
         var current = Service.Map.At(Player);
         if (current != area && area != null && current != null && !ridingLift)
         {
@@ -355,6 +359,7 @@ internal sealed partial class Agent
             return;
         }
 
+        if (!Player.IsDisarmed) boundTo = null;
         RefreshCards();
         Observe(now);
         if (canEvacuate && warhead && onSurface && !(Player.IsDisarmed && Player.DisarmedBy is { IsAlive: true }))
@@ -380,7 +385,7 @@ internal sealed partial class Agent
         {
             if (now < dodgeUntil && visibleEnemy == null) Flee(friendlyShot, now);
             else if (travel == null && !crossing && !approachLocked && now >= leaveAfter &&
-                Intent is Intent.Explore or Intent.Search or Intent.Loot or Intent.Follow &&
+                searchCorner == null && Intent is Intent.Explore or Intent.Search or Intent.Loot or Intent.Follow &&
                 (Intent != Intent.Loot || Goal.HasValue && supplies is { } loot && !UsefulLoot.IsCard(loot.Type)))
                 LeaveRoom(now);
         }
@@ -534,19 +539,22 @@ internal sealed partial class Agent
         if (Player.IsSCP) { if (!PlanScpAbility(now)) Pursue(now, swift: false); return; }
         if (Player.IsDisarmed && Player.DisarmedBy is { IsAlive: true } guard)
         {
-            float gap = Vector3.Distance(Player.Position, guard.Position);
-            Vector3 offset = (guard.Position - guard.Camera.forward * (2.1f + profile.Curiosity)) +
-                guard.Camera.right * profile.Bias * profile.Boldness;
-            Set(Intent.Follow, gap < 2.8f ? null : offset, gap > 4f, false, guard.Position);
+            FollowCaptor(guard, now);
             return;
         }
         if (TryCombat(now, allowFlight: false)) return;
         if (RoundParticipants.IsEscortGuard(Player))
         {
-            int away = 0;
+            Player? farthest = null;
+            float farthestGap = 81f;
             foreach (var other in Service.Scene)
-                if (other.IsAlive && other.DisarmedBy == Player && (other.Position - Player.Position).sqrMagnitude > 81f) away++;
-            if (away > 0) { Set(Intent.Escort, null, false, true); return; }
+            {
+                if (!other.IsAlive || other.DisarmedBy != Player) continue;
+                if (now < guardFlightUntil) { Flee(other.Position, now); return; }
+                float gap = (other.Position - Player.Position).sqrMagnitude;
+                if (gap > farthestGap) { farthest = other; farthestGap = gap; }
+            }
+            if (farthest != null) { Set(Intent.Escort, farthest.Position, true); return; }
             if (TryTuneGun(now)) return;
             EscapeOrLoot(now, false, Intent.Escort);
         }
@@ -562,8 +570,7 @@ internal sealed partial class Agent
         }
         if (Player.IsDisarmed && Player.DisarmedBy is { IsAlive: true } guard)
         {
-            float gap = Vector3.Distance(Player.Position, guard.Position);
-            Set(Intent.Follow, gap < 2.7f ? null : guard.Position - guard.Camera.forward * 2, gap > 5f, false, guard.Position);
+            FollowCaptor(guard, now);
             return;
         }
         if (area!.Room.Zone == FacilityZone.Surface && Player.Team is Team.FoundationForces or Team.ChaosInsurgency &&
@@ -582,7 +589,7 @@ internal sealed partial class Agent
         if (RoundParticipants.BlackoutActive) UseFlashlight(now);
         if (Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist)
         {
-            if (TryGenerator(now)) return;
+            if (TryWarhead(now) || TryGenerator(now)) return;
             EscapeOrLoot(now, threatenUntil > now);
             return;
         }
@@ -768,7 +775,8 @@ internal sealed partial class Agent
             return;
         }
         if (intent == Intent.Escape && TryInspectCandyLab(now)) return;
-        if (TryUpgradeCard(now)) return;
+        if (intent != Intent.Escort && TryUpgradeCard(now)) return;
+        if (intent == Intent.Escape && !urgent && VisitKnownArmory(now)) return;
         bool hasAccess = Carries(area!.Room.Zone == FacilityZone.LightContainment
             ? DoorPermissionFlags.Checkpoints : DoorPermissionFlags.ExitGates);
         bool atExit = area.Exits.Exists(edge => edge.To.Room.Zone != area.Room.Zone &&
@@ -782,7 +790,7 @@ internal sealed partial class Agent
         };
         if (!evacuating && Player.Role is (RoleTypeId.ClassD or RoleTypeId.Scientist) &&
             (area.Room.Zone == FacilityZone.LightContainment && !Carries(DoorPermissionFlags.Checkpoints) ||
-             area.Room.Zone == FacilityZone.Entrance && !Carries(DoorPermissionFlags.ExitGates)) &&
+             area.Room.Zone is (FacilityZone.HeavyContainment or FacilityZone.Entrance) && !Carries(DoorPermissionFlags.ExitGates)) &&
             !area.Exits.Exists(exit => exit.Lift != null && exit.To.Room.Zone == desired &&
                 !float.IsPositiveInfinity(Passable(exit))))
             desired = area.Room.Zone;

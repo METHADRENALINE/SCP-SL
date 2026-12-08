@@ -20,7 +20,7 @@ internal sealed partial class Agent
     private static readonly AccessTools.FieldRef<AlphaWarheadActivationPanel, byte> WarheadStartButton =
         AccessTools.FieldRefAccess<AlphaWarheadActivationPanel, byte>("_activatorColliderId");
     private float nextObjectiveUse, upgradeDeadline, collectUntil;
-    private float panelRetryAt;
+    private float panelRetryAt, retryControlStand;
     private bool upgradeStarted, sawLever, sawPanel, returnToPanel;
     private ushort collectedSerial;
     private InteractableCollider? plannedControl;
@@ -93,7 +93,6 @@ internal sealed partial class Agent
         string mode = RoundParticipants.Mode;
         if (!willArmWarhead || area == null || mode is "paravoz" or "hideandseek" || !Player.IsHuman || Player.IsDisarmed ||
             AlphaWarheadController.InProgress || AlphaWarheadController.Detonated ||
-            Player.Team is not (Team.FoundationForces or Team.ChaosInsurgency) ||
             AlphaWarheadController.Singleton is not { IsLocked: false } ||
             AlphaWarheadNukesitePanel.Singleton is not { } lever ||
             AlphaWarheadActivationPanel.Instance is not { } panel) return false;
@@ -111,6 +110,20 @@ internal sealed partial class Agent
             (CanSeeControl(visibleControl.transform.position) || CanReach(visibleControl))) sawPanel = true;
         bool surfaceControl = returnToPanel || atSurface && sawPanel && now >= panelRetryAt;
         if (surfaceControl && !unlocked && card == null) return false;
+        if (surfaceControl && !atSurface && area.Exits.Count > 0 && area.Exits.TrueForAll(e => e.Lift != null))
+        {
+            FacilityMap.Passage? exit = null;
+            float best = float.PositiveInfinity;
+            foreach (var edge in area.Exits)
+            {
+                if (edge.Lift == null || float.IsPositiveInfinity(Passable(edge))) continue;
+                float cost = (edge.Entrance - Player.Position).sqrMagnitude;
+                if (edge == passage) { exit = edge; break; }
+                if (cost < best) { exit = edge; best = cost; }
+            }
+            if (exit != null) return FollowPassage(exit, now, Intent.Objective, true);
+            return false;
+        }
         if (surfaceControl && !atSurface)
             return Advance(now, area.Room.Zone == FacilityZone.HeavyContainment ? FacilityZone.Entrance : FacilityZone.Surface, Intent.Objective, true);
         if (surfaceControl && !sawPanel && area.Room.Zone == FacilityZone.Surface)
@@ -150,7 +163,7 @@ internal sealed partial class Agent
             }
             else
             {
-                lever.ServerInteract(Player.ReferenceHub, id);
+                if (!lever.Networkenabled) lever.ServerInteract(Player.ReferenceHub, id);
                 returnToPanel = lever.Networkenabled;
             }
             nextObjectiveUse = now + .95f;
@@ -169,20 +182,29 @@ internal sealed partial class Agent
 
     private Vector3? FindControlStand(InteractableCollider control, float now)
     {
-        if (control == plannedControl && controlStand is { } saved && !RecentlyFailed(saved, now)) return saved;
+        if (control == plannedControl)
+        {
+            if (controlStand is { } saved && !RecentlyFailed(saved, now)) return saved;
+            if (controlStand == null && now < retryControlStand) return null;
+        }
+        retryControlStand = now + .7f;
         plannedControl = control;
         controlStand = null;
         Vector3 panel = control.transform.position;
         float score = float.PositiveInfinity;
-        for (int i = 0; i < 8; i++)
+        for (int i = 0; i < 16; i++)
         {
-            float angle = Mathf.PI * .25f * i;
-            Vector3 offset = new Vector3(Mathf.Cos(angle), 0, Mathf.Sin(angle)) * 1.15f;
-            if (!FacilityMap.StandingFloor(panel + offset, out var floor) ||
-                Service.Map.At(floor + Vector3.up) == null || RecentlyFailed(floor, now)) continue;
+            float angle = Mathf.PI * .25f * (i % 8);
+            Vector3 offset = new Vector3(Mathf.Cos(angle), 0, Mathf.Sin(angle)) * (i < 8 ? 1.15f : 1.8f);
+            if (!FacilityMap.StandingFloor(panel + offset, out var floor) || RecentlyFailed(floor, now)) continue;
+            if (floor.y > panel.y - .28f || panel.y - floor.y > 2.65f) continue;
+            var standArea = Service.Map.At(floor + Vector3.up);
+            if (standArea == null || area != null && standArea != area && Service.Map.At(panel) == area) continue;
             Vector3 eye = floor + Vector3.up * 1.55f;
             Vector3 line = panel - eye;
-            float candidate = (floor - Player.Position).sqrMagnitude;
+            if (line.sqrMagnitude > 7.4f) continue;
+            float candidate = Vector3.Distance(floor, Player.Position);
+            if (Service.Map.MeshCount > 0 && !FloorMesh(floor + Vector3.up, out _)) candidate += 60f;
             if (candidate >= score || !ClearLine(eye, panel - line.normalized * .24f)) continue;
             (controlStand, score) = (floor, candidate);
         }
@@ -190,6 +212,8 @@ internal sealed partial class Agent
     }
 
     private FacilityMap.Area? observed914;
+    private float refineAgainAt;
+    private int refinementCycles;
 
     private bool TryUpgradeCard(float now)
     {
@@ -204,6 +228,11 @@ internal sealed partial class Agent
                 return true;
             }
             upgradeStarted = false;
+            if (++refinementCycles >= 5)
+            {
+                refinementCycles = 0;
+                refineAgainAt = now + 90f;
+            }
             upgradeDeadline = 0;
             collectedSerial = 0;
             collectUntil = now + 12f;
@@ -226,6 +255,7 @@ internal sealed partial class Agent
                     supplies = pickup;
                     lastSeenSupply = pickup.Position;
                     collectedSerial = pickup.Serial;
+                    ignoredLoot.Remove(collectedSerial);
                     lootUntil = collectUntil;
                     break;
                 }
@@ -253,9 +283,15 @@ internal sealed partial class Agent
             observed914 = Service.Map.At(machine.IntakeChamber.position);
         var destination = observed914;
         if (destination == null) return false;
-        var card = cards.FirstOrDefault(item => item.Type is ItemType.KeycardJanitor or ItemType.KeycardScientist
-            or ItemType.KeycardResearchCoordinator or ItemType.KeycardGuard);
-        if (upgradeDeadline <= now && (card == null || Carries(DoorPermissionFlags.Checkpoints))) return false;
+        bool satisfied = cardGoal switch
+        {
+            CardGoal.O5 => cards.Exists(item => item.Type == ItemType.KeycardO5),
+            CardGoal.Gate => Carries(DoorPermissionFlags.ExitGates),
+            _ => Carries(DoorPermissionFlags.Checkpoints)
+        };
+        var card = cards.FirstOrDefault(item => !item.Base.Customizable && item.Type != ItemType.SurfaceAccessPass &&
+            item.Type != ItemType.KeycardO5);
+        if (upgradeDeadline <= now && (card == null || satisfied || now < refineAgainAt)) return false;
         if (area != destination)
         {
             if ((!likesRefining && area.Exits.TrueForAll(e => e.To != destination)) || RecentlyFailed(machine.IntakeChamber.position, now) ||
@@ -270,13 +306,15 @@ internal sealed partial class Agent
         if (upgradeDeadline <= now)
         {
             Vector3 intake = machine.IntakeChamber.position;
-            if ((intake - Player.Position).sqrMagnitude > 1.65f)
+            if (Flat(intake - Player.Position).sqrMagnitude > .40f || Mathf.Abs(intake.y - Player.Position.y) > 1.8f)
             {
                 if (RecentlyFailed(intake, now)) return false;
                 Set(Intent.Objective, intake);
                 return true;
             }
-            if (card == null || Player.DropItem(card) == null) return false;
+            if (card == null || Player.DropItem(card) is not { } dropped) return false;
+            ignoredLoot[dropped.Serial] = now + 20f;
+            supplies = null;
             upgradeDeadline = now + 18f;
         }
 

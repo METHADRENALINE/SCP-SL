@@ -88,7 +88,26 @@ internal sealed partial class Agent
         }
         if (evacuating && knownEvacuation is { } exit && !RecentlyFailed(exit, now))
         { Set(intent, exit, true); return; }
-        if (enterFacility && surfaceLandings.Count > 0 && Advance(now, FacilityZone.Entrance, intent, true)) return;
+        if (enterFacility && surfaceLandings.Count > 0)
+        {
+            FacilityMap.Passage? assigned = null;
+            float nearest = float.PositiveInfinity;
+            foreach (var gate in surfaceLandings)
+            {
+                if (gate.From != area || !IsAssignedGate(gate) || float.IsPositiveInfinity(Passable(gate))) continue;
+                float gap = (gate.Entrance - position).sqrMagnitude;
+                if (gap < nearest) { nearest = gap; assigned = gate; }
+            }
+            if (assigned != null && (travel == null || travel.From != area || !IsAssignedGate(travel)))
+            {
+                travel = assigned;
+                travelZone = FacilityZone.Entrance;
+                travelClosest = float.PositiveInfinity;
+                travelUntil = now + 32f;
+                travelLimit = now + 85f;
+            }
+            if (Advance(now, FacilityZone.Entrance, intent, true)) return;
+        }
         if (surfaceStep is { } next && now < surfaceUntil && !RecentlyFailed(next, now) && Flat(position - next).sqrMagnitude > 2f)
         { Set(intent, next, true); return; }
         float best = float.NegativeInfinity;
@@ -169,7 +188,7 @@ internal sealed partial class Agent
 
     private bool FollowEscapeRoute(Vector3 target, float now)
     {
-        if (Intent != Intent.Escape || area?.Room.Zone != FacilityZone.Surface ||
+        if (Intent is not (Intent.Escape or Intent.Escort) || area?.Room.Zone != FacilityZone.Surface ||
             knownEvacuation != target || escapeCorner >= escapeCount) return false;
         Vector3 position = Player.Position;
         Vector3 waypoint = escapeRoute[escapeCorner];

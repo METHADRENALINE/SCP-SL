@@ -414,6 +414,18 @@ internal sealed class FacilityMap : IDisposable
         area.Surveyed = true;
         Add(area.Center);
         foreach (var exit in area.Exits) Add(exit.Across(-1.5f));
+        if (area.Room.Name == RoomName.HczWarhead && area.Exits.Count > 0 && area.Exits.TrueForAll(e => e.Lift != null))
+        {
+            foreach (var exit in area.Exits)
+            {
+                Vector3 opening = exit.Entrance;
+                Vector3 inward = Vector3.ProjectOnPlane(exit.Across(-1f) - opening, Vector3.up).normalized;
+                Vector3 across = Vector3.Cross(Vector3.up, inward);
+                for (int depth = 4; depth <= 32; depth += 4)
+                for (int lane = -1; lane <= 1; lane++)
+                    Add(opening + inward * depth + across * (lane * 3f));
+            }
+        }
         foreach (var exit in area.PocketExits) Add(exit);
         foreach (var door in area.InternalDoors)
         {

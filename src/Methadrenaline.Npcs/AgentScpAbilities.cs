@@ -44,6 +44,10 @@ internal sealed partial class Agent
         Service.RecordAbility();
     }
 
+    private FacilityMap.Passage? rageExit;
+    private FacilityMap.Area? rageGoal;
+    private float nextRageRoute;
+
     private Player? RageTarget(Scp096Role shy)
     {
         if (!shy.SubroutineModule.TryGetSubroutine<Scp096TargetsTracker>(out var tracker)) return null;
@@ -95,12 +99,33 @@ internal sealed partial class Agent
             bool inSight = ClearLine(Player.Camera.position, point);
             if (inSight)
             {
-                if (visibleEnemy != target) observationStart = now + .13f;
+                observationStart = now;
                 visibleEnemy = target;
+            }
+            if (!inSight && area != null && Service.Map.At(target) is { } destination && destination != area)
+            {
+                if (now >= nextRageRoute || rageExit?.From != area || rageGoal != destination)
+                {
+                    nextRageRoute = now + 1f;
+                    rageGoal = destination;
+                    rageExit = Service.Map.Route(area, destination, RoutingCost);
+                    if (rageExit == null)
+                    {
+                        float best = float.PositiveInfinity;
+                        foreach (var exit in area.Exits)
+                        {
+                            float cost = Passable(exit) + Vector3.Distance(exit.To.Center, target.Position);
+                            if (IsRecentReverse(exit, now)) cost += 24f;
+                            if (visited.TryGetValue(exit.To, out float last) && now - last < 12f) cost += 12f;
+                            if (cost < best) { best = cost; rageExit = exit; }
+                        }
+                    }
+                }
+                if (rageExit != null) return FollowPassage(rageExit, now, Intent.Search, true);
             }
             float distance = (target.Position - Player.Position).sqrMagnitude;
             Set(inSight ? Intent.Fight : Intent.Search, distance > 1.8f ? target.Position : null,
-                distance > 12f, aim: inSight ? point : null);
+                true, aim: inSight ? point : null);
             return true;
         }
         if (shy.StateController.RageState != Scp096RageState.Docile &&
