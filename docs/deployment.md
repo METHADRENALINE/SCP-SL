@@ -63,6 +63,10 @@ If startup stays at `Central server public key is not loaded. Waiting...`, check
 
 Set `fortune_coin_voice_archive` to the path of a local Fortune Coin voice bank. The coin is silent when the field is empty. Set `fortune_coin_misfortune_file` to the optional local audio cue.
 
+## NPC rounds
+
+The installer builds `Methadrenaline.Npcs.dll` alongside the gameplay plugin. In Remote Admin, use `npc start 40` in the lobby to add 40 NPCs (1-128 supported). During a round, population changes take effect in the next lobby. Use `npc status` to check movement and `npc stop` to clear the population. Automatic spawning is configurable in `LabAPI/configs/7777/METHADRENALINE NPCs/config.yml` and defaults to off.
+
 ## Shelley voting
 
 Voting is off by default. To enable it, edit the installed `LabAPI/configs/7777/METHADRENALINE/config.yml`:

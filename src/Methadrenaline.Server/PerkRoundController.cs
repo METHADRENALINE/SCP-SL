@@ -230,7 +230,7 @@ internal sealed class PerkRoundController : IDisposable
             PlayerEvents.Death += ScpKilled;
             WarheadEvents.Detonated += WarheadDetonated;
             ServerEvents.LczDecontaminationStarted += LightContainmentClosed;
-            foreach (Player player in Player.List.Where(p => !p.IsHost && !p.IsNpc))
+            foreach (Player player in Player.List.Where(p => !p.IsHost && (!p.IsNpc || RoundParticipants.IsRegistered(p))))
                 player.GetPerkInventory().BaseLimit = player.IsSCP ? 2 : 5;
         }
         catch

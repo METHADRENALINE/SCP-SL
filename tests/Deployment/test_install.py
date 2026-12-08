@@ -36,12 +36,14 @@ class DeploymentTests(unittest.TestCase):
             app = Path(directory) / 'state/SCP Secret Laboratory'
             install.copy_templates(app, game, 7788)
             files = [p for p in Path(directory).rglob('*') if p.is_file()]
-            self.assertEqual(28, len(files))
+            self.assertEqual(29, len(files))
             text = (app / 'config/7788/config_gameplay.txt').read_text()
             self.assertIn('port_queue:\n - 7788\n', text)
             self.assertNotIn(' - 7777\n', text)
             self.assertIn('Members:\n\n', (app / 'config/7788/config_remoteadmin.txt').read_text())
             self.assertTrue((app / 'LabAPI/configs/7788/METHADRENALINE/config.yml').is_file())
+            self.assertEqual((app / 'LabAPI/configs/7788/METHADRENALINE NPCs/config.yml').read_text(),
+                             'auto_spawn: false\ncount: 20\ndecision_budget: 3\n')
             self.assertEqual({'config', 'LabAPI'}, {p.name for p in app.iterdir()})
 
     def test_existing_files_are_preserved(self):

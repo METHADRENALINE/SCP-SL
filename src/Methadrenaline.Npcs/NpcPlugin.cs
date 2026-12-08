@@ -1,0 +1,527 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Linq;
+using CommandSystem;
+using CustomPlayerEffects;
+using HarmonyLib;
+using Interactables.Interobjects;
+using Interactables.Interobjects.DoorUtils;
+using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Arguments.ServerEvents;
+using LabApi.Events.Handlers;
+using LabApi.Features;
+using LabApi.Features.Wrappers;
+using LabApi.Loader.Features.Plugins;
+using Methadrenaline.Server;
+using Mirror;
+using PlayerRoles;
+using PlayerRoles.FirstPersonControl;
+using PlayerRoles.FirstPersonControl.Thirdperson;
+using UnityEngine;
+using Logger = LabApi.Features.Console.Logger;
+
+namespace Methadrenaline.Npcs;
+
+public sealed class NpcConfig
+{
+    public bool AutoSpawn { get; set; }
+    public int Count { get; set; } = 20;
+    public int DecisionBudget { get; set; } = 3;
+}
+
+public sealed class NpcPlugin : Plugin<NpcConfig>
+{
+    public override string Name => "METHADRENALINE NPCs";
+    public override string Description => "Server-side agents for the Facility.";
+    public override string Author => "Wechirok";
+    public override Version Version => new(1, 0, 0);
+    public override Version RequiredApiVersion => LabApiProperties.CurrentVersion;
+    internal static NpcPlugin? Instance { get; private set; }
+    internal NpcService Service { get; private set; } = null!;
+    private Harmony? patches;
+
+    public override void Enable()
+    {
+        Instance = this;
+        patches = new Harmony("methadrenaline.npcs");
+        Service = new NpcService(Config ?? new NpcConfig());
+        try
+        {
+            patches.PatchAll(typeof(NpcPlugin).Assembly);
+            Service.Enable();
+        }
+        catch
+        {
+            Disable();
+            throw;
+        }
+    }
+
+    public override void Disable()
+    {
+        Service?.Dispose();
+        patches?.UnpatchAll("methadrenaline.npcs");
+        Instance = null;
+    }
+}
+
+[CommandHandler(typeof(GameConsoleCommandHandler))]
+[CommandHandler(typeof(RemoteAdminCommandHandler))]
+public sealed class NpcCommand : ICommand
+{
+    public string Command => "npc";
+    public string[] Aliases => Array.Empty<string>();
+    public string Description => $"npc start [1-{NpcService.MaximumCount}] | stop | status | auto";
+
+    public bool Execute(ArraySegment<string> arguments, ICommandSender sender, out string response)
+    {
+        if (!sender.CheckPermission(PlayerPermissions.RoundEvents, out response)) return false;
+        if (NpcPlugin.Instance?.Service is not { } service) { response = "NPC plugin unavailable."; return false; }
+        string action = arguments.Count == 0 ? "status" : arguments.Array![arguments.Offset].ToLowerInvariant();
+        switch (action)
+        {
+            case "status":
+                response = service.Status;
+                return true;
+            case "auto":
+                service.SetTarget(null);
+                break;
+            case "stop":
+                service.SetTarget(0);
+                break;
+            case "start":
+                int target = service.DefaultCount;
+                if (arguments.Count > 2 || arguments.Count == 2 &&
+                    (!int.TryParse(arguments.Array![arguments.Offset + 1], out target) || target < 1 || target > NpcService.MaximumCount))
+                { response = Description; return false; }
+                service.SetTarget(target);
+                break;
+            default:
+                response = Description;
+                return false;
+        }
+        response = Round.IsRoundStarted ? "NPC count queued for the next lobby." : service.Status;
+        return true;
+    }
+}
+
+internal sealed class NpcService : IDisposable
+{
+    internal const int MaximumCount = 128;
+    private const float WorkBudgetMs = 2.5f;
+    internal static readonly Dictionary<FpcMotor, Agent> Motors = new();
+    private readonly Dictionary<ReferenceHub, Agent> actors = new();
+    private readonly List<Agent> order = new(20);
+    private readonly List<Player> scene = new(48);
+    private readonly Dictionary<Player, (int Frame, HashSet<Agent> Victims)> bulletHits = new();
+    private readonly Dictionary<ElevatorChamber, float> liftCalls = new();
+    private readonly System.Random random = new();
+    private readonly Stopwatch tickCost = new();
+    private float nextScan;
+    private float nextPopulation;
+    private float nextTerritory;
+    private float nextBake;
+    private float mapReadyAt;
+    private int? requested;
+    private bool mapDirty = true;
+    private bool stopping;
+    private bool sceneReady;
+    private int cursor, stepCursor;
+    private int attackSlots;
+    private readonly bool auto;
+    private readonly int budget;
+    private float averageMs, peakMs;
+    private Agent? warheadActor, refiningActor;
+    private float warheadLease, refiningLease;
+
+    internal readonly FacilityMap Map = new();
+    internal readonly int DefaultCount;
+    internal IReadOnlyList<Player> Scene => scene;
+    internal Player? Computer { get; private set; }
+    internal int RoleChanges { get; private set; }
+    internal int RouteMoves { get; private set; }
+    internal int QuickDoorReturns { get; private set; }
+    internal int RoomTransitions { get; private set; }
+    internal int FightActions { get; private set; }
+    internal int AbilityCommands { get; private set; }
+    internal int Interactions { get; private set; }
+    internal int DoorsOpened { get; private set; }
+    internal int DecisionErrors { get; private set; }
+
+    internal NpcService(NpcConfig config)
+    {
+        DefaultCount = Mathf.Clamp(config.Count, 1, MaximumCount);
+        budget = Mathf.Clamp(config.DecisionBudget, 1, 5);
+        auto = config.AutoSpawn;
+    }
+
+    internal string Status =>
+        $"NPCs {order.Count}/{Target}; alive={order.Count(a => a.Player.IsAlive)}; mode={RoundParticipants.Mode}; " +
+        $"{Map.Status}; roles={RoleChanges}; moves={RouteMoves}; crossings={RoomTransitions}; quick_door_returns={QuickDoorReturns}; left_spawn={order.Count(a => a.Player.IsAlive && a.RoomsCrossed > 0)}; doors_opened={DoorsOpened}; combat={FightActions}; abilities={AbilityCommands}; interactions={Interactions}; errors={DecisionErrors}; " +
+        $"AI tick mean={averageMs:0.00} ms; peak={peakMs:0.00} ms; " +
+        string.Join(", ", order.Where(a => a.Player.IsAlive).GroupBy(a => a.Intent).Select(g => $"{g.Key}={g.Count()}"));
+
+    private int Target => requested ?? (auto && scene.Any(p => !p.IsNpc && p.IsReady) ? DefaultCount : 0);
+
+    internal Agent? Find(ReferenceHub hub) => actors.TryGetValue(hub, out var agent) ? agent : null;
+    internal int GetTickets(ReferenceHub hub, int fallback) => Find(hub)?.Tickets ?? fallback;
+    internal void ChangeTickets(ReferenceHub hub, int delta)
+    {
+        if (Find(hub) is { } agent) agent.Tickets = Mathf.Clamp(agent.Tickets + delta, 1, 100);
+    }
+
+    internal void Enable()
+    {
+        ServerEvents.MapGenerated += MapGenerated;
+        ServerEvents.WaitingForPlayers += Waiting;
+        ServerEvents.RoundRestarted += Restarted;
+        PlayerEvents.ChangedRole += RoleChanged;
+        PlayerEvents.ChangedItem += ItemChanged;
+        PlayerEvents.Left += Left;
+        PlayerEvents.Hurt += Hurt;
+        PlayerEvents.ShotWeapon += WeaponHeard;
+        RoundParticipants.HeardInHunt += HuntNoise;
+        DoorEvents.OnDoorAction += DoorHeard;
+        AnimatedCharacterModel.OnFootstepPlayed += FootstepHeard;
+        StaticUnityMethods.OnFixedUpdate += Tick;
+    }
+
+    internal void SetTarget(int? desired)
+    {
+        requested = desired;
+        nextPopulation = 0;
+    }
+
+    private void MapGenerated(MapGeneratedEventArgs _)
+    {
+        mapDirty = true;
+        mapReadyAt = Time.realtimeSinceStartup + .35f;
+    }
+    private void Waiting()
+    {
+        sceneReady = true;
+        nextPopulation = 0;
+        mapDirty = true;
+        mapReadyAt = Time.realtimeSinceStartup + .35f;
+        foreach (var actor in order)
+            if (!actor.Player.IsDestroyed && actor.Player.Role != RoleTypeId.Spectator)
+                actor.Player.SetRole(RoleTypeId.Spectator, RoleChangeReason.RemoteAdmin, RoleSpawnFlags.None);
+    }
+
+    private void Restarted()
+    {
+        sceneReady = false;
+        Map.Dispose();
+        liftCalls.Clear();
+        bulletHits.Clear();
+        warheadActor = refiningActor = null;
+        warheadLease = refiningLease = 0;
+        mapDirty = true;
+        Refresh();
+        foreach (var actor in order)
+        {
+            actor.SoftReset();
+            actor.NextDecision = 0;
+        }
+    }
+
+    private void Left(PlayerLeftEventArgs ev)
+    {
+        ClearFireHistory(ev.Player);
+        if (Find(ev.Player.ReferenceHub) is { } agent) Remove(agent, false);
+    }
+
+    private void ItemChanged(PlayerChangedItemEventArgs ev)
+    {
+        if (ev.OldItem?.Serial != ev.NewItem?.Serial) Find(ev.Player.ReferenceHub)?.InterruptMapReading();
+    }
+
+    private void RoleChanged(PlayerChangedRoleEventArgs ev)
+    {
+        ClearFireHistory(ev.Player);
+        if (Find(ev.Player.ReferenceHub) is not { } agent) return;
+        RoleChanges++;
+        agent.RoleChanged();
+    }
+
+    private void Tick()
+    {
+        if (stopping || !sceneReady || !NetworkServer.active || RoundRestarting.RoundRestart.IsRoundRestarting) return;
+        float now = Time.realtimeSinceStartup;
+        if (now >= nextScan)
+        {
+            nextScan = now + .25f;
+            Refresh();
+        }
+
+        if (!Round.IsRoundStarted && now >= nextPopulation)
+        {
+            nextPopulation = now + .45f;
+            UpdatePopulation();
+        }
+
+        if (order.Count == 0) return;
+        tickCost.Restart();
+        if (mapDirty && now >= mapReadyAt && MapGeneration.RoomIdentifier.AllRoomIdentifiers.Count > 6)
+        {
+            mapDirty = false;
+            Map.Rebuild();
+        }
+        if (now >= nextBake)
+        {
+            nextBake = now + .09f;
+            Map.UpdateBake();
+        }
+        if (!Round.IsRoundInProgress) return;
+
+        if (now >= nextTerritory)
+        {
+            nextTerritory = now + .5f;
+            LightZoneClosing = IsLightZoneClosing();
+            Map.RefreshLoot(RoundParticipants.Mode != "hideandseek");
+        }
+        attackSlots = 4;
+        if (stepCursor >= order.Count) stepCursor = 0;
+        int moveIndex = stepCursor++;
+        for (int i = 0; i < order.Count; i++)
+        {
+            if (moveIndex >= order.Count) moveIndex = 0;
+            var agent = order[moveIndex++];
+            if (!agent.Player.IsAlive) continue;
+            try { agent.Step(now); }
+            catch (Exception error)
+            {
+                if (DecisionErrors++ < 4) Logger.Warn($"NPC movement failed ({agent.Player.Role}): {error}");
+                agent.SoftReset();
+                agent.NextDecision = now + 2;
+            }
+        }
+        int evaluated = 0;
+        int checkedAgents = 0;
+        while (evaluated < budget && checkedAgents++ < order.Count && (evaluated == 0 || tickCost.Elapsed.TotalMilliseconds < WorkBudgetMs))
+        {
+            if (cursor >= order.Count) cursor = 0;
+            var agent = order[cursor++];
+            if (!agent.Player.IsAlive || agent.NextDecision > now) continue;
+            evaluated++;
+            try { agent.Think(now); }
+            catch (Exception error)
+            {
+                if (DecisionErrors++ < 4) Logger.Warn($"NPC decision failed ({agent.Player.Role}): {error}");
+                agent.SoftReset();
+                agent.NextDecision = now + 2;
+            }
+        }
+        float elapsed = (float)tickCost.Elapsed.TotalMilliseconds;
+        averageMs = Mathf.Lerp(averageMs, elapsed, .035f);
+        peakMs = Mathf.Max(peakMs, elapsed);
+    }
+
+    private void Refresh()
+    {
+        scene.Clear();
+        Computer = null;
+        foreach (var player in Player.List)
+            if (!player.IsDestroyed && !player.IsHost && !player.IsDummy &&
+                (!player.IsNpc && player.IsReady || RoundParticipants.IsRegistered(player)))
+            {
+                scene.Add(player);
+                if (player.Role == RoleTypeId.Scp079 && player.IsAlive) Computer = player;
+            }
+        for (int i = order.Count - 1; i >= 0; i--)
+            if (order[i].Player.IsDestroyed) Remove(order[i], false);
+    }
+
+    private void UpdatePopulation()
+    {
+        int wanted = Target;
+        if (order.Count > wanted) { Remove(order[order.Count - 1]); return; }
+        int newCount = Math.Min(wanted, order.Count + 4);
+        while (order.Count < newCount)
+        {
+            Player? player = null;
+            try
+            {
+                player = ActorConnection.Create(order.Count + 1);
+                var agent = new Agent(this, player, new System.Random(random.Next()));
+                actors.Add(player.ReferenceHub, agent);
+                order.Add(agent);
+            }
+            catch (Exception error)
+            {
+                if (player != null) ActorConnection.Remove(player);
+                nextPopulation += 4;
+                Logger.Error($"NPC spawn failed: {error}");
+                break;
+            }
+        }
+    }
+
+    private void Remove(Agent agent, bool destroy = true)
+    {
+        agent.SoftReset();
+        order.Remove(agent);
+        actors.Remove(agent.Player.ReferenceHub);
+        RoundParticipants.Unregister(agent.Player);
+        if (destroy) ActorConnection.Remove(agent.Player);
+    }
+
+    internal void RecordMove() => RouteMoves++;
+    internal void RecordQuickDoorReturn() => QuickDoorReturns++;
+    internal void RecordCrossing() => RoomTransitions++;
+    internal void RecordFight() => FightActions++;
+    internal void RecordAbility() => AbilityCommands++;
+    internal void RecordInteraction() => Interactions++;
+    internal void RecordDoorOpened() { DoorsOpened++; RecordInteraction(); }
+
+    internal bool CanCallLift(ElevatorChamber lift, float now) =>
+        (!liftCalls.TryGetValue(lift, out float until) || now >= until) &&
+        !order.Any(actor => actor.UsingLift(lift));
+
+    internal bool CanDepartLift(ElevatorChamber lift, float wait)
+    {
+        foreach (var actor in order)
+            if (actor.Player.IsAlive && (actor.ExitingLift(lift) || wait < 5f && actor.InLiftDoorway(lift))) return false;
+        return true;
+    }
+
+    internal bool LightZoneClosing { get; private set; }
+
+    private static bool IsLightZoneClosing()
+    {
+        var controller = LightContainmentZoneDecontamination.DecontaminationController.Singleton;
+        if (!controller || controller.DecontaminationOverride ==
+            LightContainmentZoneDecontamination.DecontaminationController.DecontaminationStatus.Disabled) return false;
+        if (controller.IsDecontaminating || controller.DecontaminationOverride ==
+            LightContainmentZoneDecontamination.DecontaminationController.DecontaminationStatus.Forced) return true;
+        if (controller.RoundStartTime <= 0 || controller.DecontaminationPhases == null) return false;
+        foreach (var phase in controller.DecontaminationPhases)
+            if (phase.Function == LightContainmentZoneDecontamination.DecontaminationController.DecontaminationPhase.PhaseFunction.Final)
+                return phase.TimeTrigger - LightContainmentZoneDecontamination.DecontaminationController.GetServerTime <= 60;
+        return false;
+    }
+
+    internal void HoldLift(ElevatorChamber lift, float now) => liftCalls[lift] = now + 5f;
+
+    internal bool TryClaimWarhead(Agent actor, float now) => Claim(ref warheadActor, ref warheadLease, actor, now);
+    internal bool TryClaim914(Agent actor, float now) => Claim(ref refiningActor, ref refiningLease, actor, now);
+
+    private static bool Claim(ref Agent? current, ref float expires, Agent actor, float now)
+    {
+        if (current != actor && now < expires && current?.Player.IsAlive == true) return false;
+        current = actor;
+        expires = now + 3f;
+        return true;
+    }
+
+    internal bool TryAttackSlot()
+    {
+        if (attackSlots == 0 || tickCost.Elapsed.TotalMilliseconds >= WorkBudgetMs) return false;
+        attackSlots--;
+        return true;
+    }
+    internal void ShareContact(Agent source, Player hostile, Vector3 position)
+    {
+        string mode = RoundParticipants.Mode;
+        if (mode == "hideandseek" || source.Player.IsDisarmed) return;
+        Vector3 origin = source.Player.Position;
+        foreach (var agent in order)
+        {
+            if (agent == source || !agent.Player.IsAlive || agent.Player.Team != source.Player.Team ||
+                (agent.Player.Position - origin).sqrMagnitude > 150f ||
+                !Agent.ClearLine(source.Player.Camera.position, Agent.AimPoint(agent.Player))) continue;
+            agent.LearnFromAlly(hostile, position);
+        }
+    }
+
+    internal float Crowding(Agent source, Vector3 goal)
+    {
+        float count = 0;
+        foreach (var agent in order)
+        {
+            if (agent == source || !agent.Player.IsAlive || agent.Goal is not { } other) continue;
+            if ((goal - other).sqrMagnitude < 9 && !Agent.Enemies(source.Player, agent.Player)) count++;
+        }
+        return count;
+    }
+
+    private void Hear(Player? player, Vector3 position, float radius)
+    {
+        if (player == null || !Round.IsRoundInProgress || radius <= 0) return;
+        foreach (var agent in order)
+            if (agent.Player.IsAlive && (agent.Player.Position - position).sqrMagnitude < radius * radius)
+                agent.Hear(player, position);
+    }
+
+    private void FootstepHeard(AnimatedCharacterModel model, float range) =>
+        Hear(Player.Get(model.OwnerHub), model.transform.position, range);
+    private void DoorHeard(DoorVariant door, DoorAction action, ReferenceHub hub)
+    {
+        if (hub != null && action is DoorAction.Opened or DoorAction.Closed)
+            Hear(Player.Get(hub), door.transform.position, 16);
+    }
+    private void ClearFireHistory(Player player)
+    {
+        bulletHits.Remove(player);
+        foreach (var actor in order) actor.ForgetAttacker(player);
+    }
+
+    private void WeaponHeard(PlayerShotWeaponEventArgs ev)
+    {
+        var shooter = ev.Player;
+        Hear(shooter, shooter.Position, 35);
+        if (Find(shooter.ReferenceHub)?.ReturningFire == true) return;
+        if (bulletHits.TryGetValue(shooter, out var hits) && hits.Frame == Time.frameCount && hits.Victims.Count > 0)
+        {
+            foreach (var actor in hits.Victims) actor.ShotByAlly(shooter);
+            hits.Victims.Clear();
+            return;
+        }
+        var eye = shooter.Camera;
+        Player? first = null;
+        float nearest = 45f;
+        foreach (var other in scene)
+        {
+            if (shooter == other || !other.IsAlive || other.RoleBase is not IFpcRole) continue;
+            var delta = Agent.AimPoint(other) - eye.position;
+            float along = Vector3.Dot(delta, eye.forward);
+            if (along <= 0 || along >= nearest || (delta - eye.forward * along).sqrMagnitude > .6f) continue;
+            (nearest, first) = (along, other);
+        }
+        if (first != null && Find(first.ReferenceHub) is { } victim && Agent.ClearLine(eye.position, Agent.AimPoint(first)))
+            victim.ShotByAlly(shooter);
+    }
+    private void HuntNoise(Player player, Vector3 position) => Find(player.ReferenceHub)?.HearAt(position);
+    private void Hurt(PlayerHurtEventArgs ev)
+    {
+        if (ev.Attacker is not { } shooter || Find(ev.Player.ReferenceHub) is not { } victim) return;
+        victim.UnderFire(shooter);
+        if (ev.DamageHandler is not PlayerStatsSystem.FirearmDamageHandler || Find(shooter.ReferenceHub)?.ReturningFire == true) return;
+        if (!bulletHits.TryGetValue(shooter, out var hits))
+            hits.Victims = new HashSet<Agent>();
+        if (hits.Frame != Time.frameCount) hits.Victims.Clear();
+        hits.Victims.Add(victim);
+        bulletHits[shooter] = (Time.frameCount, hits.Victims);
+    }
+
+    public void Dispose()
+    {
+        stopping = true;
+        StaticUnityMethods.OnFixedUpdate -= Tick;
+        ServerEvents.MapGenerated -= MapGenerated;
+        ServerEvents.WaitingForPlayers -= Waiting;
+        ServerEvents.RoundRestarted -= Restarted;
+        PlayerEvents.ChangedRole -= RoleChanged;
+        PlayerEvents.ChangedItem -= ItemChanged;
+        PlayerEvents.Left -= Left;
+        PlayerEvents.Hurt -= Hurt;
+        PlayerEvents.ShotWeapon -= WeaponHeard;
+        RoundParticipants.HeardInHunt -= HuntNoise;
+        DoorEvents.OnDoorAction -= DoorHeard;
+        AnimatedCharacterModel.OnFootstepPlayed -= FootstepHeard;
+        while (order.Count != 0) Remove(order[order.Count - 1]);
+        Map.Dispose();
+        Motors.Clear();
+    }
+}

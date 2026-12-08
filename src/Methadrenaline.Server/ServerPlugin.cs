@@ -195,7 +195,7 @@ public sealed class ServerPlugin : Plugin<Config>
 
     internal bool BeginHideAndSeekSolo(int playerId, bool asHunter, out string response)
     {
-        var players = EventDirector.Participants.ToArray();
+        var players = RoundParticipants.ConnectedPlayers.ToArray();
         if (!Round.IsRoundInProgress || RoundRestarting.RoundRestart.IsRoundRestarting || players.Length != 1)
         { response = "Solo Hide and Seek requires exactly one connected player and an active round."; return false; }
         if (players[0].PlayerId != playerId)
@@ -211,6 +211,8 @@ public sealed class ServerPlugin : Plugin<Config>
             PerkRounds!.Reset();
             var mode = PerkRounds.Policy.BeginMode(() => Methadrenaline.Server.Core.CommunityRoundMode.HideAndSeek);
             Director.BeginRound(mode);
+            foreach (var npc in RoundParticipants.All.Where(player => player.IsNpc && player.IsAlive).ToArray())
+                npc.SetRole(RoleTypeId.Spectator, RoleChangeReason.RemoteAdmin, RoleSpawnFlags.None);
             HideAndSeek.BeginSolo(players[0], asHunter);
             LabApi.Features.Wrappers.Server.SendBroadcast(PerkRounds.Policy.Message, 10, Broadcast.BroadcastFlags.Normal, true);
             response = "Solo Hide and Seek started. The dummy is the " + (asHunter ? "hider." : "hunter.");
@@ -289,7 +291,7 @@ public sealed class ServerPlugin : Plugin<Config>
             if (Instance != this || !player.GameObject || !player.IsHuman || player.IsTutorial || player.LifeId != life || player.IsHost) return;
             if (HideAndSeek.Active) return;
             if (Escort.Active && Escort.IsPrisoner(BraceletController.Life(player))) return;
-            if ((player.IsNpc || player.IsDummy) && !Blackout.Active) return;
+            if ((player.IsNpc || player.IsDummy) && !RoundParticipants.IsRegistered(player) && !Blackout.Active) return;
             if (Paravoz?.IsParavoz(player) == true) return;
             try
             {
@@ -299,7 +301,7 @@ public sealed class ServerPlugin : Plugin<Config>
                     if (player.AddItem(ItemType.Radio) == null)
                         Pickup.Create(ItemType.Radio, player.Position + Vector3.up * 0.3f);
                 }
-                if (player.IsNpc || player.IsDummy) return;
+                if ((player.IsNpc || player.IsDummy) && !RoundParticipants.IsRegistered(player)) return;
                 if (Config.ClassDStartingCard && player.Role == RoleTypeId.ClassD && !player.Items.Any(item => item.Type.ToString().StartsWith("Keycard", StringComparison.Ordinal)))
                     player.AddItem(ItemType.KeycardScientist);
             }

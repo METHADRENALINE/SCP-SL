@@ -105,6 +105,7 @@ internal sealed partial class HideAndSeekRound
     internal bool Active => arena != null;
     internal bool SoloActive => soloDummy is not null;
     internal bool Hunting => clock?.Hunting == true;
+    internal bool AllowsElevator(Interactables.Interobjects.ElevatorGroup group) => arena?.AllowsElevator(group) == true;
     internal bool IsHunter(Player? player) => player != null && player.Role == RoleTypeId.NtfPrivate &&
         hunters.TryGetValue(player, out var hunter) && player.LifeId == hunter.Life;
 

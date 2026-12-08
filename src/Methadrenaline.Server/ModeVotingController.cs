@@ -84,8 +84,10 @@ internal sealed class ModeVotingController : IDisposable
     {
         if (disposed) return;
         double now = clock.Elapsed.TotalSeconds;
-        Player[] players = EventDirector.Participants.ToArray();
-        policy.Tick(players.Length, waiting, now, random.Next);
+        Player[] players = RoundParticipants.ConnectedPlayers.ToArray();
+        var participants = RoundParticipants.All.ToArray();
+        int matchSize = participants.Length;
+        policy.Tick(matchSize, waiting, now, random.Next);
         if (policy.Open)
         {
             if (!Round.IsLobbyLocked) { ownsLock = true; Round.IsLobbyLocked = true; }
@@ -98,15 +100,15 @@ internal sealed class ModeVotingController : IDisposable
         }
         bridge.Drain(request => request.BootId == bootId
             ? policy.Vote(request.PollId, request.UserId, request.Mode, clock.Elapsed.TotalSeconds) : "closed");
-        CommunityRoundMode? selected = players.Length == 0 ? null : waiting ? policy.Selected : ServerPlugin.Instance?.PerkRounds?.Policy.Mode;
+        CommunityRoundMode? selected = matchSize == 0 ? null : waiting ? policy.Selected : ServerPlugin.Instance?.PerkRounds?.Policy.Mode;
         bool perks = waiting ? policy.Perks == true : ServerPlugin.Instance?.PerkRounds?.Policy.HasPerks == true;
         bridge.Publish(new ModeVoteStatus
         {
             BootId = bootId,
             HeartbeatSequence = ++heartbeat,
             HeartbeatAt = DateTimeOffset.UtcNow.ToString("O", CultureInfo.InvariantCulture),
-            OnlineNames = players.Take(128).Select(p => ModeVoteNames.PlayerName(p.Nickname, p.DisplayName)).ToArray(),
-            Phase = restarting ? "restarting" : players.Length == 0 ? "empty" : waiting ? policy.Open ? "voting" : "countdown" : ended ? "ended" : "round",
+            OnlineNames = participants.OrderBy(p => p.IsNpc).Take(128).Select(p => ModeVoteNames.PlayerName(p.Nickname, p.DisplayName)).ToArray(),
+            Phase = restarting ? "restarting" : matchSize == 0 ? "empty" : waiting ? policy.Open ? "voting" : "countdown" : ended ? "ended" : "round",
             Mode = selected.HasValue ? ModeVotePolicy.Id(selected.Value) : null,
             ModeNameRu = selected.HasValue ? localization.Catalog.Translate(ModeVotePolicy.Label(selected.Value, perks), ServerLanguage.Russian) : null,
             AvailableModes = policy.Open && policy.VotingPerks ? PerkOptions : policy.Available.Select(m => new ModeVoteOption { Id = ModeVotePolicy.Id(m), NameRu = RussianName(m) }).ToArray(),

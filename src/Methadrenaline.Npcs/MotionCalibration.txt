@@ -1,0 +1,16 @@
+# Esports Trajectories & Actions (ESTA), Peter Xenopoulos and coauthors
+# https://github.com/pnxenopoulos/esta ; CC BY-SA 4.0
+# Aggregate counts only. Pause Walk Run Strafe Back Crouch.
+# Six transition rows, then median/85th/95th percentiles of degrees/second.
+54501 4347 1854 11389 2845 1356
+4147 21780 2717 8261 1614 1015
+1208 2615 43866 6693 1172 296
+11671 7420 6495 30679 4639 2159
+3046 1618 1200 4601 7141 579
+2413 1037 221 1342 356 4259
+0.2 9.2 62.0
+6.5 51.4 171.1
+9.8 60.5 143.5
+14.1 77.9 167.3
+9.2 106.6 239.2
+5.0 24.0 83.9

@@ -72,7 +72,8 @@ internal sealed class BraceletController : IDisposable
         if (disposed || (!Diagnostic && !Round.IsRoundInProgress)) return;
         Player captor = ev.Player, prisoner = ev.Target;
         if (captor == null || prisoner == null || !captor.IsAlive || !EligibleCaptor(captor) || !prisoner.IsHuman || !prisoner.IsAlive || !prisoner.IsDisarmed || prisoner.DisarmedBy != captor || captor.IsHost || prisoner.IsHost) return;
-        if (!Diagnostic && Playtest?.AllowsPair(captor, prisoner) != true && (captor.IsNpc || captor.IsDummy || prisoner.IsNpc || prisoner.IsDummy)) return;
+        if (!Diagnostic && Playtest?.AllowsPair(captor, prisoner) != true && ((captor.IsNpc || captor.IsDummy) && !RoundParticipants.IsRegistered(captor) ||
+             (prisoner.IsNpc || prisoner.IsDummy) && !RoundParticipants.IsRegistered(prisoner))) return;
         Bind(captor, prisoner);
     }
 

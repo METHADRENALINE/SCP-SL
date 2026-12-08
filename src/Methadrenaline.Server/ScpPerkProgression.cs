@@ -31,7 +31,8 @@ internal static class ScpPerkProgression
 
     private static void OnDeath(PlayerDeathEventArgs ev)
     {
-        if (!UpgradePathGiver.AllowLeveling || !ev.OldRole.IsHuman() || ev.Player.IsNpc || ev.Player.IsDummy || ev.Player.IsHost) return;
+        if (!UpgradePathGiver.AllowLeveling || !ev.OldRole.IsHuman() || ev.Player.IsHost ||
+            (ev.Player.IsNpc || ev.Player.IsDummy) && !RoundParticipants.IsRegistered(ev.Player)) return;
         if (ev.Attacker?.IsSCP != true && !(ev.DamageHandler is UniversalDamageHandler damage &&
             damage.TranslationId == DeathTranslations.PocketDecay.Id)) return;
         UpgradePathGiver.SCPTeamExperience++;

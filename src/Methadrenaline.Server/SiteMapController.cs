@@ -227,7 +227,7 @@ internal sealed class SiteMapController : IDisposable
 
     private void RefreshViewer(Player player)
     {
-        if (!player.IsAlive || player.CurrentItem is not { } item || !IsMap(item.Type, item.Serial))
+        if (player.IsNpc || !player.IsAlive || player.CurrentItem is not { } item || !IsMap(item.Type, item.Serial))
         {
             Hide(player);
             return;

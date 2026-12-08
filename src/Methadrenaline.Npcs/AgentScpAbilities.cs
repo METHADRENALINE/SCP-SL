@@ -1,0 +1,467 @@
+using System;
+using System.Linq;
+using HarmonyLib;
+using Interactables.Interobjects;
+using BreakableDoor = Interactables.Interobjects.BreakableDoor;
+using Interactables.Interobjects.DoorUtils;
+using LabApi.Features.Wrappers;
+using Methadrenaline.Server;
+using Mirror;
+using PlayerRoles;
+using PlayerRoles.FirstPersonControl;
+using PlayerRoles.PlayableScps;
+using PlayerRoles.PlayableScps.Scp049;
+using PlayerRoles.PlayableScps.Scp049.Zombies;
+using PlayerRoles.PlayableScps.Scp096;
+using PlayerRoles.PlayableScps.Scp106;
+using PlayerRoles.PlayableScps.Scp1507;
+using PlayerRoles.PlayableScps.Scp173;
+using PlayerRoles.PlayableScps.Scp3114;
+using PlayerRoles.PlayableScps.Scp939;
+using PlayerRoles.PlayableScps.Scp939.Mimicry;
+using PlayerRoles.Ragdolls;
+using PlayerRoles.Subroutines;
+using RelativePositioning;
+using UnityEngine;
+using Utils.Networking;
+
+namespace Methadrenaline.Npcs;
+
+internal sealed partial class Agent
+{
+    private float dogAmbushUntil, dogRetryAt, nextOldManGround, lostGroundAt;
+    private Vector3? lastSafeGround;
+    internal Vector3 LungeHeading { get; private set; }
+    private static readonly Action<NetworkWriter> EmptyCommand = _ => { };
+    private float nextAbility;
+    private float finishCloud;
+    private float finishDance;
+    private bool focusRequested;
+
+    private void UseAbility(SubroutineBase ability, Action<NetworkWriter>? payload = null)
+    {
+        Command(ability.ServerProcessCmd, payload ?? EmptyCommand);
+        Service.RecordAbility();
+    }
+
+    private Player? RageTarget(Scp096Role shy)
+    {
+        if (!shy.SubroutineModule.TryGetSubroutine<Scp096TargetsTracker>(out var tracker)) return null;
+        Player? best = null;
+        float distance = float.PositiveInfinity;
+        foreach (var target in Service.Scene)
+        {
+            if (!Enemies(Player, target) || !tracker.HasTarget(target.ReferenceHub)) continue;
+            float square = (target.Position - Player.Position).sqrMagnitude;
+            if (square < distance) (best, distance) = (target, square);
+        }
+        return best;
+    }
+
+    private bool PlanShy(Scp096Role shy, float now)
+    {
+        var target = RageTarget(shy);
+        if (shy.StateController.RageState == Scp096RageState.Docile && target != null &&
+            now >= nextAbility && shy.SubroutineModule.TryGetSubroutine<Scp096RageCycleAbility>(out var cycle))
+        {
+            UseAbility(cycle);
+            nextAbility = now + .45f;
+        }
+        if (shy.StateController.RageState == Scp096RageState.Docile && now >= nextAbility &&
+            shy.SubroutineModule.TryGetSubroutine<Scp096TryNotToCryAbility>(out var hideFace))
+        {
+            bool hiding = target == null && visibleEnemy != null && (visibleEnemy.Position - Player.Position).sqrMagnitude < 49f &&
+                Physics.Raycast(Player.Camera.position, Player.Camera.forward, .78f, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore);
+            bool hidden = shy.StateController.AbilityState == Scp096AbilityState.TryingNotToCry;
+            if (hiding || hidden)
+            {
+                if (hiding && !hidden)
+                {
+                    var position = new RelativePosition(Player.Position);
+                    Quaternion rotation = WaypointBase.GetRelativeRotation(position.WaypointId, Player.Camera.rotation);
+                    UseAbility(hideFace, writer =>
+                    {
+                        writer.WriteRelativePosition(position);
+                        writer.WriteQuaternion(rotation);
+                    });
+                    nextAbility = now + .8f;
+                }
+                else if (!hiding && hidden) UseAbility(hideFace);
+            }
+        }
+        if (shy.StateController.RageState == Scp096RageState.Enraged && target != null)
+        {
+            Vector3 point = AimPoint(target);
+            bool inSight = ClearLine(Player.Camera.position, point);
+            if (inSight)
+            {
+                if (visibleEnemy != target) observationStart = now + .13f;
+                visibleEnemy = target;
+            }
+            float distance = (target.Position - Player.Position).sqrMagnitude;
+            Set(inSight ? Intent.Fight : Intent.Search, distance > 1.8f ? target.Position : null,
+                distance > 12f, aim: point);
+            return true;
+        }
+        if (shy.StateController.RageState != Scp096RageState.Docile &&
+            shy.StateController.RageState != Scp096RageState.Enraged)
+        {
+            Set(Intent.Ambush, null, quiet: true, aim: target?.Position);
+            return true;
+        }
+        return false;
+    }
+
+    private bool PlanScpAbility(float now)
+    {
+        if (RoundParticipants.IsCarrier(Player)) return false;
+        if (Player.RoleBase is Scp096Role shy) return PlanShy(shy, now);
+        bool busy = Player.RoleBase switch
+        {
+            Scp049Role doctor => doctor.SubroutineModule.TryGetSubroutine<Scp049ResurrectAbility>(out var revive) && revive.IsInProgress,
+            ZombieRole zombie => zombie.SubroutineModule.TryGetSubroutine<ZombieConsumeAbility>(out var consume) && consume.IsInProgress,
+            Scp3114Role skeleton => skeleton.SubroutineModule.TryGetSubroutine<Scp3114Disguise>(out var disguise) && disguise.IsInProgress ||
+                                    skeleton.SubroutineModule.TryGetSubroutine<Scp3114Strangle>(out var grip) && grip.SyncTarget.HasValue,
+            _ => false
+        };
+        if (busy)
+        {
+            Set(Intent.Support, null, quiet: true);
+            return true;
+        }
+        if (now < nextAbility) return false;
+        var enemy = now >= observationStart ? visibleEnemy : null;
+        float range = enemy == null ? float.PositiveInfinity : Vector3.Distance(enemy.Position, Player.Position);
+
+        switch (Player.RoleBase)
+        {
+            case Scp049Role doctor:
+                if (enemy != null && range > 3 && range < 23)
+                {
+                    if (doctor.SubroutineModule.TryGetSubroutine<Scp049SenseAbility>(out var sense) && sense.Cooldown.IsReady)
+                        UseAbility(sense, writer => writer.WriteReferenceHub(enemy.ReferenceHub));
+                    if (doctor.SubroutineModule.TryGetSubroutine<Scp049CallAbility>(out var call) && call.Cooldown.IsReady &&
+                        Service.Scene.Any(p => p.Role == RoleTypeId.Scp0492 && (p.Position - Player.Position).sqrMagnitude < 625f))
+                        UseAbility(call);
+                    nextAbility = now + 1.15f;
+                }
+                if (enemy == null || range > 9) return TryResurrect(now);
+                break;
+            case ZombieRole zombie when enemy == null:
+                if (Player.Health < Player.MaxHealth * .92f &&
+                    zombie.SubroutineModule.TryGetSubroutine<ZombieConsumeAbility>(out var consume) &&
+                    WorkOnBody(consume, now)) return true;
+                foreach (var teammate in Service.Scene)
+                {
+                    if (teammate.RoleBase is not Scp049Role caller ||
+                        !caller.SubroutineModule.TryGetSubroutine<Scp049CallAbility>(out var signal) ||
+                        !signal.IsMarkerShown || (teammate.Position - Player.Position).sqrMagnitude > 1600f) continue;
+                    Set(Intent.Support, teammate.Position, true);
+                    return true;
+                }
+                break;
+            case Scp106Role oldMan:
+                return PlanOldMan(oldMan, enemy, range, now);
+            case Scp173Role statue:
+                if (statue.SubroutineModule.TryGetSubroutine<Scp173BreakneckSpeedsAbility>(out var speed) &&
+                    (speed.IsActive ? range < 6 : range > 12 && range < 23 && speed.Cooldown.IsReady))
+                {
+                    UseAbility(speed);
+                    nextAbility = now + .85f;
+                }
+                else if (range < 9 && statue.SubroutineModule.TryGetSubroutine<Scp173TantrumAbility>(out var tantrum) &&
+                         tantrum.Cooldown.IsReady)
+                {
+                    UseAbility(tantrum);
+                    nextAbility = now + .8f;
+                }
+                break;
+            case Scp939Role dog:
+                return PlanDog(dog, enemy, range, now);
+            case Scp3114Role skeleton:
+                if (enemy != null && skeleton.Disguised && now < threatenUntil && range > 3.1f &&
+                    skeleton.SubroutineModule.TryGetSubroutine<Scp3114Reveal>(out var reveal))
+                {
+                    UseAbility(reveal);
+                    nextAbility = now + .9f;
+                }
+                if (skeleton.SubroutineModule.TryGetSubroutine<Scp3114Dance>(out var dance) && dance.IsDancing)
+                {
+                    if (enemy != null || now >= finishDance) UseAbility(dance, writer => writer.WriteBool(false));
+                    else { Set(Intent.Ambush, null); return true; }
+                }
+                if (enemy == null && skeleton.SkeletonIdle &&
+                    skeleton.SubroutineModule.TryGetSubroutine<Scp3114Disguise>(out var disguise) &&
+                    disguise.Cooldown.IsReady && WorkOnBody(disguise, now)) return true;
+                if (enemy == null && skeleton.SkeletonIdle && forgetAt > now &&
+                    skeleton.SubroutineModule.TryGetSubroutine<Scp3114Dance>(out dance) && random.NextDouble() < .08)
+                {
+                    UseAbility(dance, writer => writer.WriteBool(true));
+                    finishDance = now + 1.65f;
+                    Set(Intent.Ambush, null);
+                    return true;
+                }
+                break;
+            case Scp1507Role bird when range > 6f && range < 24f &&
+                                      bird.SubroutineModule.TryGetSubroutine<Scp1507VocalizeAbility>(out var call):
+                UseAbility(call);
+                nextAbility = now + 6f;
+                break;
+        }
+        return false;
+    }
+
+    private bool GuardOldManPosition(FacilityMap.Area? room, float now)
+    {
+        if (Player.RoleBase is not Scp106Role man || ridingLift || passage?.Lift != null || now < nextOldManGround) return false;
+        nextOldManGround = now + .45f;
+        if (man.Sinkhole.IsDuringAnimation) { lostGroundAt = 0; return false; }
+        bool hasFloor = FacilityMap.Floor(Player.Position, out _, 5f);
+        if (room != null && room.Room.Name != MapGeneration.RoomName.Pocket && hasFloor)
+        {
+            if (man.FpcModule.IsGrounded && man.Sinkhole.SubmergeProgress <= 0) lastSafeGround = Player.Position;
+            lostGroundAt = 0;
+            return false;
+        }
+        if (room != null && room.Room.Name == MapGeneration.RoomName.Pocket && hasFloor) return false;
+        if (lostGroundAt == 0) { lostGroundAt = now; return false; }
+        if (now - lostGroundAt < 3f) return false;
+        Vector3 safe;
+        if (lastSafeGround is { } ground && Service.Map.At(ground) != null && FacilityMap.Floor(ground, out _)) safe = ground;
+        else if (!man.SpawnpointHandler.TryGetSpawnpoint(out safe, out _)) return false;
+        man.FpcModule.ServerOverridePosition(safe);
+        ResetRoute();
+        travel = departure = null;
+        walking = false;
+        Goal = null;
+        lostGroundAt = 0;
+        return true;
+    }
+
+    private bool PlanOldMan(Scp106Role oldMan, Player? enemy, float range, float now)
+    {
+        if (oldMan.SubroutineModule.TryGetSubroutine<Scp106StalkAbility>(out var stalk) &&
+            (stalk.StalkActive ? range < 5f || enemy == null : range is > 8f and < 17f && manCanTravel()))
+        {
+            UseAbility(stalk);
+            nextAbility = now + 1.4f;
+            return false;
+        }
+        if (enemy == null && now < forgetAt && Flat(memory - Player.Position).sqrMagnitude is > 144f and < 1225f &&
+            Service.Map.At(memory) is { } known && known.Room.Zone == area?.Room.Zone && known != area &&
+            visited.ContainsKey(known) && FacilityMap.StandingFloor(memory, out var floor) &&
+            Service.Map.At(floor + Vector3.up) == known && manCanTravel() &&
+            oldMan.SubroutineModule.TryGetSubroutine<Scp106HuntersAtlasAbility>(out var atlas))
+        {
+            UseAbility(atlas, writer =>
+            {
+                writer.WriteRelativePosition(new RelativePosition(floor + Vector3.up));
+                writer.WriteShort(0);
+                writer.WriteShort(0);
+            });
+            nextAbility = now + 5.5f;
+        }
+        return false;
+
+        bool manCanTravel() => oldMan.FpcModule.IsGrounded && !oldMan.Sinkhole.IsDuringAnimation &&
+            oldMan.Sinkhole.SubmergeProgress <= 0 && !ridingLift && passage?.Lift == null;
+    }
+
+    private bool PlanDog(Scp939Role dog, Player? enemy, float range, float now)
+    {
+        if (!dog.SubroutineModule.TryGetSubroutine<Scp939FocusKeySync>(out var focus) ||
+            !dog.SubroutineModule.TryGetSubroutine<Scp939LungeAbility>(out var lunge)) return false;
+        if (lunge.State == Scp939LungeState.Triggered)
+        {
+            Set(Intent.Fight, null, aim: Player.Camera.position + Player.Camera.forward);
+            return true;
+        }
+        bool ambush = now >= dogRetryAt && enemy != null && range is > 2.4f and < 6f &&
+            dog.FpcModule.IsGrounded && lunge.State == Scp939LungeState.None && !ridingLift;
+        if (ambush && !focusRequested) dogAmbushUntil = now + 2.4f;
+        if (ambush && now > dogAmbushUntil) { ambush = false; dogRetryAt = now + 3.5f; }
+        if (ambush != focusRequested)
+        {
+            focusRequested = ambush;
+            UseAbility(focus, writer => writer.WriteBool(ambush));
+        }
+        if (dog.SubroutineModule.TryGetSubroutine<Scp939AmnesticCloudAbility>(out var cloud))
+        {
+            if (finishCloud > 0)
+            {
+                if (now >= finishCloud || range < 4f)
+                {
+                    UseAbility(cloud, writer => writer.WriteBool(false));
+                    finishCloud = 0;
+                }
+                else
+                {
+                    Set(Intent.Ambush, null, quiet: true);
+                    return true;
+                }
+            }
+            else if (!ambush && range > 8f && range < 14f && now < threatenUntil && cloud.Cooldown.IsReady)
+            {
+                UseAbility(cloud, writer => writer.WriteBool(true));
+                finishCloud = now + 2.7f;
+                Set(Intent.Ambush, null, quiet: true);
+                return true;
+            }
+        }
+        if (enemy == null && forgetAt > now && (memory - Player.Position).sqrMagnitude is > 25f and < 240f &&
+            dog.SubroutineModule.TryGetSubroutine<EnvironmentalMimicry>(out var mimic) && mimic.Cooldown.IsReady &&
+            mimic.Sequences is { Length: > 0 } sequences)
+        {
+            UseAbility(mimic, writer => writer.WriteByte((byte)random.Next(Math.Min(sequences.Length, 256))));
+            nextAbility = now + 1.1f;
+        }
+        if (!ambush) return false;
+        Set(Intent.Fight, null, quiet: true, aim: AimPoint(enemy!));
+        if (lunge.IsReady && Aligned(enemy!, .975f) && Motor?.JumpController is { } jump)
+        {
+            LungeHeading = Quaternion.Euler(0, Yaw, 0) * Vector3.forward;
+            jump.WantsToJump = true;
+            dogRetryAt = now + 3.5f;
+        }
+        return true;
+    }
+
+    internal void LungeContact(Scp939LungeAbility ability, FpcStandardRoleBase target)
+    {
+        if (ability.State != Scp939LungeState.Triggered || !target.TryGetOwner(out var hub)) return;
+        UseAbility(ability, writer =>
+        {
+            writer.WriteRelativePosition(new RelativePosition(Player.Position));
+            writer.WriteReferenceHub(hub);
+            writer.WriteRelativePosition(new RelativePosition(target.FpcModule.Position));
+        });
+    }
+
+    private bool Aligned(Player enemy, float dot) =>
+        Vector3.Dot((AimPoint(enemy) - Player.Camera.position).normalized, Player.Camera.forward) >= dot;
+
+    private bool TryCombatAbility(Player enemy, float range, float now)
+    {
+        if (now < nextAbility) return false;
+        switch (Player.RoleBase)
+        {
+            case Scp096Role shy when CanSwing096() && range is > 3.2f and < 10f &&
+                shy.SubroutineModule.TryGetSubroutine<Scp096ChargeAbility>(out var charge) && charge.Duration.IsReady:
+                UseAbility(charge);
+                nextAbility = now + 1.2f;
+                return true;
+            case Scp173Role statue when range is > 2.6f and < 8f &&
+                statue.SubroutineModule.TryGetSubroutine<Scp173BlinkTimer>(out var timer) && timer.AbilityReady &&
+                statue.SubroutineModule.TryGetSubroutine<Scp173TeleportAbility>(out var blink):
+                UseAbility(blink, writer =>
+                {
+                    writer.WriteByte(2);
+                    writer.WriteQuaternion(Player.Camera.rotation);
+                    writer.WriteFloat(Mathf.Max(.8f, Flat(enemy.Position - Player.Position).magnitude - .65f));
+                    writer.WriteReferenceHub(enemy.ReferenceHub);
+                });
+                nextAbility = now + .75f;
+                return true;
+            case Scp3114Role skeleton when range < 1.9f &&
+                skeleton.SubroutineModule.TryGetSubroutine<Scp3114Strangle>(out var strangle) && strangle.Cooldown.IsReady &&
+                !strangle.SyncTarget.HasValue:
+                UseAbility(strangle, writer =>
+                {
+                    writer.WriteReferenceHub(enemy.ReferenceHub);
+                    writer.WriteRelativePosition(new RelativePosition(enemy.Position));
+                    writer.WriteRelativePosition(new RelativePosition(Player.Position));
+                });
+                nextAbility = now + 1f;
+                return strangle.SyncTarget.HasValue;
+            default:
+                return false;
+        }
+    }
+
+    private static bool DoorIsBroken(DoorVariant door) => door is BreakableDoor { IsDestroyed: true };
+
+    private bool CanPhaseDoor(DoorVariant door) => Player.Role == RoleTypeId.Scp106 &&
+        door is IScp106PassableDoor { IsScp106Passable: true } &&
+        (door.ActiveLocks & (ushort)DoorLockReason.AdminCommand) == 0;
+
+    private bool CanForceDoor(DoorVariant door) =>
+        CanSwing096() && (door is PryableDoor || door is BreakableDoor) &&
+        (door.ActiveLocks & (ushort)DoorLockReason.AdminCommand) == 0;
+
+    private bool TryScpDoor(DoorVariant door, float now)
+    {
+        if (!CanForceDoor(door) || Player.RoleBase is not Scp096Role shy || now < nextAbility) return false;
+        if (door is PryableDoor gate && shy.SubroutineModule.TryGetSubroutine<Scp096PrygateAbility>(out var pry))
+        {
+            UseAbility(pry, writer => writer.WriteNetworkBehaviour(gate));
+            nextAbility = now + 1.2f;
+            return true;
+        }
+        if (shy.SubroutineModule.TryGetSubroutine<Scp096AttackAbility>(out var attack))
+        {
+            UseAbility(attack, writer =>
+            {
+                writer.WriteRelativePosition(new RelativePosition(Player.Position));
+                writer.WriteQuaternion(Player.Camera.rotation);
+            });
+            nextAbility = now + .65f;
+            return true;
+        }
+        return false;
+    }
+
+    private bool WorkOnBody<T>(RagdollAbilityBase<T> ability, float now) where T : FpcStandardScp
+    {
+        if (ability.IsInProgress)
+        {
+            Set(Intent.Support, null, quiet: true);
+            return true;
+        }
+        Ragdoll? nearest = null;
+        float range = 64f;
+        foreach (var corpse in Ragdoll.List)
+        {
+            if (corpse.Base is not DynamicRagdoll { } body || body.Info.RoleType.GetTeam() == Team.SCPs ||
+                Service.Map.At(corpse.Position) != area || RecentlyFailed(corpse.Position, now)) continue;
+            float square = (corpse.Position - Player.Position).sqrMagnitude;
+            if (square >= range || !ClearLine(Player.Camera.position, corpse.Position + Vector3.up * .32f)) continue;
+            (nearest, range) = (corpse, square);
+        }
+        if (nearest == null) return false;
+        Set(Intent.Support, range > 2.8f ? nearest.Position : null, quiet: true, aim: nearest.Position);
+        if (range > 2.8f || now < nextAbility) return true;
+        UseAbility(ability, writer => writer.WriteNetworkBehaviour(nearest.Base));
+        nextAbility = now + 2.5f;
+        if (!ability.IsInProgress) ForgetGoal(nearest.Position, now);
+        return ability.IsInProgress;
+    }
+}
+
+[HarmonyPatch(typeof(Scp939Motor), "get_IsControllable")]
+internal static class ActorDogMotor
+{
+    private static void Postfix(Scp939Motor __instance, ref bool __result) =>
+        __result |= NpcService.Motors.ContainsKey(__instance);
+}
+
+[HarmonyPatch(typeof(Scp939Motor), "get_DesiredMove")]
+internal static class ActorLungeDirection
+{
+    private static bool Prefix(Scp939Motor __instance, Scp939LungeAbility ____lunge, ref Vector3 __result)
+    {
+        if (____lunge.State != Scp939LungeState.Triggered || !NpcService.Motors.TryGetValue(__instance, out var actor)) return true;
+        __result = actor.LungeHeading;
+        return false;
+    }
+}
+
+[HarmonyPatch(typeof(Scp939LungeAbility), "ClientSendHit")]
+internal static class ActorDogContact
+{
+    private static bool Prefix(Scp939LungeAbility __instance, FpcStandardRoleBase __0)
+    {
+        if (NpcPlugin.Instance?.Service.Find(__instance.Owner) is not { } agent) return true;
+        agent.LungeContact(__instance, __0);
+        return false;
+    }
+}
