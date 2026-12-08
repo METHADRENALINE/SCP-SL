@@ -68,6 +68,11 @@ internal sealed partial class Agent
 
     private void ResetRoute()
     {
+        learnedPath = null;
+        failedPath = null;
+        airbornePath = null;
+        waitingForGlass = false;
+        nextLearnedPath = 0;
         rampRoute.Reset();
         footpath.Reset();
         panelLook = boardingFloor = null;
@@ -165,6 +170,7 @@ internal sealed partial class Agent
     private void UpdateRoute(float now)
     {
         walking = false;
+        waitingForGlass = false;
         panelLook = null;
         steeringOrigin = Player.Position;
         if (openThreshold is ElevatorDoor && (passage?.Lift is not { IsReadyForUserInput: true } currentLift ||
@@ -244,6 +250,8 @@ internal sealed partial class Agent
             passage = next;
             goalArea = found;
         }
+
+        if (TryDemonstratedPath(target, now)) return;
 
         if (passage is { Lift: not null } lift)
         {
@@ -640,8 +648,6 @@ internal sealed partial class Agent
             else { detour = null; repath = 0; }
         }
         Vector3 flat = Flat(target - position);
-        if (area?.Room.Name == RoomName.EzGateB && jumpsRailings && !liftThreshold && !crossing &&
-            !stealth && TryVaultRail(position, target, now)) return;
         if (!requirePath && flat.sqrMagnitude < .21f && Mathf.Abs(target.y - position.y) < 1.7f) return;
         bool direct = !requirePath && flat.sqrMagnitude < 14f && CanWalkDirect(position, target, liftThreshold, ignoredDoor);
         bool localPathReady = !liftThreshold && footpath.HasPathTo(target);
@@ -776,31 +782,6 @@ internal sealed partial class Agent
         detourGoal = target;
         detourUntil = nextDetour = now + 1.4f;
         walking = true;
-        return true;
-    }
-
-    private bool TryVaultRail(Vector3 position, Vector3 target, float now)
-    {
-        if (now < vaultUntil && Flat(vaultLanding - position).sqrMagnitude > .25f)
-        { walking = true; steeringGoal = vaultLanding; return true; }
-        if (now < nextJump || Motor?.JumpController == null || Player.RoleBase is not IFpcRole body ||
-            !body.FpcModule.IsGrounded) return false;
-        Vector3 delta = Flat(target - position);
-        if (delta.sqrMagnitude < 2.25f) return false;
-        Vector3 direction = delta.normalized;
-        int mask = FpcStateProcessor.Mask;
-        if (!Physics.Raycast(position - Vector3.up * .40f, direction, out var rail, 1.35f, mask,
-            QueryTriggerInteraction.Ignore) || rail.collider.GetComponentInParent<DoorVariant>() != null) return false;
-        var landing = rail.point + direction * 1.25f;
-        if (!FacilityMap.StandingFloor(landing + Vector3.up * .4f, out var floor) ||
-            Mathf.Abs(floor.y - (position.y - .95f)) > .55f ||
-            Physics.SphereCast(position + Vector3.up * .4f, .26f, direction, out _, 2.6f, mask,
-                QueryTriggerInteraction.Ignore)) return false;
-        walking = true;
-        steeringGoal = vaultLanding = floor + Vector3.up * .95f;
-        vaultUntil = now + .6f;
-        nextJump = now + 2f;
-        Motor.JumpController.WantsToJump = true;
         return true;
     }
 
@@ -1155,6 +1136,7 @@ internal sealed partial class Agent
     internal void Step(float now)
     {
         if (Motor == null || Player.RoleBase is not IFpcRole fpc || !fpc.FpcModule.ModuleReady) return;
+        CheckJumpLanding(fpc, now);
         if (MovingCabin(fpc.FpcModule) is { } cabin)
         {
             SetThreshold(null);
@@ -1220,7 +1202,7 @@ internal sealed partial class Agent
             if (ClearLine(Player.Position, Player.Position + tangent * .75f))
                 dir = (dir * .65f + tangent * .85f).normalized;
         }
-        if (!chasing && spacing != Vector3.zero && openThreshold == null && !crossing && !ridingLift)
+        if (!waitingForGlass && !chasing && spacing != Vector3.zero && openThreshold == null && !crossing && !ridingLift)
             dir = dir == Vector3.zero ? spacing * .55f : (dir + spacing * .9f).normalized;
         Input = dir == Vector3.zero ? Vector3.zero : Vector3.Lerp(Input, dir, dt * 13f);
         module.CurrentMovementState = walking && (chasing || (sprint || gait == Gait.Run) && Player.StaminaRemaining > .11f)
