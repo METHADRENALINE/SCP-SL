@@ -30,6 +30,8 @@ internal sealed partial class Agent
     private FacilityMap.Passage? passage;
     private FacilityMap.Passage? lastPassage;
     private float lastPassageAt, boardedAt, crossUntil;
+    private FacilityMap.Passage? returnDoor;
+    private float returnAfter;
     private float crossingLane;
     private Vector3 steeringOrigin;
     private FacilityMap.Area? goalArea;
@@ -60,7 +62,8 @@ internal sealed partial class Agent
         footpath.Reset();
         SetThreshold(null);
         passage = null;
-        lastPassage = null;
+        lastPassage = returnDoor = null;
+        returnAfter = 0;
         lastPassageAt = boardedAt = 0;
         goalArea = null;
         corner = cornerCount = 0;
@@ -94,6 +97,9 @@ internal sealed partial class Agent
 
     private float Passable(FacilityMap.Passage edge)
     {
+        if (returnDoor == edge && Time.realtimeSinceStartup < returnAfter && !evacuating &&
+            Intent is not (Intent.Fight or Intent.Retreat or Intent.Escort or Intent.Objective))
+            return float.PositiveInfinity;
         if (!evacuating && Time.realtimeSinceStartup < inspectLandingUntil && edge.From == inspectLanding &&
             edge.Lift != null && lastPassage is { Lift: not null } arrived && edge.To == arrived.From)
             return float.PositiveInfinity;
@@ -292,7 +298,25 @@ internal sealed partial class Agent
 
     private void RememberPassage(FacilityMap.Passage edge, float now)
     {
-        if (edge.Lift == null && now - lastPassageAt < 4f && IsRecentReverse(edge, now)) Service.RecordQuickDoorReturn();
+        if (lastPassage == edge) return;
+        bool quickReturn = edge.Lift == null && now - lastPassageAt < 4f && IsRecentReverse(edge, now);
+        if (quickReturn) Service.RecordQuickDoorReturn();
+        returnDoor = null;
+        if (edge.Lift == null)
+        {
+            FacilityMap.Passage? back = null;
+            bool hasAlternative = false;
+            foreach (var exit in edge.To.Exits)
+            {
+                if (exit.To == edge.From && exit.Door == edge.Door && exit.Opening == edge.Opening) back = exit;
+                else if (exit.To != edge.From && !float.IsPositiveInfinity(Passable(exit))) hasAlternative = true;
+            }
+            if (hasAlternative)
+            {
+                returnDoor = back;
+                returnAfter = now + (quickReturn ? 15f : 4f);
+            }
+        }
         lastPassage = edge;
         lastPassageAt = now;
     }
