@@ -5,8 +5,10 @@ using CommandSystem;
 using HarmonyLib;
 using Interactables.Interobjects.DoorUtils;
 using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Arguments.WarheadEvents;
 using LabApi.Events.Handlers;
 using LabApi.Features.Wrappers;
+using MapGeneration;
 using MEC;
 using Mirror;
 using NetworkManagerUtils.Dummies;
@@ -14,6 +16,7 @@ using PlayerRoles;
 using PlayerRoles.FirstPersonControl;
 using PlayerRoles.PlayableScps.Scp079;
 using PlayerRoles.PlayableScps.Scp079.Cameras;
+using PlayerStatsSystem;
 using SwiftArcadeMode.Features;
 using SwiftArcadeMode.Features.Game.Modes;
 using SwiftArcadeMode.Features.Humans.Perks;
@@ -72,6 +75,7 @@ internal static class PerkRoundDiagnostics
                     Check("spawned_perks_have_no_classes", PerkSpawner.PerkPickups.Values.All(p => !ArcadeContentPolicy.IsExcluded(p.Perk)));
                     foreach (var room in Room.List.Where(room => room.Base != null))
                     {
+                        if (room.Zone == FacilityZone.Surface) continue;
                         if (PerkRoomSpawnPatch.SpawnPosition(room) is not { } spawn)
                         {
                             Check("clear_perk_floor_" + room.Base.name, false);
@@ -87,6 +91,8 @@ internal static class PerkRoundDiagnostics
                                 PerkSpawner.PerkPickups.ContainsKey(p.Serial) && (p.Position - spawn).sqrMagnitude < .01f));
                     }
                     ProbePerkRespawn(player, Check);
+                    ProbeManualUpgrades(player, Check);
+                    ProbeMapSpawns(controller, player, Check);
                     player.AddCustomEffect(new ProbeEffect(() => removed = true));
                     Check("custom_effect_added", CustomEffectManager.Containers[player].ActiveEffects.Count == 1);
                     var spell = new Fireball();
@@ -127,6 +133,63 @@ internal static class PerkRoundDiagnostics
             if (hub != null) NetworkServer.Destroy(hub.gameObject);
         }
         return string.Join("\n", checks);
+    }
+
+    private static void ProbeMapSpawns(PerkRoundController controller, Player player, Action<string, bool> check)
+    {
+        if (!ReferenceHub.TryGetHostHub(out var host))
+        {
+            check("perk_spawn_event_host_available", false);
+            return;
+        }
+        var surface = Room.Get(FacilityZone.Surface).FirstOrDefault();
+        var main = surface == null ? null : PerkRoomSpawnPatch.SpawnPosition(surface);
+        var exit = surface == null ? null : PerkRoomSpawnPatch.SurfaceExitSpawnPosition(surface);
+        check("surface_main_spawns_two_meters_over_floor", main is { } first && IsSurfaceDrop(first));
+        check("surface_exit_spawns_two_meters_over_floor", exit is { } second && IsSurfaceDrop(second));
+
+        int startingCount = PerkSpawner.PerkPickups.Count;
+        var damage = new UniversalDamageHandler(1, DeathTranslations.Falldown);
+        PlayerDeathEventArgs Death(RoleTypeId role, ReferenceHub? attacker) => new(player.ReferenceHub, attacker,
+            damage, role, player.Position, Vector3.zero, Quaternion.identity);
+        controller.ScpKilled(Death(RoleTypeId.Scp079, host));
+        controller.ScpKilled(Death(RoleTypeId.Scp106, null));
+        controller.ScpKilled(Death(RoleTypeId.ClassD, host));
+        check("computer_and_non_scp_kills_and_environment_do_not_spawn_perks", PerkSpawner.PerkPickups.Count == startingCount);
+        controller.ScpKilled(Death(RoleTypeId.Scp106, host));
+        check("scp_kill_spawns_additional_perks", PerkSpawner.PerkPickups.Count > startingCount);
+
+        var beforeClosure = PerkSpawner.PerkPickups.Keys.ToHashSet();
+        controller.LightContainmentClosed();
+        var afterClosure = NewPickups(beforeClosure);
+        check("light_containment_closure_spawns_outside_light", afterClosure.Length > 0 &&
+            afterClosure.All(p => Room.GetRoomAtPosition(p.Position)?.Zone != FacilityZone.LightContainment));
+        int countAfterClosure = PerkSpawner.PerkPickups.Count;
+        controller.LightContainmentClosed();
+        check("light_containment_closure_spawns_once", PerkSpawner.PerkPickups.Count == countAfterClosure);
+
+        var beforeDetonation = PerkSpawner.PerkPickups.Keys.ToHashSet();
+        var detonated = new WarheadDetonatedEventArgs(host);
+        controller.WarheadDetonated(detonated);
+        var afterDetonation = NewPickups(beforeDetonation);
+        check("warhead_detonation_spawns_two_surface_perks", afterDetonation.Length == 2 &&
+            main.HasValue && afterDetonation.Any(p => (p.Position - main.Value).sqrMagnitude < .01f) &&
+            exit.HasValue && afterDetonation.Any(p => (p.Position - exit.Value).sqrMagnitude < .01f));
+        check("both_surface_perks_receive_the_native_throw", afterDetonation.Length == 2 && afterDetonation.All(p =>
+        {
+            var body = p.Rigidbody;
+            if (body == null || body.isKinematic) return false;
+            float force = body.GetAccumulatedForce().sqrMagnitude;
+            return force > 0f && force <= 9.01f;
+        }));
+        controller.WarheadDetonated(detonated);
+        check("warhead_detonation_spawns_once", NewPickups(beforeDetonation).Length == afterDetonation.Length);
+
+        Pickup[] NewPickups(HashSet<ushort> prior) => Pickup.List.Where(p =>
+            !prior.Contains(p.Serial) && PerkSpawner.PerkPickups.ContainsKey(p.Serial)).ToArray();
+        bool IsSurfaceDrop(Vector3 point) => Room.GetRoomAtPosition(point) == surface &&
+            Physics.Raycast(point, Vector3.down, out var floor, 2.1f, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
+            floor.normal.y > .95f && Mathf.Abs(floor.distance - 2f) < .05f;
     }
 
     private static void ProbeLockPicker(Player player, Action<string, bool> check)
@@ -276,6 +339,11 @@ internal static class PerkRoundDiagnostics
         var ordinaryItem = Pickup.Create(ItemType.Coin, player.Position);
         try
         {
+            int added = PerkRoundController.SpawnPerkWave();
+            check("perk_wave_adds_pickups_and_keeps_previous_wave", old.Length > 0 && added > 0 &&
+                PerkSpawner.PerkPickups.Count == old.Length + added &&
+                old.All(serial => PerkSpawner.PerkPickups.ContainsKey(serial) && PerkSpawner.LightSources.ContainsKey(serial)));
+            old = PerkSpawner.PerkPickups.Keys.ToArray();
             int count = PerkRoundController.RespawnPerkPickups();
             check("perk_respawn_replaces_map_pickups", old.Length > 0 && count > 0 &&
                 !old.Any(PerkSpawner.PerkPickups.ContainsKey) && !old.Any(PerkSpawner.LightSources.ContainsKey) &&
@@ -287,6 +355,31 @@ internal static class PerkRoundDiagnostics
         {
             if (ordinaryItem is { IsDestroyed: false }) ordinaryItem.Destroy();
         }
+    }
+
+    private static void ProbeManualUpgrades(Player player, Action<string, bool> check)
+    {
+        player.SetRole(RoleTypeId.Scp106);
+        try
+        {
+            var inventory = player.GetPerkInventory();
+            var queue = inventory.UpgradeQueue;
+            int level = UpgradePathGiver.SCPLevel;
+            int xp = UpgradePathGiver.SCPTeamExperience;
+            check("manual_scp_upgrade_accounts_for_occupied_perk_slot", inventory.HasPerk(typeof(Turret)) &&
+                ScpRoleUpgrades.QueueChoices(player, 5) == 3 && queue.Upgrades.Count == 3);
+            queue.Upgrades.Clear();
+            player.RemovePerk(typeof(Turret));
+            check("manual_scp_upgrade_grants_five_choices", ScpRoleUpgrades.QueueChoices(player, 5) == 5 && queue.Upgrades.Count == 5);
+            check("manual_scp_upgrade_accounts_for_pending_choices", ScpRoleUpgrades.QueueChoices(player, 1) == 0 && queue.Upgrades.Count == 5);
+            int used = 0;
+            while (used < 5 && queue.Choose(0, out _)) used++;
+            check("manual_scp_upgrade_five_choices_upgrade_both_branches", used == 5 && queue.Upgrades.Count == 0 &&
+                inventory.Perks.OfType<UpgradePathPerkBase>().Count(perk => perk.Maxed) == 2);
+            check("manual_scp_upgrade_keeps_team_level_and_xp", UpgradePathGiver.SCPLevel == level && UpgradePathGiver.SCPTeamExperience == xp);
+            check("manual_scp_upgrade_skips_maxed_branches", ScpRoleUpgrades.QueueChoices(player, 1) == 0);
+        }
+        finally { player.SetRole(RoleTypeId.Tutorial); }
     }
 
     private sealed class ProbeEffect(Action onRemoved) : CustomEffectBase(20)

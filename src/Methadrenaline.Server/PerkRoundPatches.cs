@@ -111,12 +111,43 @@ internal static class PerkRoomSpawnPatch
             .InstructionEnumeration();
     }
 
-    private static Pickup? SpawnRoomPerk(PerkAttribute perk, Room room) =>
-        SpawnPosition(room) is { } position ? PerkSpawner.SpawnPerk(perk, position) : null;
+    private static Pickup? SpawnRoomPerk(PerkAttribute perk, Room room)
+    {
+        if (ArcadeGate.Controller?.CanSpawnPerkIn(room.Zone) == false) return null;
+
+        if (room.Zone == FacilityZone.Surface)
+        {
+            SpawnSurfacePerks(room, perk);
+            return null; // Both outdoor pickups have already received the throw.
+        }
+        return SpawnPosition(room) is { } position ? PerkSpawner.SpawnPerk(perk, position) : null;
+    }
+
+    internal static void SpawnAfterDetonation()
+    {
+        if (PerkSpawner.PerkSpawnRules is PerkSpawnRulesBasic rules &&
+            Room.Get(FacilityZone.Surface).FirstOrDefault() is { } surface)
+            SpawnSurfacePerks(surface, PerkManager.GetRandomPerk(rules.Criteria));
+    }
+
+    private static void SpawnSurfacePerks(Room room, PerkAttribute perk)
+    {
+        if (SpawnPosition(room) is { } position) SpawnAndThrow(perk, position);
+        if (PerkSpawner.PerkSpawnRules is PerkSpawnRulesBasic rules && SurfaceExitSpawnPosition(room) is { } exit)
+            SpawnAndThrow(PerkManager.GetRandomPerk(rules.Criteria), exit);
+    }
+
+    private static void SpawnAndThrow(PerkAttribute perk, Vector3 position)
+    {
+        // SwiftArcade applies this force inline after spawning an ordinary room pickup.
+        var body = PerkSpawner.SpawnPerk(perk, position)?.Rigidbody;
+        if (body != null) body.AddForce(UnityEngine.Random.insideUnitSphere * 3f);
+    }
 
     internal static Vector3? SpawnPosition(Room room)
     {
-        if (room.Name is RoomName.HczWaysideIncinerator or RoomName.EzGateB or RoomName.EzCollapsedTunnel)
+        if (room.Zone == FacilityZone.Surface) return SurfaceDropPosition(room, room.Position);
+        if (room.Name is RoomName.HczWaysideIncinerator or RoomName.EzGateB or RoomName.EzCollapsedTunnel or RoomName.Lcz330)
             return EntranceSpawnPosition(room);
         // The chamber door and the pipe corridor's tarp both cross their room origins.
         if (room.Name == RoomName.Hcz096)
@@ -124,6 +155,21 @@ internal static class PerkRoomSpawnPatch
         if (room.Base.name.StartsWith("HCZ_Straight_PipeRoom", StringComparison.Ordinal))
             return room.Base.transform.TransformPoint(new Vector3(3.5f, 0.4f, 0f));
         return room.Position + Vector3.up * 2f;
+    }
+
+    internal static Vector3? SurfaceExitSpawnPosition(Room room)
+    {
+        // The pavement just past the MTF spawn on the way toward the escape route.
+        var position = room.Base.transform.TransformPoint(new Vector3(135.26f, -5.27f, -34.01f));
+        return SurfaceDropPosition(room, position);
+    }
+
+    private static Vector3? SurfaceDropPosition(Room room, Vector3 position)
+    {
+        if (!TryClearFloor(room, position, out var floor)) return null;
+        var drop = floor + Vector3.up * 2f;
+        return Physics.CheckCapsule(floor + Vector3.up * .36f, drop, .28f,
+            FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) ? null : drop;
     }
 
     private static Vector3? EntranceSpawnPosition(Room room)
@@ -139,9 +185,7 @@ internal static class PerkRoomSpawnPatch
             for (float distance = .9f; distance < 2f; distance += .3f)
             {
                 var point = entrance + inward * distance;
-                if (!TryFloor(point, out var floor) || Room.GetRoomAtPosition(floor + Vector3.up) != room ||
-                    Physics.CheckCapsule(floor + Vector3.up * .36f, floor + Vector3.up * 1.5f, .28f,
-                        FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore)) continue;
+                if (!TryClearFloor(room, point, out var floor)) continue;
 
                 // Check the approach and both sides of the coin for a continuous level surface.
                 if (LevelFloor(point - inward * .35f, floor.y) && LevelFloor(point + across, floor.y) &&
@@ -151,6 +195,11 @@ internal static class PerkRoomSpawnPatch
         }
         return null;
     }
+
+    private static bool TryClearFloor(Room room, Vector3 point, out Vector3 floor) =>
+        TryFloor(point, out floor) && Room.GetRoomAtPosition(floor + Vector3.up) == room &&
+        !Physics.CheckCapsule(floor + Vector3.up * .36f, floor + Vector3.up * 1.5f, .28f,
+            FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore);
 
     private static bool LevelFloor(Vector3 point, float height) =>
         TryFloor(point, out var floor) && Mathf.Abs(floor.y - height) < .15f;
