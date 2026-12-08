@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Interactables.Interobjects;
+using BreakableDoor = Interactables.Interobjects.BreakableDoor;
 using ElevatorDoor = Interactables.Interobjects.ElevatorDoor;
 using Interactables.Interobjects.DoorUtils;
 using LabApi.Features.Wrappers;
@@ -81,6 +82,7 @@ internal sealed class FacilityMap : IDisposable
     private readonly List<(NavMeshData Data, NavMeshDataInstance Instance)> meshes = new();
     private readonly Queue<Bounds> outstanding = new();
     private readonly HashSet<Collider> doors = new();
+    private readonly List<(DoorVariant Door, NavMeshObstacle Obstacle)> rampShortcuts = new();
     private readonly Dictionary<DoorVariant, Interactables.Interobjects.CheckpointDoor> checkpointPanels = new();
 
     internal DoorVariant ReaderFor(DoorVariant door) =>
@@ -170,7 +172,23 @@ internal sealed class FacilityMap : IDisposable
                 }
             }
             if (adjacent.Count == 2) Link(adjacent[0]!, adjacent[1]!, door, door);
-            else if (adjacent.Count == 1) adjacent[0]!.InternalDoors.Add(door);
+            else if (adjacent.Count == 1)
+            {
+                var owner = adjacent[0]!;
+                owner.InternalDoors.Add(door);
+                if (owner.Room.Name == RoomName.HczRampTunnel && door is BreakableDoor shortcut)
+                {
+                    var barrier = new GameObject("Ramp shortcut clearance");
+                    barrier.transform.SetParent(door.transform, false);
+                    var obstacle = barrier.AddComponent<NavMeshObstacle>();
+                    obstacle.shape = NavMeshObstacleShape.Box;
+                    obstacle.center = Vector3.up * 1.1f;
+                    obstacle.size = new Vector3(1.55f, 2.2f, .35f);
+                    obstacle.carving = true;
+                    obstacle.enabled = !door.TargetState && !shortcut.IsDestroyed;
+                    rampShortcuts.Add((door, obstacle));
+                }
+            }
         }
 
         foreach (var lift in lifts)
@@ -272,6 +290,12 @@ internal sealed class FacilityMap : IDisposable
 
     internal void UpdateBake()
     {
+        foreach (var (door, obstacle) in rampShortcuts)
+        {
+            if (!obstacle) continue;
+            bool closed = door && door is BreakableDoor { IsDestroyed: false } && door.GetExactState() < .8f;
+            if (obstacle.enabled != closed) obstacle.enabled = closed;
+        }
         if (pending != null)
         {
             if (!pending.Work.isDone) return;
@@ -467,6 +491,9 @@ internal sealed class FacilityMap : IDisposable
             mesh.Instance.Remove();
             UnityEngine.Object.Destroy(mesh.Data);
         }
+        foreach (var shortcut in rampShortcuts)
+            if (shortcut.Obstacle) UnityEngine.Object.Destroy(shortcut.Obstacle.gameObject);
+        rampShortcuts.Clear();
         meshes.Clear();
         rooms.Clear();
         floors.Clear();
