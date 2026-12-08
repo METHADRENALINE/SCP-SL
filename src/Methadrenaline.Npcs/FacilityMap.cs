@@ -21,6 +21,7 @@ internal sealed class FacilityMap : IDisposable
         internal readonly int Index = index;
         internal readonly List<Passage> Exits = new();
         internal readonly List<DoorVariant> InternalDoors = new();
+        internal DoorVariant? CandyLabDoor;
         internal readonly List<Pickup> Loot = new();
         internal readonly List<LockerChamber> Storage = new();
         internal readonly List<Vector3> PocketExits = new();
@@ -176,6 +177,8 @@ internal sealed class FacilityMap : IDisposable
             {
                 var owner = adjacent[0]!;
                 owner.InternalDoors.Add(door);
+                if (owner.Room.Name == RoomName.Lcz330 && wrapper.DoorName == LabApi.Features.Enums.DoorName.Lcz330)
+                    owner.CandyLabDoor = door;
                 if (owner.Room.Name == RoomName.HczRampTunnel && door is BreakableDoor shortcut)
                 {
                     var barrier = new GameObject("Ramp shortcut clearance");
