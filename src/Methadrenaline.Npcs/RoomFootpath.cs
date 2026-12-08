@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Interactables.Interobjects;
 using Interactables.Interobjects.DoorUtils;
 using PlayerRoles.FirstPersonControl;
 using UnityEngine;
@@ -49,9 +50,9 @@ internal sealed class RoomFootpath
             Vector3 delta = floor - goal;
             float heightTolerance = spacing < Step ? .65f : 1.5f;
             bool arrived = delta.x * delta.x + delta.z * delta.z < 1.8f && Mathf.Abs(delta.y) < heightTolerance;
-            if (arrived || Mathf.Abs(origin.y - goal.y) > 1.8f && Mathf.Abs(delta.y) < .55f)
+            if (arrived && !Physics.Linecast(floor + Vector3.up * .85f, new Vector3(goal.x, floor.y + .85f, goal.z), FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore))
             {
-                Trace(next.Index, !arrived);
+                Trace(next.Index, false);
                 break;
             }
             if (nodes.Count >= 3200) { frontier.Clear(); break; }
@@ -61,19 +62,18 @@ internal sealed class RoomFootpath
                 if (x == 0 && z == 0) continue;
                 Vector3 offset = new Vector3(x, 0, z) * spacing;
                 Vector3 candidate = floor + offset;
-                if (seen.Contains(Key(candidate)) || !FacilityMap.StandingFloor(candidate, out var to, 4.1f) ||
-                    to.y - floor.y > .75f || floor.y - to.y > 3.2f || seen.Contains(Key(to))) continue;
+                if (!FacilityMap.StandingFloor(candidate, out var to, 4.1f) ||
+                    to.y - floor.y > .75f || floor.y - to.y > .75f || seen.Contains(Key(to))) continue;
                 if (x != 0 && z != 0 && (!FacilityMap.Floor(floor + offset * .5f, out var mid, 1.55f) ||
                     Mathf.Abs(mid.y - floor.y) > .65f)) continue;
                 Vector3 stride = to - floor;
-                Vector3 clearance = stride.y < -.75f ? offset : stride;
-                if (Physics.SphereCast(floor + Vector3.up * .91f, .24f, clearance.normalized, out var hit,
-                    clearance.magnitude, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
-                    !hit.collider.GetComponentInParent<DoorVariant>()) continue;
+                if (Physics.SphereCast(floor + Vector3.up * .91f, .24f, stride.normalized, out var hit,
+                    stride.magnitude, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
+                    hit.collider.GetComponentInParent<DoorVariant>() is not BreakableDoor { IsDestroyed: true }) continue;
                 Add(to, next.Index, next.Score - Heuristic(floor) + stride.magnitude);
             }
         }
-        if (path.Count == 0 && (frontier.Count == 0 || nodes.Count >= 120) &&
+        if (path.Count == 0 && frontier.Count == 0 &&
             closest > 0 && Heuristic(nodes[closest]) + 2.5f < Heuristic(origin))
             Trace(closest, true);
         if (path.Count == 0)

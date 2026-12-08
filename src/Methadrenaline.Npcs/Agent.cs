@@ -31,7 +31,9 @@ internal sealed partial class Agent
     private Player? visibleEnemy, partner;
     private FacilityMap.Passage? departure;
     private float leaveAfter, departureUntil, dodgeUntil;
-    private Vector3 friendlyShot;
+    private Vector3 friendlyShot, shotBearing;
+    private float alertUntil, nextShotCue, nextStrafe, strafeSide;
+    private bool Soldier => Player.Team is Team.FoundationForces or Team.ChaosInsurgency;
     internal int RoomsCrossed { get; private set; }
     private Vector3 memory, lastObservation;
     private Vector3? hideout;
@@ -82,6 +84,8 @@ internal sealed partial class Agent
         Input = Vector3.zero;
         visited.Clear();
         visibleEnemy = partner = null;
+        alertUntil = nextShotCue = nextStrafe = 0;
+        strafeSide = profile.Bias;
         supplies = null;
         storage = null;
         area = null;
@@ -176,7 +180,7 @@ internal sealed partial class Agent
 
         if (best != null)
         {
-            if (visibleEnemy != best) observationStart = now + profile.Reaction * profile.Range(.85f, 1.24f);
+            if (visibleEnemy != best) observationStart = now + (Soldier || best.IsSCP ? profile.Reaction * .35f : profile.Reaction);
             lastObservation = memory = best.Position;
             forgetAt = now + profile.Range(4.5f, 8.5f);
             if (now >= nextShare)
@@ -192,9 +196,16 @@ internal sealed partial class Agent
         visibleEnemy = best;
     }
 
-    internal void Hear(Player source, Vector3 point)
+    internal void Hear(Player source, Vector3 point, bool gunshot = false)
     {
-        if (source.Role != RoleTypeId.Scp079 && Enemies(Player, source)) HearAt(point);
+        if (source.Role == RoleTypeId.Scp079 || !Enemies(Player, source)) return;
+        HearAt(point);
+        float now = Time.realtimeSinceStartup;
+        if (!gunshot || !Soldier || visibleEnemy != null || now < nextShotCue) return;
+        shotBearing = point + new Vector3(profile.Range(-1.2f, 1.2f), .4f, profile.Range(-1.2f, 1.2f));
+        alertUntil = now + .85f;
+        nextShotCue = now + .28f;
+        NextDecision = Mathf.Min(NextDecision, now);
     }
 
     internal void HearAt(Vector3 point)
@@ -570,7 +581,7 @@ internal sealed partial class Agent
                 e.To.Room.Zone != area.Room.Zone && e.To.Room.Zone != FacilityZone.Surface)) && TryPatrol(now)) return;
         if (now >= threatenUntil && now >= dodgeUntil && TryTuneGun(now)) return;
         if (TryLoot(now, false) || TryLocker(now) || SweepForSupplies(now)) return;
-        if (forgetAt > now) { Set(Intent.Search, memory, false, true, memory + Vector3.up); return; }
+        if (forgetAt > now) { Set(Intent.Search, memory, false, true); return; }
         if (Player.Role == RoleTypeId.FacilityGuard && TryPatrol(now)) return;
         if (Player.Room?.Zone == FacilityZone.Surface && TryEnterFacility(now)) return;
         if (TryFollow(now)) return;
@@ -650,7 +661,7 @@ internal sealed partial class Agent
         }
         if (forgetAt > now && (memory - Player.Position).sqrMagnitude > 1.7f)
         {
-            Set(Intent.Search, memory, swift, !swift, memory + Vector3.up * .25f);
+            Set(Intent.Search, memory, swift, !swift);
             return;
         }
         if (!Advance(now, area!.Room.Zone, Intent.Search, swift)) Wander(now, Intent.Search, swift);
@@ -660,22 +671,42 @@ internal sealed partial class Agent
     {
         if (visibleEnemy is not { } target || observationStart > now) return false;
         Vector3 delta = target.Position - Player.Position;
-        if (FindGun() == null || allowFlight && Player.Health < Player.MaxHealth * (.66f - profile.Boldness * .35f))
+        bool frightened = target.IsSCP && allowFlight && profile.Boldness < (Soldier ? .34f : .72f);
+        if (FindGun() == null || frightened || allowFlight && Player.Health < Player.MaxHealth * (.66f - profile.Boldness * .35f))
         {
             Flee(target.Position, now);
             return true;
         }
 
         float meters = delta.magnitude;
-        Vector3 preferred = meters > 14f ? target.Position - delta.normalized * 4f :
-            Player.Position + (Vector3.Cross(Vector3.up, delta).normalized * profile.Bias + (meters < 5 ? -delta.normalized : Vector3.zero)) * 2f;
-        if (!ClearLine(Player.Position + Vector3.up * .8f, preferred + Vector3.up * .8f) ||
-            !FacilityMap.Floor(preferred, out _))
-            preferred = Player.Position;
-        if (meters > 9f && now < threatenUntil && profile.Boldness < .56f &&
+        if (now >= nextStrafe)
+        {
+            nextStrafe = now + profile.Range(.65f, 1.35f);
+            strafeSide = -strafeSide;
+        }
+        Vector3 away = -Flat(delta).normalized;
+        Vector3 side = Vector3.Cross(Vector3.up, away) * strafeSide;
+        bool retreat = meters < (target.IsSCP ? 15f + 6f * (1f - profile.Boldness) : 5f);
+        Vector3 position = Player.Position;
+        Vector3 preferred = position;
+        if (retreat || Soldier || meters <= 14f)
+        {
+            Vector3 longitudinal = retreat ? away : meters > 14f ? -away * .65f : Vector3.zero;
+            foreach (int sign in LaneSides)
+            {
+                Vector3 candidate = position + (longitudinal + side * (sign * .85f)).normalized * 2.2f;
+                if (!CanWalkDirect(position, candidate, false, null)) continue;
+                preferred = candidate;
+                break;
+            }
+            if (retreat && preferred == position && CanWalkDirect(position, position + away * 2, false, null))
+                preferred = position + away * 2;
+        }
+        else preferred = target.Position + away * 4f;
+        if (!retreat && meters > 9f && now < threatenUntil && profile.Boldness < .56f &&
             TryCover(target, out Vector3 cover))
             preferred = cover;
-        Set(Intent.Fight, preferred, false, meters > 9f, AimPoint(target));
+        Set(Intent.Fight, preferred, false, false, AimPoint(target));
         return true;
     }
 

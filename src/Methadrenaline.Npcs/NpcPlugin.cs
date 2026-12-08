@@ -379,10 +379,10 @@ internal sealed class NpcService : IDisposable
         (!liftCalls.TryGetValue(lift, out float until) || now >= until) &&
         !order.Any(actor => actor.UsingLift(lift));
 
-    internal bool CanDepartLift(ElevatorChamber lift, float wait)
+    internal bool CanDepartLift(ElevatorChamber lift)
     {
         foreach (var actor in order)
-            if (actor.Player.IsAlive && (actor.ExitingLift(lift) || wait < 5f && actor.InLiftDoorway(lift))) return false;
+            if (actor.Player.IsAlive && (actor.ExitingLift(lift) || actor.InLiftDoorway(lift))) return false;
         return true;
     }
 
@@ -446,12 +446,12 @@ internal sealed class NpcService : IDisposable
         return count;
     }
 
-    private void Hear(Player? player, Vector3 position, float radius)
+    private void Hear(Player? player, Vector3 position, float radius, bool gunshot = false)
     {
         if (player == null || !Round.IsRoundInProgress || radius <= 0) return;
         foreach (var agent in order)
             if (agent.Player.IsAlive && (agent.Player.Position - position).sqrMagnitude < radius * radius)
-                agent.Hear(player, position);
+                agent.Hear(player, position, gunshot);
     }
 
     private void FootstepHeard(AnimatedCharacterModel model, float range) =>
@@ -470,7 +470,7 @@ internal sealed class NpcService : IDisposable
     private void WeaponHeard(PlayerShotWeaponEventArgs ev)
     {
         var shooter = ev.Player;
-        Hear(shooter, shooter.Position, 35);
+        Hear(shooter, shooter.Position, 35, gunshot: true);
         if (Find(shooter.ReferenceHub)?.ReturningFire == true) return;
         if (bulletHits.TryGetValue(shooter, out var hits) && hits.Frame == Time.frameCount && hits.Victims.Count > 0)
         {

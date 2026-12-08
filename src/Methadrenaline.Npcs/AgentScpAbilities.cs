@@ -100,13 +100,13 @@ internal sealed partial class Agent
             }
             float distance = (target.Position - Player.Position).sqrMagnitude;
             Set(inSight ? Intent.Fight : Intent.Search, distance > 1.8f ? target.Position : null,
-                distance > 12f, aim: point);
+                distance > 12f, aim: inSight ? point : null);
             return true;
         }
         if (shy.StateController.RageState != Scp096RageState.Docile &&
             shy.StateController.RageState != Scp096RageState.Enraged)
         {
-            Set(Intent.Ambush, null, quiet: true, aim: target?.Position);
+            Set(Intent.Ambush, null, quiet: true, aim: target != null && ClearLine(Player.Camera.position, AimPoint(target)) ? target.Position : null);
             return true;
         }
         return false;
