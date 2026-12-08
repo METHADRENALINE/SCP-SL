@@ -67,6 +67,22 @@ Set `fortune_coin_voice_archive` to the path of a local Fortune Coin voice bank.
 
 The installer builds `Methadrenaline.Npcs.dll` alongside the gameplay plugin. In Remote Admin, use `npc start 40` in the lobby to add 40 NPCs (1-128 supported). During a round, population changes take effect in the next lobby. Use `npc status` to check movement and `npc stop` to clear the population. Automatic spawning is configurable in `LabAPI/configs/7777/METHADRENALINE NPCs/config.yml` and defaults to off.
 
+### Recording a route
+
+The installer also builds the route recorder. To enable it for one player, create `~/scpsl-training/recorder-owner.sha256` under the game server's OS account before starting the server. Store the SHA-256 digest (hex) of the player's full authenticated game user ID, including its provider suffix. To write it without saving the ID in shell history, run this as the server account:
+
+```sh
+umask 077
+mkdir -p ~/scpsl-training
+python3 -c 'import getpass, hashlib; print(hashlib.sha256(getpass.getpass("Game user ID: ").encode()).hexdigest())' > ~/scpsl-training/recorder-owner.sha256
+```
+
+In the game client console, enter `.route start <name>` in the starting room, walk the route, then enter `.route stop`. Use `.route status` to see the sample and jump counts. Each session lasts up to five minutes. The recorder saves timestamped CSV files in `~/scpsl-training/named/`. Keep the owner file and raw recordings on the server.
+
+For the numbered gate variants, the server console also accepts `gatewalk start <session-player-id> <1|2> [A|B]` when the configured player is in the gate room. Use `gatewalk arm <account-digest> <1|2> [A|B]` to start on arrival, and `gatewalk stop` to finish or cancel. Gate recordings go into `gate-a/` or `gate-b/` under the training directory.
+
+To add a demonstration to NPC navigation, use the room-local `gate_x`, `gate_y` and `gate_z` columns to choose turning points, then mark jumps, landings and allowed directions in [DemonstratedPath.cs](../src/Methadrenaline.Npcs/DemonstratedPath.cs). For a new room, also add it to the room filter in [AgentDemonstrations.cs](../src/Methadrenaline.Npcs/AgentDemonstrations.cs). Rebuild the NPC plugin. The ten included routes work without the recorder. NPCs choose eligible paths and use their own equipment. The Gate A glass shortcut and the Gate B railing jump are inbound only.
+
 ## Shelley voting
 
 Voting is off by default. To enable it, edit the installed `LabAPI/configs/7777/METHADRENALINE/config.yml`:

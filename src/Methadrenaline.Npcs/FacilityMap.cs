@@ -27,6 +27,10 @@ internal sealed class FacilityMap : IDisposable
         internal readonly List<Vector3> PocketExits = new();
         internal TeslaGate? Tesla;
         internal BreakableWindow? RecontainmentGlass;
+        internal BreakableWindow? GateWindow;
+        internal float WindowScanAfter;
+        internal Agent? WindowShooter;
+        internal float WindowClaimUntil;
         internal readonly List<Vector3> Places = new();
         internal readonly List<float> Concealment = new();
         internal bool Surveyed;
