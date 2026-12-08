@@ -13,7 +13,7 @@ CONFIG_FILES = {
     'configs/game/config_remoteadmin.txt', 'configs/game/config_sharing.txt',
     'configs/game/hoster_policy.txt', 'configs/server-info.txt',
     'configs/plugins/InventoryControl/config.yml', 'configs/plugins/InventoryControl/properties.yml',
-    'configs/plugins/METHADRENALINE/config.yml', 'configs/plugins/METHADRENALINE/properties.yml',
+    'configs/plugins/METHADRENALINE/config.yml', 'configs/plugins/METHADRENALINE NPCs/config.yml', 'configs/plugins/METHADRENALINE/properties.yml',
     'configs/plugins/ProjectMER/config.yml', 'configs/plugins/ProjectMER/properties.yml',
     'configs/plugins/RueI/properties.yml',
     'configs/plugins/SCP Proximity Chat/config.yml', 'configs/plugins/SCP Proximity Chat/properties.yml',
@@ -61,7 +61,9 @@ def allowed(path: str) -> bool:
     if path in {'.gitignore', '.github/workflows/verify.yml', 'LICENSE', 'README.md', 'tools/RepositoryPolicy/check.py',
                 'tools/LocalizationCatalog/Program.cs', 'tools/LocalizationCatalog/LocalizationCatalog.csproj',
                 'tools/WarheadAudio/mix.py', 'tools/FortuneCoin/voice.py', 'tools/FortuneCoin/requirements.txt',
-                'src/Methadrenaline.Server/Localization/catalog.json'}:
+                'src/Methadrenaline.Server/Localization/catalog.json',
+                'src/Methadrenaline.Npcs/MotionCalibration.txt',
+                'src/Methadrenaline.Npcs/Training/fit_motion.py'}:
         return True
     if path in {'src/SecretAPI/LICENSE', 'src/ScpProximityChat/LICENSE',
                 'src/SecretAPI/SecretAPI.SourceGenerators/AnalyzerReleases.Shipped.md',

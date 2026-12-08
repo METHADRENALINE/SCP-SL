@@ -1,0 +1,799 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using CustomPlayerEffects;
+using LabApi.Features.Wrappers;
+using MapGeneration;
+using Interactables.Interobjects.DoorUtils;
+using Methadrenaline.Server;
+using PlayerRoles;
+using PlayerRoles.FirstPersonControl;
+using PlayerRoles.PlayableScps.Scp049.Zombies;
+using UnityEngine;
+
+namespace Methadrenaline.Npcs;
+
+internal enum Intent { Wait, Explore, Search, Escape, Loot, Fight, Retreat, Escort, Follow, Ambush, Hide, Support, Objective, Patrol }
+
+internal sealed partial class Agent
+{
+    internal readonly Player Player;
+    internal readonly NpcService Service;
+    private readonly MotionProfile profile;
+    private readonly bool prefersDetention;
+    private readonly FacilityZone patrolZone;
+    private float cuffAfter, cuffRefusedUntil;
+    private readonly System.Random random;
+    private readonly Dictionary<FacilityMap.Area, float> visited = new();
+    private Pickup? supplies;
+    private LockerChamber? storage;
+    private FacilityMap.Area? area;
+    private Player? visibleEnemy, partner;
+    private FacilityMap.Passage? departure;
+    private float leaveAfter, departureUntil, dodgeUntil;
+    private Vector3 friendlyShot;
+    internal int RoomsCrossed { get; private set; }
+    private Vector3 memory, lastObservation;
+    private Vector3? hideout;
+    private float forgetAt, observationStart, nextHear, threatenUntil, wanderAt, nextSupport, lastProgress, nextShare, nextPerk;
+    private Vector3? towerStart;
+    private float climbUntil;
+    private bool triedClimbing;
+    private bool sprint, stealth, keepAim;
+    private bool evacuating;
+    private Vector3 steeringGoal, lookGoal;
+    internal FpcMotor? Motor { get; private set; }
+    internal Vector3 Input { get; private set; }
+    internal float Yaw { get; private set; }
+    internal float Pitch { get; private set; }
+    internal int Tickets = 10;
+    internal float NextDecision;
+    internal Intent Intent { get; private set; }
+    internal Vector3? Goal { get; private set; }
+
+    internal Agent(NpcService service, Player player, System.Random random)
+    {
+        Service = service;
+        Player = player;
+        this.random = random;
+        profile = new MotionProfile(random);
+        prefersDetention = random.NextDouble() < .55;
+        patrolZone = (player.PlayerId % 5) switch
+        {
+            0 or 1 => FacilityZone.LightContainment,
+            2 or 3 => FacilityZone.HeavyContainment,
+            _ => FacilityZone.Entrance,
+        };
+        RoleChanged();
+    }
+
+    internal void RoleChanged()
+    {
+        SoftReset();
+        Yaw = Player.LookRotation.y;
+        Pitch = Player.LookRotation.x;
+        NextDecision = Time.realtimeSinceStartup + profile.Range(.2f, .8f);
+    }
+
+    internal void SoftReset()
+    {
+        if (Motor != null) NpcService.Motors.Remove(Motor);
+        Motor = null;
+        Input = Vector3.zero;
+        visited.Clear();
+        visibleEnemy = partner = null;
+        supplies = null;
+        storage = null;
+        area = null;
+        RoomsCrossed = 0;
+        StartExploring();
+        ResetReprisals();
+        cuffAfter = cuffRefusedUntil = 0;
+        departure = null;
+        leaveAfter = departureUntil = dodgeUntil = 0;
+        hideout = Goal = towerStart = null;
+        triedClimbing = false;
+        climbUntil = nextShare = nextPerk = 0;
+        memory = lastObservation = default;
+        forgetAt = observationStart = nextHear = threatenUntil = wanderAt = nextSupport = lastProgress = 0;
+        ResetRoute();
+        evacuating = false;
+        ResetActions();
+        profile.Reset();
+        Intent = Intent.Wait;
+        sprint = stealth = keepAim = false;
+    }
+
+    internal static bool Enemies(Player self, Player other)
+    {
+        if (self == other || !other.IsAlive || other.IsHost || other.IsTutorial) return false;
+        string mode = RoundParticipants.Mode;
+        if (mode == "hideandseek") return RoundParticipants.IsHunter(self) != RoundParticipants.IsHunter(other);
+        if (mode == "paravoz") return RoundParticipants.IsCarrier(self) != RoundParticipants.IsCarrier(other);
+        if (mode == "escort") return self.IsSCP != other.IsSCP;
+        return HitboxIdentity.IsEnemy(self.ReferenceHub, other.ReferenceHub);
+    }
+
+    internal static bool ClearLine(Vector3 from, Vector3 to) =>
+        !Physics.Linecast(from, to, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore);
+
+    private bool CanNotice(Player other, Vector3 eye, Vector3 forward, float range)
+    {
+        if (other.GetEffect<Invisible>()?.IsEnabled == true || !MayAttack(other)) return false;
+        Vector3 point = AimPoint(other);
+        Vector3 delta = point - eye;
+        float square = delta.sqrMagnitude;
+        if (square > range * range) return false;
+        float near = RoundParticipants.IsHunter(Player) ? 4f : 1.4f;
+        if (square > near && Vector3.Dot(delta.normalized, forward) < .41f) return false;
+        return ClearLine(eye, point);
+    }
+
+    private float SightRange()
+    {
+        if (RoundParticipants.Mode == "hideandseek" && RoundParticipants.HuntStarted)
+            return RoundParticipants.IsHunter(Player) ? 18 : 28;
+        if (RoundParticipants.BlackoutActive && Player.IsHuman)
+            return Player.CurrentItem?.Base is InventorySystem.Items.ToggleableLights.ToggleableLightItemBase { IsEmittingLight: true } ? 24 : 9;
+        if (Player.Role == RoleTypeId.Scp939) return 18;
+        return Player.IsHuman ? 43 : 36;
+    }
+
+    internal static Vector3 AimPoint(Player player)
+    {
+        var point = Vector3.Lerp(player.Position, player.Camera.position, .64f);
+        if (player.RoleBase is ZombieRole zombie &&
+            zombie.SubroutineModule.TryGetSubroutine<ZombieConsumeAbility>(out var feeding) && feeding.IsInProgress)
+            point.y -= .48f;
+        return point;
+    }
+
+    private void Observe(float now)
+    {
+        var eye = Player.Camera;
+        float range = SightRange();
+        if (!sawComputer && Player.IsHuman && Service.Computer?.RoleBase is PlayerRoles.PlayableScps.Scp079.Scp079Role computer &&
+            computer.SubroutineModule.TryGetSubroutine<PlayerRoles.PlayableScps.Scp079.Cameras.Scp079CurrentCameraSync>(out var sync) &&
+            sync.CurrentCamera is { } camera)
+        {
+            Vector3 delta = camera.CameraPosition - eye.position;
+            if (delta.sqrMagnitude < range * range && Vector3.Dot(eye.forward, delta.normalized) > .4f &&
+                ClearLine(eye.position, camera.CameraPosition - delta.normalized * .25f)) sawComputer = true;
+        }
+        Player? best = null;
+        float bestScore = float.MaxValue;
+        foreach (var other in Service.Scene)
+        {
+            if (other == Player || !other.IsAlive || other.Role == RoleTypeId.Scp079) continue;
+            if (Player.Team == Team.FoundationForces && other.Role == RoleTypeId.ClassD && other.IsDisarmed &&
+                RoundParticipants.Mode is "plain" or "blackout") continue;
+            float distance = (other.Position - eye.position).sqrMagnitude;
+            float score = other == visibleEnemy ? distance * .68f : distance;
+            if (score >= bestScore || distance > range * range || !CanNotice(other, eye.position, eye.forward, range)) continue;
+            best = other;
+            bestScore = score;
+        }
+
+        if (best != null)
+        {
+            if (visibleEnemy != best) observationStart = now + profile.Reaction * profile.Range(.85f, 1.24f);
+            lastObservation = memory = best.Position;
+            forgetAt = now + profile.Range(4.5f, 8.5f);
+            if (now >= nextShare)
+            {
+                nextShare = now + profile.Range(1.35f, 2.4f);
+                Service.ShareContact(this, best, lastObservation);
+            }
+        }
+        else if (visibleEnemy != null)
+        {
+            memory = lastObservation;
+        }
+        visibleEnemy = best;
+    }
+
+    internal void Hear(Player source, Vector3 point)
+    {
+        if (source.Role != RoleTypeId.Scp079 && Enemies(Player, source)) HearAt(point);
+    }
+
+    internal void HearAt(Vector3 point)
+    {
+        float now = Time.realtimeSinceStartup;
+        if (now < nextHear || visibleEnemy != null || now < forgetAt - 3) return;
+        nextHear = now + profile.Range(.38f, .7f);
+        memory = point + new Vector3(profile.Range(-1, 1), 0, profile.Range(-1, 1));
+        forgetAt = now + profile.Range(2.5f, 4.5f);
+    }
+
+    internal void LearnFromAlly(Player target, Vector3 position)
+    {
+        float now = Time.realtimeSinceStartup;
+        if (visibleEnemy != null || target.Role == RoleTypeId.Scp079 || !Enemies(Player, target) || forgetAt > now + 1.3f) return;
+        memory = position;
+        forgetAt = now + profile.Range(3f, 5f);
+    }
+
+    internal void UnderFire(Player source)
+    {
+        if (source != Player && Player.IsHuman && source.IsHuman && !Enemies(Player, source))
+        {
+            float time = Time.realtimeSinceStartup;
+            if (time >= dodgeUntil && random.NextDouble() < .95f - profile.Boldness * .3f)
+            {
+                friendlyShot = source.Position;
+                dodgeUntil = time + profile.Range(1.3f, 3.2f);
+                partner = null;
+            }
+            return;
+        }
+        if (!Enemies(Player, source)) return;
+        float now = Time.realtimeSinceStartup;
+        threatenUntil = now + 3;
+        if (visibleEnemy == null) Hear(source, source.Position);
+    }
+
+    internal void Think(float now)
+    {
+        NextDecision = now + profile.Range(.135f, .24f);
+        if (now >= nextPerk)
+        {
+            nextPerk = now + profile.Range(1.7f, 3.2f);
+            PickScpUpgrade();
+        }
+        if (Player.Role == RoleTypeId.Scp079)
+        {
+            Intent = Intent.Support;
+            if (now >= nextSupport) { nextSupport = now + profile.Range(1.3f, 2.4f); SupportCamera(); }
+            return;
+        }
+        if (Player.RoleBase is not IFpcRole fpc || !fpc.FpcModule.ModuleReady) return;
+        if (Motor != fpc.FpcModule.Motor)
+        {
+            Motor = fpc.FpcModule.Motor;
+            NpcService.Motors[Motor] = this;
+            var body = fpc.FpcModule.CharController;
+            body.stepOffset = Mathf.Min(body.height, DefaultStepHeight(Motor));
+        }
+        var current = Service.Map.At(Player);
+        if (current != area && area != null && current != null && !ridingLift)
+        {
+            var doorway = passage?.From == area && passage.To == current ? passage :
+                area.Exits.Find(edge => edge.To == current && (edge.Door != null || edge.Opening != null));
+            if (doorway is { Lift: null } && (doorway.Door != null || doorway.Opening != null) &&
+                (Player.Position - doorway.Entrance).sqrMagnitude < 9f)
+            {
+                float depth = Vector3.Dot(Flat(Player.Position - doorway.Entrance),
+                    (doorway.Across(1f) - doorway.Entrance).normalized);
+                if (depth < 1.65f)
+                {
+                    current = area;
+                    if (!crossing && (passage == doorway || passage == null && depth >= 0f))
+                    {
+                        passage = doorway;
+                        CommitCrossing(now);
+                    }
+                }
+            }
+        }
+        ReadMap(current, now);
+        if (GuardOldManPosition(current, now)) return;
+        CheckSpacing();
+        if (current != area)
+        {
+            if (area != null)
+            {
+                visited[area] = now;
+                if (current != null) Service.RecordCrossing();
+                if (current != null) RoomsCrossed++;
+            }
+            if (!crossing && current != null && passage is { Lift: null } step && step.From == area && step.To == current &&
+                (step.Door != null || step.Opening != null) && Flat(Player.Position - step.Entrance).sqrMagnitude < 9f &&
+                Mathf.Abs(Player.Position.y - step.Entrance.y) < 2.4f)
+                CommitCrossing(now);
+            if (current != null && !ridingLift) EnterRoom(area, current, now);
+            area = current;
+            if (!crossing && !approachLocked && !ridingLift) departure = null;
+            leaveAfter = now + (RoomsCrossed == 0 ? profile.Range(2f, 5f) : profile.Range(9f, 19f));
+            RefreshRoute();
+        }
+        string mode = RoundParticipants.Mode;
+        bool emergency = mode != "hideandseek" && !RoundParticipants.IsCarrier(Player) &&
+            (AlphaWarheadController.InProgress || Service.LightZoneClosing && area?.Room.Zone == FacilityZone.LightContainment);
+        if (emergency != evacuating)
+        {
+            evacuating = emergency;
+            if (!crossing && !ridingLift && openThreshold == null)
+            {
+                approachLocked = false;
+                RefreshRoute();
+            }
+            travel = departure = null;
+            searchCorner = null;
+            surfaceStep = null;
+            CancelSearch();
+        }
+        if (crossing || (ridingLift || approachLocked) && passage?.Lift != null)
+        {
+            UpdateRoute(now);
+            return;
+        }
+        if (area == null)
+        {
+            // Moving elevator platforms and other mobile waypoints briefly
+            // have no RoomIdentifier. Keep the pending traversal alive.
+            if (passage?.Lift != null) UpdateRoute(now);
+            else { walking = false; Input = Vector3.zero; Goal = null; }
+            return;
+        }
+        if (area.Room.Name == RoomName.Pocket && area.PocketExits.Count > 0)
+        {
+            Vector3 escape = Goal is { } currentExit && area.PocketExits.Contains(currentExit) && !RecentlyFailed(currentExit, now)
+                ? currentExit : area.PocketExits[random.Next(area.PocketExits.Count)];
+            Set(Intent.Escape, escape, true);
+            UpdateRoute(now);
+            return;
+        }
+
+        RefreshCards();
+        Observe(now);
+        if (emergency && !(Player.IsDisarmed && Player.DisarmedBy is { IsAlive: true }))
+        {
+            Evacuate(now);
+            UpdateRoute(now);
+            return;
+        }
+        if (TryReprisal(now)) { UpdateRoute(now); return; }
+        if (mode == "hideandseek") ThinkHide(now);
+        else if (mode == "paravoz") ThinkTrain(now);
+        else if (mode == "escort") ThinkEscort(now);
+        else ThinkFacility(now);
+        if (mode != "hideandseek" && !Player.IsDisarmed && !ridingLift &&
+            (mode != "escort" || !RoundParticipants.IsEscortGuard(Player)) &&
+            !RoundParticipants.IsCarrierIsolated(Player))
+        {
+            if (now < dodgeUntil && visibleEnemy == null) Flee(friendlyShot, now);
+            else if (travel == null && !crossing && !approachLocked && now >= leaveAfter &&
+                Intent is Intent.Explore or Intent.Search or Intent.Loot or Intent.Follow &&
+                (Intent != Intent.Loot || Goal.HasValue && supplies is { } loot && !UsefulLoot.IsCard(loot.Type)))
+                LeaveRoom(now);
+        }
+        ReadWhileWalking(now);
+        UpdateRoute(now);
+    }
+
+    private void LeaveRoom(float now)
+    {
+        if (departure != null && now >= departureUntil)
+        {
+            avoid[departure] = now + 12f;
+            departure = null;
+        }
+        if (departure == null || float.IsPositiveInfinity(Passable(departure)))
+        {
+            departure = null;
+            float best = float.NegativeInfinity;
+            foreach (var edge in area!.Exits)
+            {
+                if (float.IsPositiveInfinity(Passable(edge))) continue;
+                float score = profile.Range(0, 2) - Service.Crowding(this, edge.To.Center);
+                if (!visited.ContainsKey(edge.To)) score += 3;
+                if (IsRecentReverse(edge, now)) score -= 8;
+                if (edge == passage) score += 2;
+                if (score > best) { best = score; departure = edge; }
+            }
+            departureUntil = now + (departure?.Lift == null ? 12f : 65f);
+            liftSince = now;
+            repath = stuckSince = 0;
+        }
+        if (departure == null) { leaveAfter = now + 1.5f; return; }
+        Set(Intent.Explore, Service.Map.Anchor(departure.To), run: true);
+        passage = departure;
+        goalArea = departure.To;
+        plannedGoal = Goal!.Value;
+        rescanRoute = now + 1;
+    }
+
+    private void ThinkHide(float now)
+    {
+        bool hunter = RoundParticipants.IsHunter(Player);
+        if (hunter)
+        {
+            if (!RoundParticipants.HuntStarted)
+            {
+                WaitInTower(now);
+                return;
+            }
+            Pursue(now, swift: true);
+            return;
+        }
+
+        if (visibleEnemy != null && RoundParticipants.HuntStarted && observationStart < now)
+        {
+            hideout = null;
+            triedClimbing = false;
+            TryFlash(visibleEnemy, now);
+            Flee(visibleEnemy.Position, now);
+            return;
+        }
+        if (hideout is { } spot && Intent == Intent.Hide)
+        {
+            if (Flat(Player.Position - spot).sqrMagnitude < 2.6f)
+            {
+                Vector3 look = FindClimbingWall(now);
+                Set(Intent.Hide, null, false, true, look);
+            }
+            else Set(Intent.Hide, spot, false, true);
+            return;
+        }
+        hideout = ChooseHidingSpot(now);
+        Set(Intent.Hide, hideout, !RoundParticipants.HuntStarted, RoundParticipants.HuntStarted);
+    }
+
+    private void WaitInTower(float now)
+    {
+        Vector3 start = towerStart ??= Player.Position;
+        if (now >= wanderAt)
+        {
+            Vector3 offset = new(profile.Range(-2f, 2f), 0, profile.Range(-2f, 2f));
+            Vector3 point = start + offset;
+            wanderAt = now + profile.Range(3.2f, 7f);
+            Set(Intent.Wait, ClearLine(Player.Position, point) && FacilityMap.Floor(point, out _) ? point : start);
+        }
+    }
+
+    private Vector3 FindClimbingWall(float now)
+    {
+        Vector3 eye = Player.Camera.position;
+        Vector3 forward = Flat(Player.Camera.forward).normalized;
+        if (climbUntil > now) return eye + forward + Vector3.up;
+        if (!triedClimbing && random.NextDouble() < profile.Curiosity)
+        {
+            triedClimbing = true;
+            for (int i = 0; i < 4; i++)
+            {
+                Vector3 direction = Quaternion.Euler(0, i * 90f, 0) * forward;
+                if (!Physics.Raycast(eye, direction, out var hit, .42f, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) ||
+                    Mathf.Abs(hit.normal.y) > .25f) continue;
+                climbUntil = now + profile.Range(.55f, 1.2f);
+                return eye + direction + Vector3.up * .8f;
+            }
+        }
+        triedClimbing = true;
+        return eye + forward * 2f;
+    }
+
+    private Vector3 ChooseHidingSpot(float now)
+    {
+        Vector3 best = Player.Position;
+        float score = float.NegativeInfinity;
+        var choices = area!.Exits.Where(e => visited.ContainsKey(e.To) && e.To.Room.Zone == area.Room.Zone && Passable(e) < 70)
+            .Select(e => e.To).Distinct().Take(5).Append(area);
+        foreach (var room in choices)
+        {
+            var spots = Service.Map.Places(room);
+            for (int i = 0; i < spots.Count; i++)
+            {
+                var point = spots[i];
+                float value = room.Concealment[i] - Service.Crowding(this, point) * 2.5f;
+                value += profile.Range(-.7f, .7f) - Vector3.Distance(Player.Position, point) * .035f;
+                if (room != area && visited.TryGetValue(room, out float at) && now - at < 5f) value -= 1f;
+                if (value > score) { score = value; best = point; }
+            }
+        }
+        return best;
+    }
+
+    private void ThinkTrain(float now)
+    {
+        if (RoundParticipants.IsCarrier(Player))
+        {
+            if (RoundParticipants.IsCarrierIsolated(Player)) { Set(Intent.Wait, null); return; }
+            Pursue(now, swift: true);
+            return;
+        }
+        if (RoundParticipants.IsCarrierHunter(Player))
+        {
+            if (TryCombat(now, allowFlight: false)) return;
+            if (TryTuneGun(now)) return;
+            Pursue(now, swift: false);
+            return;
+        }
+        if (visibleEnemy != null && observationStart < now) { Flee(visibleEnemy.Position, now); return; }
+        EscapeOrLoot(now, true);
+    }
+
+    private void ThinkEscort(float now)
+    {
+        if (Player.IsSCP) { if (!PlanScpAbility(now)) Pursue(now, swift: false); return; }
+        if (Player.IsDisarmed && Player.DisarmedBy is { IsAlive: true } guard)
+        {
+            float gap = Vector3.Distance(Player.Position, guard.Position);
+            Vector3 offset = (guard.Position - guard.Camera.forward * (2.1f + profile.Curiosity)) +
+                guard.Camera.right * profile.Bias * profile.Boldness;
+            Set(Intent.Follow, gap < 2.8f ? null : offset, gap > 4f, false, guard.Position);
+            return;
+        }
+        if (TryCombat(now, allowFlight: false)) return;
+        if (RoundParticipants.IsEscortGuard(Player))
+        {
+            int away = 0;
+            foreach (var other in Service.Scene)
+                if (other.IsAlive && other.DisarmedBy == Player && (other.Position - Player.Position).sqrMagnitude > 81f) away++;
+            if (away > 0) { Set(Intent.Escort, null, false, true); return; }
+            if (TryTuneGun(now)) return;
+            EscapeOrLoot(now, false, Intent.Escort);
+        }
+        else if (!TryTuneGun(now)) Wander(now, Intent.Search, false);
+    }
+
+    private void ThinkFacility(float now)
+    {
+        if (Player.IsSCP)
+        {
+            if (!PlanScpAbility(now) && !TryGenerator(now)) Pursue(now, swift: false);
+            return;
+        }
+        if (Player.IsDisarmed && Player.DisarmedBy is { IsAlive: true } guard)
+        {
+            float gap = Vector3.Distance(Player.Position, guard.Position);
+            Set(Intent.Follow, gap < 2.7f ? null : guard.Position - guard.Camera.forward * 2, gap > 5f, false, guard.Position);
+            return;
+        }
+        if (area!.Room.Zone == FacilityZone.Surface && Player.Team is Team.FoundationForces or Team.ChaosInsurgency &&
+            !returnToPanel && Intent != Intent.Escort && !AlphaWarheadController.Detonated)
+        {
+            if (TryCombat(now, allowFlight: false)) return;
+            if (TryWarhead(now)) return;
+            if (Player.Team == Team.FoundationForces && EscortPrisoner(now)) return;
+            TryEnterFacility(now);
+            return;
+        }
+        bool armedPrisoner = Player.Team == Team.FoundationForces &&
+            visibleEnemy is { Role: RoleTypeId.ClassD, IsDisarmed: false } prisoner && ArmedPrisoner(prisoner);
+        if (TryDetain(now) || TryCombat(now, allowFlight: !armedPrisoner)) return;
+        if (TryHeal(now)) return;
+        if (RoundParticipants.BlackoutActive) UseFlashlight(now);
+        if (Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist)
+        {
+            if (TryGenerator(now)) return;
+            EscapeOrLoot(now, threatenUntil > now);
+            return;
+        }
+        if (Player.Team == Team.FoundationForces && EscortPrisoner(now)) return;
+        if (lastPassage is { Lift: not null } arrival && arrival.From.Room.Zone == FacilityZone.Surface &&
+            arrival.To == area && !AlphaWarheadController.InProgress && Advance(now, FacilityZone.HeavyContainment, Intent.Patrol, true)) return;
+        if (area?.Room.Zone == FacilityZone.Surface && !willArmWarhead && TryEnterFacility(now)) return;
+        if (TryWarhead(now) || TryGenerator(now)) return;
+        if (Player.Role == RoleTypeId.FacilityGuard && area != null && area.Room.Zone != patrolZone &&
+            (area.Room.Name == RoomName.HczCheckpointToEntranceZone || area.Exits.Exists(e =>
+                e.To.Room.Zone != area.Room.Zone && e.To.Room.Zone != FacilityZone.Surface)) && TryPatrol(now)) return;
+        if (now >= threatenUntil && now >= dodgeUntil && TryTuneGun(now)) return;
+        if (TryLoot(now, false) || TryLocker(now) || SweepForSupplies(now)) return;
+        if (forgetAt > now) { Set(Intent.Search, memory, false, true, memory + Vector3.up); return; }
+        if (Player.Role == RoleTypeId.FacilityGuard && TryPatrol(now)) return;
+        if (Player.Room?.Zone == FacilityZone.Surface && TryEnterFacility(now)) return;
+        if (TryFollow(now)) return;
+        if (!Advance(now, FacilityZone.HeavyContainment, Intent.Patrol, false)) Wander(now, Intent.Explore, false);
+    }
+
+    private bool TryPatrol(float now)
+    {
+        var destination = Service.LightZoneClosing && patrolZone == FacilityZone.LightContainment
+            ? FacilityZone.HeavyContainment : patrolZone;
+        var current = area!.Room.Zone;
+        if (current == FacilityZone.Entrance && destination == FacilityZone.LightContainment ||
+            current == FacilityZone.LightContainment && destination == FacilityZone.Entrance)
+            destination = FacilityZone.HeavyContainment;
+        return Advance(now, destination, Intent.Patrol, current != destination);
+    }
+
+    private void Evacuate(float now)
+    {
+        var zone = area!.Room.Zone;
+        if (zone == FacilityZone.Surface)
+        {
+            if (Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist) WalkSurface(now, Intent.Escape, true);
+            else if (!TryCombat(now, allowFlight: false)) Set(Intent.Wait, null);
+            return;
+        }
+        var next = zone == FacilityZone.LightContainment ? FacilityZone.HeavyContainment :
+            zone == FacilityZone.HeavyContainment ? FacilityZone.Entrance : FacilityZone.Surface;
+        if (!Advance(now, next, Intent.Escape, true)) Set(Intent.Escape, null);
+    }
+
+    private bool TryEnterFacility(float now)
+    {
+        if (area == null) return false;
+        WalkSurface(now, Intent.Patrol, evacuating: false);
+        return true;
+    }
+
+    private bool TryFollow(float now)
+    {
+        if (partner == null || !partner.IsAlive || (partner.Position - Player.Position).sqrMagnitude > 225)
+        {
+            partner = null;
+            if (profile.Boldness > .64f || now < wanderAt) return false;
+            float best = 140;
+            foreach (var other in Service.Scene)
+            {
+                if (other == Player || !other.IsAlive || other.Team != Player.Team) continue;
+                if (other.IsNpc && (other.PlayerId >= Player.PlayerId ||
+                    Service.Find(other.ReferenceHub) is not { Intent: Intent.Explore or Intent.Search or Intent.Escape }))
+                    continue;
+                float square = (other.Position - Player.Position).sqrMagnitude;
+                if (square < best && ClearLine(Player.Camera.position, AimPoint(other))) { best = square; partner = other; }
+            }
+        }
+        if (partner == null) return false;
+        Vector3 point = partner.Position - partner.Camera.forward * (2.4f + profile.Boldness) +
+            partner.Camera.right * profile.Bias * 1.1f;
+        Set(Intent.Follow, (point - Player.Position).sqrMagnitude < 3f ? null : point, false, false);
+        return true;
+    }
+
+    private void Pursue(float now, bool swift)
+    {
+        if (visibleEnemy != null && observationStart <= now)
+        {
+            Vector3 target = visibleEnemy.Position;
+            if (Player.Role == RoleTypeId.Scp096 && !CanSwing096())
+            {
+                if ((target - Player.Position).sqrMagnitude < 16)
+                { Set(Intent.Ambush, null, false, true, Player.Position - Vector3.up); return; }
+                Set(Intent.Ambush, target, false, true, target);
+                return;
+            }
+            Set(Intent.Fight, target, swift || (target - Player.Position).sqrMagnitude > 18f, false, AimPoint(visibleEnemy));
+            return;
+        }
+        if (forgetAt > now && (memory - Player.Position).sqrMagnitude > 1.7f)
+        {
+            Set(Intent.Search, memory, swift, !swift, memory + Vector3.up * .25f);
+            return;
+        }
+        if (!Advance(now, area!.Room.Zone, Intent.Search, swift)) Wander(now, Intent.Search, swift);
+    }
+
+    private bool TryCombat(float now, bool allowFlight)
+    {
+        if (visibleEnemy is not { } target || observationStart > now) return false;
+        Vector3 delta = target.Position - Player.Position;
+        if (FindGun() == null || allowFlight && Player.Health < Player.MaxHealth * (.66f - profile.Boldness * .35f))
+        {
+            Flee(target.Position, now);
+            return true;
+        }
+
+        float meters = delta.magnitude;
+        Vector3 preferred = meters > 14f ? target.Position - delta.normalized * 4f :
+            Player.Position + (Vector3.Cross(Vector3.up, delta).normalized * profile.Bias + (meters < 5 ? -delta.normalized : Vector3.zero)) * 2f;
+        if (!ClearLine(Player.Position + Vector3.up * .8f, preferred + Vector3.up * .8f) ||
+            !FacilityMap.Floor(preferred, out _))
+            preferred = Player.Position;
+        if (meters > 9f && now < threatenUntil && profile.Boldness < .56f &&
+            TryCover(target, out Vector3 cover))
+            preferred = cover;
+        Set(Intent.Fight, preferred, false, meters > 9f, AimPoint(target));
+        return true;
+    }
+
+    private bool TryCover(Player threat, out Vector3 cover)
+    {
+        Vector3 position = Player.Position;
+        cover = position;
+        float best = 7 * 7;
+        foreach (var spot in Service.Map.Places(area!))
+        {
+            float square = (spot - position).sqrMagnitude;
+            if (square > best || square < .5f) continue;
+            if (!ClearLine(position + Vector3.up * .6f, spot + Vector3.up * .75f) ||
+                ClearLine(threat.Camera.position, spot + Vector3.up * 1.1f)) continue;
+            cover = spot;
+            best = square;
+        }
+        return best < 7 * 7;
+    }
+
+    private void Flee(Vector3 threat, float now)
+    {
+        if (Intent == Intent.Retreat && Goal is { } route && now < wanderAt && Vector3.Distance(Player.Position, route) > 2f)
+        {
+            Set(Intent.Retreat, route, true);
+            return;
+        }
+        FacilityMap.Passage? best = null;
+        float bestScore = float.NegativeInfinity;
+        foreach (var edge in area!.Exits)
+        {
+            if (Passable(edge) >= 70) continue;
+            float score = Vector3.Distance(edge.Across(2), threat) + Vector3.Distance(edge.To.Center, threat) * .35f;
+            if (visited.TryGetValue(edge.To, out float at) && now - at < 2f) score -= 4;
+            if (score + profile.Range(-1, 1) > bestScore) { best = edge; bestScore = score; }
+        }
+        Vector3 away = Vector3.ProjectOnPlane(Player.Position - threat, Vector3.up).normalized;
+        wanderAt = now + 1.5f;
+        Set(Intent.Retreat, best != null ? Service.Map.Anchor(best.To) : Player.Position + away * 4f, true);
+    }
+
+    private void EscapeOrLoot(float now, bool urgent, Intent intent = Intent.Escape)
+    {
+        if (area?.Room.Zone == FacilityZone.Surface)
+        {
+            WalkSurface(now, intent, evacuating: true);
+            return;
+        }
+        if (TryUpgradeCard(now)) return;
+        bool hasAccess = Carries(area!.Room.Zone == FacilityZone.LightContainment
+            ? DoorPermissionFlags.Checkpoints : DoorPermissionFlags.ExitGates);
+        bool atExit = area.Exits.Exists(edge => edge.To.Room.Zone != area.Room.Zone &&
+            !float.IsPositiveInfinity(Passable(edge)));
+        if (!(hasAccess && atExit) && (TryLoot(now, true) || TryLocker(now) || SweepForSupplies(now))) return;
+        FacilityZone desired = area!.Room.Zone switch
+        {
+            FacilityZone.LightContainment => FacilityZone.HeavyContainment,
+            FacilityZone.HeavyContainment => FacilityZone.Entrance,
+            _ => FacilityZone.Surface
+        };
+        if (!evacuating && Player.Role is (RoleTypeId.ClassD or RoleTypeId.Scientist) &&
+            (area.Room.Zone == FacilityZone.LightContainment && !Carries(DoorPermissionFlags.Checkpoints) ||
+             area.Room.Zone == FacilityZone.Entrance && !Carries(DoorPermissionFlags.ExitGates)) &&
+            !area.Exits.Exists(exit => exit.Lift != null && exit.To.Room.Zone == desired &&
+                !float.IsPositiveInfinity(Passable(exit))))
+            desired = area.Room.Zone;
+        if (!Advance(now, desired, intent, urgent || profile.Boldness > .5f))
+            Wander(now, Intent.Explore, urgent);
+    }
+
+    private void Wander(float now, Intent intent, bool run)
+    {
+        if (Intent == intent && Goal is { } point && (now < wanderAt || crossing || approachLocked) &&
+            (Player.Position - point).sqrMagnitude > 2.1f)
+        { Set(intent, point, run, !run && RoundParticipants.BlackoutActive); return; }
+
+        FacilityMap.Passage? next = null;
+        float best = float.NegativeInfinity;
+        foreach (var edge in area!.Exits)
+        {
+            float cost = Passable(edge);
+            if (cost >= 70) continue;
+            float score = profile.Range(0, 3) * profile.Curiosity - Service.Crowding(this, edge.To.Center) * 1.3f;
+            score += visited.TryGetValue(edge.To, out float at) ? Mathf.Min((now - at) * .15f, 2.4f) - 2.5f : 2f;
+            if (edge.Lift != null && Player.IsSCP) score -= 1f;
+            if (IsRecentReverse(edge, now)) score -= 7f;
+            if (score > best) { best = score; next = edge; }
+        }
+        Vector3 target = next == null || profile.Range(0, 1) < .24f * profile.Curiosity
+            ? RandomPoint(area!, now) : next.Lift != null ? next.LandingExit : next.Door != null || next.Opening != null ? next.Across(2.4f) : Service.Map.Anchor(next.To);
+        if (TryLocker(now) && next == null) return;
+        wanderAt = now + (next == null ? profile.Range(3.5f, 6.5f) : profile.Range(10f, 17f));
+        Set(intent, target, run, !run && RoundParticipants.BlackoutActive);
+    }
+
+    private Vector3 RandomPoint(FacilityMap.Area room, float now)
+    {
+        var spots = Service.Map.Places(room);
+        Vector3 best = Service.Map.Anchor(room);
+        float score = float.NegativeInfinity;
+        foreach (var spot in spots)
+        {
+            if (RecentlyFailed(spot, now) || (spot - Player.Position).sqrMagnitude < 3f) continue;
+            float value = profile.Range(0, 4) - Service.Crowding(this, spot);
+            if (Goal is { } goal && (goal - spot).sqrMagnitude < 3f) value -= 3;
+            if (value > score) (best, score) = (spot, value);
+        }
+        return best;
+    }
+
+    private void Set(Intent intent, Vector3? goal, bool run = false, bool quiet = false, Vector3? aim = null)
+    {
+        if (intent != Intent.Loot) CancelSearch();
+        Goal = goal;
+        Intent = intent;
+        sprint = run;
+        stealth = quiet;
+        keepAim = aim.HasValue;
+        if (aim.HasValue) lookGoal = aim.Value;
+    }
+}

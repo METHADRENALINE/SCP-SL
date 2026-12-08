@@ -1,0 +1,1033 @@
+using System;
+using System.Collections.Generic;
+using HarmonyLib;
+using Interactables;
+using Interactables.Interobjects;
+using ElevatorDoor = Interactables.Interobjects.ElevatorDoor;
+using Interactables.Interobjects.DoorUtils;
+using LabApi.Features.Wrappers;
+using MapGeneration;
+using Methadrenaline.Server;
+using PlayerRoles;
+using PlayerRoles.FirstPersonControl;
+using UnityEngine;
+using UnityEngine.AI;
+
+namespace Methadrenaline.Npcs;
+
+internal sealed partial class Agent
+{
+    private static readonly AccessTools.FieldRef<ElevatorChamber, Animator> CabinDoorAnimator =
+        AccessTools.FieldRefAccess<ElevatorChamber, Animator>("_doorAnimator");
+    private static readonly AccessTools.FieldRef<FpcMotor, float> DefaultStepHeight =
+        AccessTools.FieldRefAccess<FpcMotor, float>("_defaultStepOffset");
+    private readonly Dictionary<FacilityMap.Passage, float> avoid = new();
+    private readonly Dictionary<FacilityMap.Passage, DoorVariant> blockedReaders = new();
+    private readonly List<Collider> thresholdColliders = new();
+    private readonly NavMeshPath floorPath = new();
+    private readonly RoomFootpath footpath = new();
+    private readonly Vector3[] corners = new Vector3[64];
+    private FacilityMap.Passage? passage;
+    private FacilityMap.Passage? lastPassage;
+    private float lastPassageAt, boardedAt, crossUntil;
+    private float crossingLane;
+    private Vector3 steeringOrigin;
+    private FacilityMap.Area? goalArea;
+    private Vector3 routedGoal, plannedGoal, previousPosition;
+    private int corner, cornerCount;
+    private float rescanRoute, repath, stuckSince, useAfter, liftSince, nextJump, localRouteUntil;
+    private Vector3 localRouteTarget;
+    private bool walking, crossing, ridingLift, completePath, approachLocked;
+    private Vector3 spacing;
+    private Vector3? detour;
+    private Vector3 detourGoal;
+    private float detourUntil, nextDetour, doorScanAt;
+    private Vector3? failedGoal;
+    private float skipGoalUntil;
+    private DoorVariant? openThreshold;
+    private CharacterController? thresholdBody;
+    private float noisePhase, nextLedge, ledgeUntil;
+    private Vector3 landingPoint;
+    private DoorVariant? innerBarrier, obstructingDoor;
+    private float obstructionSince, lastObstruction;
+    private InteractableCollider? innerReader;
+    private float readerUntil, nextReaderScan, readerStandUntil;
+    private DoorVariant? standDoor;
+    private Vector3? readerStand;
+
+    private void ResetRoute()
+    {
+        footpath.Reset();
+        SetThreshold(null);
+        passage = null;
+        lastPassage = null;
+        lastPassageAt = boardedAt = 0;
+        goalArea = null;
+        corner = cornerCount = 0;
+        rescanRoute = repath = stuckSince = useAfter = liftSince = nextJump = localRouteUntil = 0;
+        crossing = ridingLift = completePath = approachLocked = false;
+        spacing = Vector3.zero;
+        detour = null;
+        detourUntil = nextDetour = doorScanAt = 0;
+        failedGoal = null;
+        skipGoalUntil = 0;
+        avoid.Clear();
+        blockedReaders.Clear();
+        routedGoal = plannedGoal = previousPosition = default;
+        obstructingDoor = innerBarrier = null;
+        innerReader = null;
+        nextReaderScan = readerUntil = readerStandUntil = 0;
+        standDoor = null;
+        readerStand = null;
+        walking = false;
+        nextLedge = ledgeUntil = 0;
+        noisePhase = profile.Range(0, 100);
+    }
+
+    private void RefreshRoute()
+    {
+        rescanRoute = repath = 0;
+        if (ridingLift || crossing || approachLocked) return;
+        passage = null;
+        crossing = false;
+    }
+
+    private float Passable(FacilityMap.Passage edge)
+    {
+        if (!evacuating && Time.realtimeSinceStartup < inspectLandingUntil && edge.From == inspectLanding &&
+            edge.Lift != null && lastPassage is { Lift: not null } arrived && edge.To == arrived.From)
+            return float.PositiveInfinity;
+        if (avoid.TryGetValue(edge, out float until) && until > Time.realtimeSinceStartup) return float.PositiveInfinity;
+        if (blockedReaders.TryGetValue(edge, out var barrier))
+        {
+            if (barrier && !barrier.TargetState && !DoorIsBroken(barrier) && (barrier.ActiveLocks != 0 || !HasAccess(barrier.PermissionsPolicy, barrier)))
+                return float.PositiveInfinity;
+            blockedReaders.Remove(edge);
+        }
+        string mode = RoundParticipants.Mode;
+        if (edge.From.Room.Zone != FacilityZone.LightContainment && edge.To.Room.Zone == FacilityZone.LightContainment &&
+            Service.LightZoneClosing) return float.PositiveInfinity;
+        if (edge.From.Room.Zone == FacilityZone.Surface && edge.To.Room.Zone != FacilityZone.Surface &&
+            (AlphaWarheadController.InProgress || AlphaWarheadController.Detonated)) return float.PositiveInfinity;
+        if (edge.Lift != null)
+        {
+            if (!evacuating && edge.From == area && edge.From.Room.Zone != edge.To.Room.Zone &&
+                Player.Role is (RoleTypeId.ClassD or RoleTypeId.Scientist) &&
+                (edge.From.Room.Zone == FacilityZone.LightContainment && !Carries(DoorPermissionFlags.Checkpoints) ||
+                 edge.From.Room.Zone == FacilityZone.Entrance && edge.To.Room.Zone == FacilityZone.Surface && !Carries(DoorPermissionFlags.ExitGates)))
+            {
+                var landing = (edge.LiftApproach ?? edge.Across(-1.35f)) + Vector3.up;
+                if (!ClearLine(Player.Camera.position, landing)) return float.PositiveInfinity;
+            }
+            if (edge.To.Room.Zone == FacilityZone.Surface && edge.From.Room.Zone != FacilityZone.Surface &&
+                Player.Team is Team.FoundationForces or Team.ChaosInsurgency && Intent != Intent.Escort &&
+                !AlphaWarheadController.InProgress && !returnToPanel) return float.PositiveInfinity;
+            if (mode == "hideandseek" && !RoundParticipants.AllowsHuntElevator(edge.Lift.AssignedGroup) || (RoundParticipants.IsCarrier(Player) &&
+                (edge.From.Room.Zone == FacilityZone.Surface || edge.To.Room.Zone == FacilityZone.Surface)))
+                return float.PositiveInfinity;
+            return edge.Lift.DynamicAdminLock || edge.Door?.ActiveLocks != 0 || edge.Destination?.ActiveLocks != 0
+                ? float.PositiveInfinity : 35;
+        }
+        if (mode == "hideandseek" && edge.From.Room.Zone != edge.To.Room.Zone) return float.PositiveInfinity;
+        if (edge.Door is { } door && door && !door.TargetState && !DoorIsBroken(door))
+        {
+            var panel = Service.Map.ReaderFor(door);
+            if (!CanForceDoor(door) && !CanPhaseDoor(door) && (door.ActiveLocks != 0 || panel.ActiveLocks != 0 ||
+                !HasAccess(panel.PermissionsPolicy, panel))) return float.PositiveInfinity;
+        }
+        float threatCost = 0;
+        if (Intent is Intent.Retreat or Intent.Escape && forgetAt > Time.realtimeSinceStartup &&
+            (memory - edge.Entrance).sqrMagnitude < 49f) threatCost = 13f;
+        return Mathf.Clamp(Vector3.Distance(edge.From.Center, edge.To.Center) * .35f, 4f, 20f) + threatCost;
+    }
+
+    private void UpdateRoute(float now)
+    {
+        walking = false;
+        steeringOrigin = Player.Position;
+        if (openThreshold is ElevatorDoor && (passage?.Lift is not { IsReadyForUserInput: true } currentLift ||
+            currentLift.DestinationDoor != openThreshold || openThreshold.GetExactState() <= .75f))
+            SetThreshold(null);
+        if (passage?.Lift != null && (ridingLift || Intent is not (Intent.Fight or Intent.Retreat) &&
+            approachLocked))
+        {
+            TraverseLift(passage, now);
+            return;
+        }
+        if (crossing && passage is { } step)
+        {
+            var open = step.Door;
+            Vector3 far = step.Across(2.4f);
+            if (now >= crossUntil) { RejectPassage(step, now); return; }
+            if (open && open!.GetExactState() < .72f && !DoorIsBroken(open) && !CanPhaseDoor(open)) crossing = false;
+            else if (area != step.To || Vector3.Dot(Flat(Player.Position - step.Entrance),
+                (far - step.Entrance).normalized) < 1.65f)
+            {
+                if (open && open!.TargetState && open.GetExactState() >= .96f) SetThreshold(open);
+                Vector3 across = (far - step.Entrance).normalized;
+                Vector3 side = Vector3.Cross(Vector3.up, across);
+                if (crossingLane == 0f && stuckSince > 0 && now - stuckSince > .6f)
+                {
+                    float lane = profile.Bias >= 0 ? .34f : -.34f;
+                    foreach (int sign in LaneSides)
+                    {
+                        Vector3 offset = side * (lane * sign);
+                        Vector3 threshold = step.Entrance + offset + across * .4f;
+                        if (!CanWalkDirect(Player.Position, threshold, false, open)) continue;
+                        crossingLane = lane * sign;
+                        break;
+                    }
+                }
+                Vector3 aim = crossingLane != 0f && Vector3.Dot(Player.Position - step.Entrance, across) < .1f
+                    ? step.Entrance + across * .85f : far;
+                WalkToward(aim + side * crossingLane, now, ignoredDoor: open);
+                return;
+            }
+            else
+            {
+                SetThreshold(null);
+                RememberPassage(step, now);
+                if (travel == step) travel = null;
+                if (departure == step) departure = null;
+                passage = null;
+                crossing = false;
+                Goal = null;
+                rescanRoute = repath = stuckSince = 0;
+                return;
+            }
+        }
+        if (Goal is not { } target) { stuckSince = 0; return; }
+        if (area == null) return;
+
+        if (now >= rescanRoute || (plannedGoal - target).sqrMagnitude > 9)
+        {
+            plannedGoal = target;
+            rescanRoute = now + profile.Range(.64f, .95f);
+            var found = Service.Map.At(target + Vector3.up * .32f) ?? Service.Map.At(target);
+            FacilityMap.Passage? next = null;
+            if (found != null && found != area)
+            {
+                next = found == goalArea && passage?.From == area && !float.IsPositiveInfinity(Passable(passage))
+                    ? passage : Service.Map.Route(area, found, RoutingCost);
+            }
+            if (passage != next || found != goalArea)
+            {
+                useAfter = stuckSince = 0;
+                liftSince = now;
+                crossing = false;
+                approachLocked = false;
+                repath = 0;
+            }
+            passage = next;
+            goalArea = found;
+        }
+
+        if (passage is { Lift: not null } lift)
+        {
+            if (Flat(Player.Position - lift.Entrance).sqrMagnitude < 12f &&
+                Mathf.Abs(Player.Position.y - lift.Entrance.y) < 2.4f)
+                approachLocked = true;
+            TraverseLift(lift, now);
+            return;
+        }
+
+        if (passage?.Door is { } door && door)
+        {
+            Vector3 near = passage.Across(-1.25f);
+            bool phasing = CanPhaseDoor(door);
+            var reader = Service.Map.ReaderFor(door);
+            bool checkpoint = reader is Interactables.Interobjects.CheckpointDoor;
+            if (Flat(Player.Position - passage.Entrance).sqrMagnitude < (checkpoint ? 100f : 36f) &&
+                Mathf.Abs(Player.Position.y - near.y) < 2.4f && now >= useAfter && !door.TargetState)
+            {
+                useAfter = now + .35f;
+                if (TryOpen(door, now) || TryScpDoor(door, now)) stuckSince = 0;
+            }
+            bool openEnough = door.GetExactState() > .78f || DoorIsBroken(door) || phasing;
+            Vector3 normal = (passage.Entrance - near).normalized;
+            Vector3 offset = Flat(Player.Position - passage.Entrance);
+            float depth = Vector3.Dot(offset, normal);
+            bool aligned = (offset - normal * depth).sqrMagnitude < .55f;
+            crossing = openEnough && aligned && offset.sqrMagnitude < 8f &&
+                Mathf.Abs(Player.Position.y - near.y) < 2.4f;
+            target = crossing ? passage.Across(2.4f) : openEnough && depth > -1.25f ? passage.Entrance : near;
+            if (!openEnough && Flat(Player.Position - near).sqrMagnitude < (checkpoint ? 100f : 36f) &&
+                Mathf.Abs(Player.Position.y - near.y) < 2f && ReaderApproach(door, now) is { } stand) target = stand;
+            if (crossing)
+            {
+                CommitCrossing(now);
+                WalkToward(target, now, ignoredDoor: door);
+                return;
+            }
+            if (!crossing && Flat(Player.Position - target).sqrMagnitude < .32f)
+            {
+                if (stuckSince == 0) stuckSince = now;
+                if (now - stuckSince > (checkpoint ? 9f : 4f)) RejectPassage(passage, now);
+                return;
+            }
+        }
+        else if (passage is { } gap)
+        {
+            target = gap.Opening == null ? Service.Map.Anchor(gap.To) : gap.Across(2.4f);
+            if (gap.Opening != null && (Player.Position - gap.Entrance).sqrMagnitude < 8f) CommitCrossing(now);
+        }
+
+        if (passage == null && goalArea != null && goalArea != area)
+        {
+            ForgetGoal(target, now);
+            return;
+        }
+        WalkToward(target, now);
+    }
+
+    private void CommitCrossing(float now)
+    {
+        crossing = true;
+        crossUntil = now + 5f;
+        crossingLane = 0;
+        detour = null;
+        corner = cornerCount = 0;
+        footpath.Reset();
+    }
+
+    private void RememberPassage(FacilityMap.Passage edge, float now)
+    {
+        if (edge.Lift == null && now - lastPassageAt < 4f && IsRecentReverse(edge, now)) Service.RecordQuickDoorReturn();
+        lastPassage = edge;
+        lastPassageAt = now;
+    }
+
+    private bool IsRecentReverse(FacilityMap.Passage edge, float now) =>
+        lastPassage is { } last && last.To == edge.From && last.From == edge.To && now - lastPassageAt < (last.Lift == null ? 12f : 50f);
+
+    private float RememberedCost(FacilityMap.Passage edge) => KnowsPassage(edge) ? Passable(edge) : float.PositiveInfinity;
+
+    private float RoutingCost(FacilityMap.Passage edge) => (KnowsPassage(edge) || edge.From == area ? Passable(edge) : float.PositiveInfinity) +
+        (IsRecentReverse(edge, Time.realtimeSinceStartup) ? 25f : 0f);
+
+    private void TraverseLift(FacilityMap.Passage edge, float now)
+    {
+        if (edge.Lift is not { } lift || edge.Door is not ElevatorDoor door || edge.Destination is not { } exit) return;
+        Vector3 position = Player.Position;
+        bool aboard = lift.WorldspaceBounds.Contains(position);
+        Vector3 opening = door.transform.position;
+        Vector3 center = lift.WorldspaceBounds.Bounds.center;
+        Vector3 inward = Flat(center - opening).normalized;
+        float depth = Vector3.Dot(Flat(position - opening), inward);
+        float safeDepth = Mathf.Min(1.25f, Flat(center - opening).magnitude * .8f);
+        bool safelyInside = aboard && lift.DestinationDoor == door && depth >= safeDepth;
+        if (safelyInside && !ridingLift)
+        {
+            ridingLift = true;
+            boardedAt = now;
+            liftSince = now;
+            stuckSince = repath = 0;
+        }
+        if (now - liftSince > (ridingLift ? 35f : 65f))
+        {
+            RejectPassage(edge, now);
+            return;
+        }
+
+        if (ridingLift)
+        {
+            if (lift.DestinationDoor == exit && lift.IsReadyForUserInput && exit.GetExactState() > .75f)
+            {
+                Vector3 landing = edge.LandingExit;
+                Vector3 outward = Flat(landing - exit.transform.position).normalized;
+                if (Vector3.Dot(Flat(position - exit.transform.position), outward) > 1.25f &&
+                    Mathf.Abs(position.y - exit.transform.position.y) < 2.5f)
+                {
+                    SetThreshold(null);
+                    EnterRoom(edge.From, edge.To, now);
+                    RememberPassage(edge, now);
+                    ridingLift = approachLocked = false;
+                    travel = departure = null;
+                    leaveAfter = now + 10f;
+                    if (Player.IsHuman && edge.From.Room == edge.To.Room && !evacuating)
+                    {
+                        inspectLanding = edge.To;
+                        inspectLandingUntil = now + 12f;
+                        lastSweep.Remove(edge.To);
+                        leaveAfter = inspectLandingUntil;
+                    }
+                    Goal = null;
+                    passage = null;
+                    rescanRoute = repath = stuckSince = 0;
+                    return;
+                }
+                SetThreshold(exit);
+                Vector3 offset = Flat(position - exit.transform.position);
+                float along = Vector3.Dot(offset, outward);
+                Vector3 lateral = offset - outward * along;
+                Vector3 waypoint = along < -.55f && lateral.sqrMagnitude > .32f
+                    ? exit.transform.position - outward * Mathf.Max(.65f, -along)
+                    : landing;
+                WalkToward(waypoint, now, liftThreshold: true, ignoredDoor: exit);
+                return;
+            }
+            if (!safelyInside && lift.IsReadyForUserInput && lift.DestinationDoor == door)
+            {
+                ridingLift = false;
+                return;
+            }
+            if (aboard && lift.DestinationDoor != exit && lift.IsReadyForUserInput && LiftButton(lift, null) is { } inside &&
+                !CanReachLiftPanel(inside))
+            {
+                Vector3 panelStand = inside.transform.position + inward * Mathf.Max(0f,
+                    safeDepth + .15f - Vector3.Dot(inside.transform.position - opening, inward));
+                panelStand.y = opening.y;
+                WalkToward(panelStand, now, liftThreshold: true, ignoredDoor: door);
+                return;
+            }
+            if (aboard && lift.DestinationDoor != exit && lift.IsReadyForUserInput &&
+                now >= useAfter && now >= boardedAt + 1.8f && Service.CanDepartLift(lift, now - boardedAt))
+            {
+                var panel = LiftButton(lift, null);
+                useAfter = now + .85f;
+                if (CanReachLiftPanel(panel))
+                {
+                    lift.ServerInteract(Player.ReferenceHub, panel!.ColliderId);
+                    Service.RecordInteraction();
+                }
+            }
+            return;
+        }
+
+        Vector3 outside = edge.LiftApproach ?? edge.Across(-1.35f);
+        if (lift.DestinationDoor != door || !lift.IsReadyForUserInput)
+        {
+            var panel = LiftButton(lift, door);
+            bool reachable = CanReachLiftPanel(panel);
+            if (reachable && now >= useAfter && lift.IsReadyForUserInput &&
+                Service.CanCallLift(lift, now))
+            {
+                useAfter = now + .8f;
+                door.ServerInteract(Player.ReferenceHub, panel!.ColliderId);
+                if (!lift.IsReadyForUserInput)
+                {
+                    Service.HoldLift(lift, now);
+                    Service.RecordInteraction();
+                }
+            }
+            bool nearLanding = Flat(position - outside).sqrMagnitude < 6.25f && Mathf.Abs(position.y - outside.y) < 1.65f;
+            if (nearLanding && (reachable || lift.DestinationDoor == door) &&
+                Flat(position - outside).sqrMagnitude < 1.25f)
+            {
+                stuckSince = 0;
+                return;
+            }
+            Vector3 stand = !reachable && nearLanding && panel != null ? FindControlStand(panel, now) ?? outside : outside;
+            WalkToward(stand, now, requirePath: !nearLanding && outside.y - position.y > .4f);
+            return;
+        }
+        if (door.GetExactState() > .8f)
+        {
+            bool belowLanding = outside.y - Player.Position.y > .38f;
+            if (!aboard && (belowLanding || Flat(position - outside).sqrMagnitude > 1.7f &&
+                Flat(position - opening).sqrMagnitude > 2.8f))
+            {
+                WalkToward(outside, now, requirePath: belowLanding);
+                return;
+            }
+            SetThreshold(door);
+            Vector3 target = depth < -.65f ? opening + inward * .4f :
+                opening + inward * (safeDepth + .5f) + Vector3.Cross(Vector3.up, inward) * ((Player.PlayerId % 3) - 1) * .22f;
+            WalkToward(target, now, liftThreshold: true, ignoredDoor: door);
+        }
+        else WalkToward(outside, now);
+    }
+
+    private void SetThreshold(DoorVariant? door)
+    {
+        if (openThreshold == door) return;
+        if (thresholdBody)
+            foreach (var collider in thresholdColliders)
+                if (collider) Physics.IgnoreCollision(thresholdBody, collider, false);
+        thresholdColliders.Clear();
+        openThreshold = door;
+        thresholdBody = null;
+        if (!door || Player.RoleBase is not IFpcRole fpc) return;
+        thresholdBody = fpc.FpcModule.CharController;
+        if (!thresholdBody) return;
+        if (door is not ElevatorDoor)
+        {
+            Vector3 lane = door!.transform.position + Vector3.up;
+            foreach (var blocker in door.AllColliders)
+                if (blocker && blocker.enabled && !blocker.isTrigger &&
+                    (blocker.ClosestPoint(lane) - lane).sqrMagnitude < .16f)
+                    IgnoreThresholdCollider(blocker);
+            return;
+        }
+        foreach (var collider in door!.AllColliders)
+            IgnoreThresholdCollider(collider);
+        if (passage?.Lift is not { } chamber || !CabinDoorAnimator(chamber)) return;
+
+        Vector3 landing = door.transform.position;
+        Vector3 inward = Flat(chamber.WorldspaceBounds.Bounds.center - landing).normalized;
+        if (inward == Vector3.zero) return;
+        Vector3 side = Vector3.Cross(Vector3.up, inward);
+        foreach (var collider in CabinDoorAnimator(chamber).GetComponentsInChildren<Collider>())
+        {
+            var bounds = collider.bounds;
+            Vector3 offset = bounds.center - landing;
+            float depth = Mathf.Abs(inward.x) * bounds.size.x + Mathf.Abs(inward.z) * bounds.size.z;
+            if (bounds.size.y > 1f && depth < .55f && Mathf.Abs(Vector3.Dot(offset, side)) < 1.2f &&
+                Vector3.Dot(offset, inward) is > -.25f and < 1.45f)
+                IgnoreThresholdCollider(collider);
+        }
+    }
+
+    private void IgnoreThresholdCollider(Collider collider)
+    {
+        if (!collider || collider.isTrigger || Physics.GetIgnoreCollision(thresholdBody, collider)) return;
+        Physics.IgnoreCollision(thresholdBody, collider, true);
+        thresholdColliders.Add(collider);
+    }
+
+    private ElevatorPanel? LiftButton(ElevatorChamber lift, ElevatorDoor? landing)
+    {
+        ElevatorPanel? nearest = null;
+        float distance = float.PositiveInfinity;
+        foreach (var panel in ElevatorPanel.AllPanels)
+        {
+            if (panel.AssignedChamber != lift || panel.Target != (landing != null ? (Component)landing : lift)) continue;
+            float square = (panel.transform.position - Player.Camera.position).sqrMagnitude;
+            if (square >= distance) continue;
+            distance = square;
+            nearest = panel;
+        }
+        return nearest;
+    }
+
+    private bool CanReach(InteractableCollider? control)
+    {
+        if (control == null) return false;
+        Vector3 eye = Player.Camera.position;
+        Vector3 delta = control.transform.position - eye;
+        return delta.sqrMagnitude <= 8f && ClearLine(eye, control.transform.position - delta.normalized * .30f);
+    }
+
+    private bool CanReachLiftPanel(ElevatorPanel? panel)
+    {
+        if (panel == null) return false;
+        Vector3 delta = panel.transform.position - Player.Camera.position;
+        return delta.sqrMagnitude < 5f || CanReach(panel);
+    }
+
+    private void RejectPassage(FacilityMap.Passage edge, float now)
+    {
+        footpath.Reset();
+        detour = null;
+        SetThreshold(null);
+        avoid[edge] = now + 14f;
+        Goal = null;
+        if (travel == edge) travel = null;
+        if (departure == edge) departure = null;
+        passage = null;
+        approachLocked = false;
+        rescanRoute = repath = stuckSince = wanderAt = 0;
+        crossing = ridingLift = false;
+        walking = false;
+    }
+
+    private void WalkToward(Vector3 target, float now, bool liftThreshold = false, DoorVariant? ignoredDoor = null,
+        bool requirePath = false)
+    {
+        Vector3 position = Player.Position;
+        if (detour is { } intermediate)
+        {
+            if (!liftThreshold && !requirePath && now < detourUntil && (target - detourGoal).sqrMagnitude < 2f &&
+                Flat(position - intermediate).sqrMagnitude > .45f) target = intermediate;
+            else { detour = null; repath = 0; }
+        }
+        Vector3 flat = Flat(target - position);
+        if (!requirePath && flat.sqrMagnitude < .21f && Mathf.Abs(target.y - position.y) < 1.7f) return;
+        bool direct = !requirePath && flat.sqrMagnitude < 14f && CanWalkDirect(position, target, liftThreshold, ignoredDoor);
+        bool localPathReady = !liftThreshold && footpath.HasPathTo(target);
+        bool localRecovery = now < localRouteUntil && (target - localRouteTarget).sqrMagnitude <= 1.7f;
+        if (!direct && !localRecovery && !localPathReady && (now >= repath && corner >= cornerCount || (target - routedGoal).sqrMagnitude > 1.7f))
+        {
+            routedGoal = target;
+            repath = now + profile.Range(.52f, .8f);
+            RebuildPath(position, target, liftThreshold);
+        }
+
+        while (corner < cornerCount && Flat(corners[corner] - position).sqrMagnitude < .22f &&
+            Mathf.Abs(corners[corner].y - position.y) < 1.55f) corner++;
+        Vector3? floorStep = null;
+        if (!direct && (localPathReady || corner >= cornerCount) &&
+            !liftThreshold && Flat(target - position).sqrMagnitude > .45f)
+        {
+            if (footpath.Next(position, target, now, out var next, out bool searching)) floorStep = next;
+            else if (searching && corner >= cornerCount) { stuckSince = 0; return; }
+        }
+        if (!direct && !floorStep.HasValue && corner >= cornerCount && (requirePath || !CanWalkDirect(position, target, liftThreshold, ignoredDoor)))
+        {
+            if (!liftThreshold && !completePath && TryDescend(position, target, now)) return;
+            if (TryDoorInWay(position, target, now)) return;
+            if (!liftThreshold && ignoredDoor == null && Player.IsHuman)
+            {
+                Vector3 stand = target;
+                if (HandleInternalReader(target, now, ref stand)) return;
+                if (stand != target && CanWalkDirect(position, stand, false, null))
+                { steeringGoal = stand; walking = true; return; }
+            }
+            if (!crossing && !liftThreshold && !requirePath && TryDetour(position, target, now)) return;
+            if (stuckSince == 0) stuckSince = now;
+            if (now - stuckSince > 2.7f)
+            {
+                if (passage is { } blocked) RejectPassage(blocked, now);
+                else ForgetGoal(target, now);
+            }
+            return;
+        }
+        Vector3 waypoint = floorStep ?? (!direct && corner < cornerCount ? corners[corner] : target);
+        if (!liftThreshold && now >= useAfter && TryDoorInWay(position, waypoint, now)) return;
+        if (!direct && !completePath && corner < cornerCount && corner == cornerCount - 1 &&
+            Flat(waypoint - position).sqrMagnitude < .42f && TryDoorInWay(position, target, now)) return;
+        if (Mathf.Abs(waypoint.y - position.y) > 3.4f && !liftThreshold && corner >= cornerCount && !floorStep.HasValue &&
+            RoundParticipants.Mode != "hideandseek")
+        {
+            if (TryDetour(position, target, now)) return;
+            if (stuckSince == 0) stuckSince = now;
+            if (now - stuckSince > 2.7f && passage is { } blocked) RejectPassage(blocked, now);
+            return;
+        }
+        if (!RoundParticipants.BlackoutActive && area?.Tesla is { InProgress: true } tesla &&
+            TeslaAhead(tesla, position, waypoint))
+        {
+            stuckSince = 0;
+            return;
+        }
+        steeringGoal = waypoint;
+        walking = true;
+
+        if (Mathf.Abs(now - lastProgress) > .62f)
+        {
+            if (Flat(position - previousPosition).sqrMagnitude > .32f)
+            {
+                stuckSince = 0;
+                Service.RecordMove();
+            }
+            else if (stuckSince == 0) stuckSince = now;
+            lastProgress = now;
+            previousPosition = position;
+        }
+        if (stuckSince == 0) return;
+        if (now - stuckSince > 2.7f)
+        {
+            if (!liftThreshold && !localRecovery && corner < cornerCount)
+            {
+                corner = cornerCount = 0;
+                completePath = false;
+                localRouteTarget = target;
+                localRouteUntil = now + 9f;
+                footpath.Reset();
+                stuckSince = 0;
+                return;
+            }
+            if (!crossing && !liftThreshold && !requirePath && TryDetour(position, target, now)) return;
+            if (passage is { } blocked) RejectPassage(blocked, now);
+            else ForgetGoal(target, now);
+        }
+        else if (now - stuckSince > .8f && now >= nextJump && !stealth && Motor != null && MaySidestep(position))
+        {
+            nextJump = now + profile.Range(1.6f, 2.5f);
+            if (Player.RoleBase is IFpcRole fpc && fpc.FpcModule.IsGrounded &&
+                Motor.JumpController != null && Flat(steeringGoal - position).sqrMagnitude > 2)
+                Motor.JumpController.WantsToJump = true;
+        }
+    }
+
+    private bool MaySidestep(Vector3 position) => !ridingLift && openThreshold == null &&
+        (passage == null || Flat(passage.Entrance - position).sqrMagnitude > 9f);
+
+    internal bool UsingLift(ElevatorChamber lift) =>
+        passage?.Lift == lift && (ridingLift || approachLocked && passage.Door == lift.DestinationDoor &&
+            (Player.Position - passage.Entrance).sqrMagnitude < 7f);
+
+    internal bool ExitingLift(ElevatorChamber lift) =>
+        ridingLift && passage?.Lift == lift && passage.Destination == lift.DestinationDoor;
+
+    internal bool InLiftDoorway(ElevatorChamber lift) =>
+        !ridingLift && openThreshold != null && openThreshold == lift.DestinationDoor &&
+        passage?.Lift == lift && Flat(Player.Position - openThreshold.transform.position).sqrMagnitude < 2.25f;
+
+    private void CheckSpacing()
+    {
+        spacing = Vector3.zero;
+        if (Player.IsDisarmed || openThreshold != null || crossing) return;
+        Vector3 position = Player.Position;
+        float margin = RoundParticipants.Mode == "hideandseek" && !RoundParticipants.IsHunter(Player) ? .32f : .82f;
+        float nearest = margin * margin;
+        foreach (var other in Service.Scene)
+        {
+            if (other == Player || !other.IsAlive || other.RoleBase is not IFpcRole) continue;
+            Vector3 offset = position - other.Position;
+            if (Mathf.Abs(offset.y) > 1.05f) continue;
+            Vector3 away = Flat(offset);
+            float distance = away.sqrMagnitude;
+            if (distance >= nearest) continue;
+            nearest = distance;
+            if (distance < .012f)
+            {
+                int pair = Math.Min(Player.PlayerId, other.PlayerId);
+                away = Quaternion.Euler(0, pair * 137.5f, 0) * Vector3.forward *
+                    (Player.PlayerId < other.PlayerId ? -1f : 1f);
+            }
+            spacing = away.normalized;
+        }
+        if (spacing == Vector3.zero) return;
+        float stride = margin * .95f;
+        if (CanWalkDirect(position, position + spacing * stride, false, null)) return;
+        Vector3 side = Quaternion.Euler(0, 60f * profile.Bias, 0) * spacing;
+        if (CanWalkDirect(position, position + side * stride, false, null)) { spacing = side; return; }
+        side = Quaternion.Euler(0, -120f * profile.Bias, 0) * side;
+        spacing = CanWalkDirect(position, position + side * stride, false, null) ? side : Vector3.zero;
+    }
+
+    private void ForgetGoal(Vector3 target, float now)
+    {
+        if (Intent == Intent.Loot)
+        {
+            if (supplies is { IsDestroyed: false }) ignoredLoot[supplies.Serial] = now + 10f;
+            supplies = null;
+            storage = null;
+            CancelSearch();
+        }
+        failedGoal = target;
+        skipGoalUntil = now + 7f;
+        Goal = null;
+        wanderAt = repath = stuckSince = rescanRoute = 0;
+    }
+
+    private bool RecentlyFailed(Vector3 target, float now) =>
+        now < skipGoalUntil && failedGoal is { } blocked && (blocked - target).sqrMagnitude < 2.25f;
+
+    private static bool TeslaAhead(TeslaGate gate, Vector3 position, Vector3 target)
+    {
+        Vector3 delta = Flat(target - position);
+        Vector3 offset = Flat(gate.transform.position - position);
+        float advance = Vector3.Dot(offset, delta.normalized);
+        return advance > 1.65f && advance < Mathf.Min(6f, delta.magnitude + 1f) &&
+            (offset - delta.normalized * advance).sqrMagnitude < 4f;
+    }
+
+    private bool CanWalkDirect(Vector3 from, Vector3 to, bool liftThreshold, DoorVariant? ignoredDoor)
+    {
+        Vector3 delta = Flat(to - from);
+        float distance = delta.magnitude;
+        if (distance < .02f) return false;
+        float rise = to.y - from.y;
+        if (liftThreshold)
+        {
+            if (rise > 2.2f || rise < -3.35f ||
+                rise < -2.2f && !FacilityMap.Floor(to, out _, 1.8f)) return false;
+        }
+        else if (Mathf.Abs(rise) > 1.65f) return false;
+        if (Physics.SphereCast(from + Vector3.up * .28f, .22f, delta / distance, out var hit,
+            Mathf.Min(liftThreshold ? 3f : 5f, distance), FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
+            (ignoredDoor == null || ignoredDoor != hit.collider.GetComponentInParent<DoorVariant>() &&
+                !thresholdColliders.Contains(hit.collider))) return false;
+        if (liftThreshold) return true;
+        float ahead = Mathf.Min(distance, 4f);
+        int samples = Mathf.CeilToInt(ahead / .75f);
+        float lastFloor = 0f;
+        for (int i = 1; i <= samples; i++)
+        {
+            Vector3 point = from + delta * (ahead / distance * i / samples);
+            if (!FacilityMap.Floor(point, out var floor, 2.65f) ||
+                i > 1 && Mathf.Abs(floor.y - lastFloor) > .6f) return false;
+            lastFloor = floor.y;
+        }
+        return true;
+    }
+
+    private bool TryDoorInWay(Vector3 position, Vector3 target, float now)
+    {
+        if (now < useAfter || now < doorScanAt) return false;
+        doorScanAt = now + .15f;
+        Vector3 offset = Flat(target - position);
+        if (offset.sqrMagnitude < .05f) return false;
+        Vector3 direction = offset.normalized;
+        DoorVariant? door = null;
+        if (Physics.SphereCast(position + Vector3.up * .28f, .20f, direction, out var hit,
+            Mathf.Min(2.5f, offset.magnitude + .35f), FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore))
+            door = hit.collider.GetComponentInParent<DoorVariant>();
+        if (!door && area != null)
+            foreach (var inner in area.InternalDoors)
+            {
+                if (!inner || inner.TargetState) continue;
+                Vector3 delta = inner.transform.position - position;
+                float ahead = Vector3.Dot(delta, direction);
+                if (Mathf.Abs(delta.y) > 1.65f || ahead < 0 || ahead > Mathf.Min(1.8f, offset.magnitude + .35f) ||
+                    (Flat(delta) - direction * ahead).sqrMagnitude > .5f) continue;
+                door = inner;
+                break;
+            }
+        if (!door || door is ElevatorDoor || door!.TargetState || DoorIsBroken(door)) return false;
+        if (Player.IsHuman && (door.ActiveLocks != 0 || !HasAccess(door.PermissionsPolicy, door)))
+        {
+            if (passage is { } blocked)
+            {
+                blockedReaders[blocked] = door;
+                RejectPassage(blocked, now);
+            }
+            else
+            {
+                searchCorner = null;
+                if (Goal is { } goal) ForgetGoal(goal, now);
+            }
+            return true;
+        }
+        useAfter = now + .36f;
+        if (TryOpen(door, now) || TryScpDoor(door, now))
+        {
+            obstructingDoor = null;
+            return true;
+        }
+        if (!Player.IsHuman) return false;
+        if (obstructingDoor != door || now - lastObstruction > 1.5f) { obstructingDoor = door; obstructionSince = now; }
+        lastObstruction = now;
+        if (now - obstructionSince > 4f)
+        {
+            obstructingDoor = null;
+            if (passage is { } blocked) RejectPassage(blocked, now);
+            else if (Goal is { } goal) ForgetGoal(goal, now);
+            return true;
+        }
+        if (ReaderApproach(door, now) is { } stand && CanWalkDirect(position, stand, false, null))
+        {
+            steeringGoal = stand;
+            walking = true;
+        }
+        return true;
+    }
+
+    private bool TryDetour(Vector3 position, Vector3 destination, float now)
+    {
+        if (area == null || detour.HasValue || now < nextDetour) return false;
+        nextDetour = now + 1.2f;
+        float best = float.PositiveInfinity;
+        foreach (var spot in Service.Map.Places(area))
+        {
+            float step = Flat(spot - position).sqrMagnitude;
+            if (step < 1.5f || step > 22f || !CanWalkDirect(position, spot, false, null)) continue;
+            float score = Flat(spot - destination).magnitude + Mathf.Sqrt(step) * .25f;
+            if (score >= best) continue;
+            best = score;
+            detour = spot;
+        }
+        if (!detour.HasValue)
+        {
+            var forward = Flat(destination - position).normalized;
+            for (int i = 0; i < 8; i++)
+            {
+                float angle = (i % 2 == 0 ? 1 : -1) * ((i + 1) / 2) * 45f;
+                Vector3 step = Quaternion.Euler(0, angle * (profile.Bias < 0 ? -1 : 1), 0) * forward * 1.75f;
+                if (!FacilityMap.StandingFloor(position + step, out var floor, 3f) ||
+                    !CanWalkDirect(position, floor, false, null) || Service.Map.At(floor + Vector3.up) != area) continue;
+                detour = floor;
+                break;
+            }
+        }
+        if (!detour.HasValue) return false;
+        detourGoal = destination;
+        detourUntil = now + 2.5f;
+        repath = stuckSince = 0;
+        return true;
+    }
+
+    private bool HandleInternalReader(Vector3 destination, float now, ref Vector3 waypoint)
+    {
+        if (innerBarrier == null || innerBarrier.TargetState || innerReader == null || now >= readerUntil)
+        {
+            innerBarrier = null;
+            innerReader = null;
+            if (area == null || now < nextReaderScan) return false;
+            nextReaderScan = now + .7f;
+            float best = float.PositiveInfinity;
+            foreach (var door in area.InternalDoors)
+            {
+                if (!door || door.TargetState || door.ActiveLocks != 0 || DoorIsBroken(door) || !HasAccess(door.PermissionsPolicy, door) ||
+                    !InteractableCollider.AllInstances.TryGetValue(door, out var controls)) continue;
+                foreach (var reader in controls.Values)
+                {
+                    var point = reader.transform.position;
+                    var offset = point - Player.Camera.position;
+                    float distance = offset.sqrMagnitude;
+                    if (distance > 144f || Mathf.Abs(offset.y) > 3f ||
+                        !ClearLine(Player.Camera.position, point - offset.normalized * .45f)) continue;
+                    float score = Mathf.Sqrt(distance) + Flat(point - destination).magnitude * .4f;
+                    if (score >= best) continue;
+                    (innerBarrier, innerReader, best) = (door, reader, score);
+                }
+            }
+            if (innerBarrier == null) return false;
+            readerUntil = now + 7f;
+        }
+        if (CanReach(innerReader))
+        {
+            if (now >= useAfter)
+            {
+                useAfter = now + .4f;
+                TryOpen(innerBarrier, now);
+            }
+            return true;
+        }
+        if (FindControlStand(innerReader!, now) is { } stand) waypoint = stand;
+        return false;
+    }
+
+    private Vector3? ReaderApproach(DoorVariant door, float now)
+    {
+        door = Service.Map.ReaderFor(door);
+        if (!InteractableCollider.AllInstances.TryGetValue(door, out var controls)) return null;
+        foreach (var control in controls.Values)
+            if (CanReach(control)) return null;
+        if (standDoor == door && now < readerStandUntil) return readerStand;
+        standDoor = door;
+        readerStandUntil = now + 1f;
+        readerStand = null;
+        float best = float.PositiveInfinity;
+        foreach (var control in controls.Values)
+        {
+            if (FindControlStand(control, now) is not { } floor) continue;
+            var side = Service.Map.At(floor + Vector3.up);
+            if (side != area) continue;
+            float distance = (Player.Position - floor).sqrMagnitude;
+            if (distance >= best) continue;
+            best = distance;
+            readerStand = floor;
+        }
+        return readerStand;
+    }
+
+    private bool TryDescend(Vector3 position, Vector3 target, float now)
+    {
+        if (now < ledgeUntil && Flat(position - landingPoint).sqrMagnitude > .2f && target.y < position.y - 1.3f)
+        {
+            steeringGoal = landingPoint;
+            walking = true;
+            return true;
+        }
+        if (now < nextLedge || target.y > position.y - 2.2f || !FacilityMap.Floor(position, out var origin)) return false;
+        nextLedge = now + 1.4f;
+        float best = float.PositiveInfinity;
+        for (int i = 0; i < 16; i++)
+        {
+            Vector3 direction = Quaternion.Euler(0, i * 22.5f, 0) * Vector3.forward;
+            for (int reach = 2; reach <= 6; reach += 2)
+            {
+                Vector3 end = origin + direction * reach;
+                if (!FacilityMap.StandingFloor(end, out var floor, 4.1f) || origin.y - floor.y is < .6f or > 3.2f ||
+                    Mathf.Abs(floor.y - target.y) >= Mathf.Abs(origin.y - target.y) ||
+                    !FloorMesh(floor + Vector3.up, out var mesh) || Service.Map.At(floor + Vector3.up) != area) continue;
+                if (Physics.SphereCast(origin + Vector3.up * .88f, .24f, direction, out _, reach,
+                    FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore)) break;
+                float score = Vector3.Distance(floor, target) + reach * .25f + Mathf.Abs(mesh.position.y - target.y);
+                if (score < best) (landingPoint, best) = (floor, score);
+                break;
+            }
+        }
+        if (float.IsPositiveInfinity(best)) return false;
+        ledgeUntil = now + 2.3f;
+        steeringGoal = landingPoint;
+        walking = true;
+        return true;
+    }
+
+    private static bool FloorMesh(Vector3 position, out NavMeshHit hit)
+    {
+        if (FacilityMap.Floor(position, out var floor, 3.3f))
+            return NavMesh.SamplePosition(floor + Vector3.up * .12f, out hit, 1.65f, NavMesh.AllAreas) &&
+                Mathf.Abs(hit.position.y - floor.y) < .7f;
+        return NavMesh.SamplePosition(position, out hit, 1.1f, NavMesh.AllAreas);
+    }
+
+    private void RebuildPath(Vector3 position, Vector3 target, bool liftThreshold)
+    {
+        corner = cornerCount = 0;
+        completePath = false;
+        if (liftThreshold || Service.Map.MeshCount == 0 ||
+            !FloorMesh(position, out var from) || !FloorMesh(target, out var to) ||
+            !NavMesh.CalculatePath(from.position, to.position, NavMesh.AllAreas, floorPath) ||
+            floorPath.status == NavMeshPathStatus.PathInvalid) return;
+        completePath = floorPath.status == NavMeshPathStatus.PathComplete &&
+            (to.position - target).sqrMagnitude < 2.56f;
+        cornerCount = floorPath.GetCornersNonAlloc(corners);
+        if (cornerCount < 2 || !completePath && Flat(corners[cornerCount - 1] - position).sqrMagnitude < 2f)
+            cornerCount = 0;
+        else corner = 1;
+    }
+
+    internal void Step(float now)
+    {
+        if (Motor == null || Player.RoleBase is not IFpcRole fpc || !fpc.FpcModule.ModuleReady) return;
+        if (openThreshold != null && openThreshold is not ElevatorDoor &&
+            (!crossing || openThreshold != passage?.Door || !openThreshold.TargetState))
+            SetThreshold(null);
+        var module = fpc.FpcModule;
+        Vector3 targetDir = walking ? Flat(steeringGoal - Player.Position) : Vector3.zero;
+        if (Vector3.Dot(targetDir, Flat(steeringGoal - steeringOrigin)) <= 0f)
+            targetDir = Vector3.zero;
+        Vector3 forward = targetDir.sqrMagnitude > .065f ? targetDir.normalized : Vector3.zero;
+        bool combat = Intent == Intent.Fight && visibleEnemy != null;
+        Gait gait = profile.Sample(now, combat, sprint, stealth);
+        float dt = Mathf.Clamp(Time.fixedDeltaTime, .01f, .04f);
+        Vector3 dir = forward;
+        if (walking && forward != Vector3.zero && passage == null && goalArea == area &&
+            (steeringGoal - Player.Position).sqrMagnitude > 2.5f)
+        {
+            Vector3 right = Vector3.Cross(Vector3.up, forward);
+            float sway = Mathf.Sin(now * 2.3f + noisePhase) * .06f;
+            dir = (forward + right * (profile.Steering + sway)).normalized;
+        }
+
+        if (passage == null && !sprint && gait == Gait.Pause && Intent is Intent.Explore or Intent.Search or Intent.Ambush) dir = Vector3.zero;
+        if (dir != Vector3.zero && stuckSince > 0 && now - stuckSince > .65f && MaySidestep(Player.Position))
+        {
+            float side = Mathf.Sin((now - stuckSince) * 2.7f) > 0 ? profile.Bias : -profile.Bias;
+            Vector3 tangent = Vector3.Cross(Vector3.up, dir) * side;
+            if (ClearLine(Player.Position, Player.Position + tangent * .75f))
+                dir = (dir * .65f + tangent * .85f).normalized;
+        }
+        if (spacing != Vector3.zero && openThreshold == null && !crossing && !ridingLift)
+            dir = dir == Vector3.zero ? spacing * .55f : (dir + spacing * .9f).normalized;
+        Input = dir == Vector3.zero ? Vector3.zero : Vector3.Lerp(Input, dir, dt * 13f);
+        module.CurrentMovementState = walking && (sprint || gait == Gait.Run) && Player.StaminaRemaining > .11f
+            ? PlayerMovementState.Sprinting : stealth && gait == Gait.Crouch ? PlayerMovementState.Crouching
+            : stealth ? PlayerMovementState.Sneaking : PlayerMovementState.Walking;
+        if (RoundParticipants.IsCarrier(Player) && !RoundParticipants.IsCarrierIsolated(Player))
+            module.CurrentMovementState = PlayerMovementState.Sprinting;
+
+        Vector3 look = keepAim ? lookGoal - Player.Camera.position : forward;
+        if (!keepAim && look.sqrMagnitude > .016f && RoundParticipants.HuntStarted && RoundParticipants.IsHunter(Player))
+            look += Vector3.down * .35f;
+        if (grenadePrimed) look = flashTarget - Player.Camera.position;
+        else if (combat && visibleEnemy is { IsAlive: true } enemy)
+        {
+            var point = AimPoint(enemy);
+            if (Player.IsHuman && Intent == Intent.Fight && !RoundParticipants.IsHunter(Player))
+            {
+                float deviation = profile.AimError * Vector3.Distance(point, Player.Camera.position) * Mathf.Deg2Rad;
+                point += Player.Camera.right * Mathf.Sin(now * 10.1f + noisePhase) * deviation +
+                    Vector3.up * Mathf.Sin(now * 4.7f + noisePhase * .3f) * deviation * .45f;
+            }
+            look = point - Player.Camera.position;
+        }
+        if (look.sqrMagnitude > .016f)
+        {
+            float goalYaw = Mathf.Atan2(look.x, look.z) * Mathf.Rad2Deg + (keepAim ? 0f : profile.Scan * (sprint ? .34f : 1f));
+            float goalPitch = Mathf.Atan2(look.y, Flat(look).magnitude) * Mathf.Rad2Deg;
+            Yaw = Mathf.MoveTowardsAngle(Yaw, goalYaw, profile.TurnSpeed * dt);
+            Pitch = Mathf.MoveTowards(Pitch, Mathf.Clamp(goalPitch, -75, 75), profile.TurnSpeed * dt * .64f);
+        }
+        FinishFlash(now);
+        if (combat) Attack(now);
+    }
+
+    private static Vector3 Flat(Vector3 value) => new(value.x, 0, value.z);
+    private static readonly int[] LaneSides = { 1, -1 };
+}

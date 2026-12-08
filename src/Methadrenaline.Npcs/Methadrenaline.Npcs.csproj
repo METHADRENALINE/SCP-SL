@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <Version>1.0.0</Version>
+    <Authors>Wechirok</Authors>
+    <ServerManagedPath Condition="'$(ServerManagedPath)' == ''">$(MSBuildThisFileDirectory)../../references/managed</ServerManagedPath>
+    <ServerDependenciesPath Condition="'$(ServerDependenciesPath)' == ''">$(MSBuildThisFileDirectory)../../references/dependencies</ServerDependenciesPath>
+    <ServerPluginsPath Condition="'$(ServerPluginsPath)' == ''">$(MSBuildThisFileDirectory)../../references/plugins</ServerPluginsPath>
+    <MethadrenalineServerAssembly Condition="'$(MethadrenalineServerAssembly)' == ''">$(MSBuildThisFileDirectory)../Methadrenaline.Server/bin/$(Configuration)/net48/Methadrenaline.Server.dll</MethadrenalineServerAssembly>
+    <NoStdLib>true</NoStdLib>
+    <DisableImplicitFrameworkReferences>true</DisableImplicitFrameworkReferences>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <FrameworkPathOverride>$(ServerManagedPath)</FrameworkPathOverride>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Methadrenaline.Server" HintPath="$(MethadrenalineServerAssembly)" Private="false" />
+    <EmbeddedResource Include="MotionCalibration.txt" />
+    <Reference Include="mscorlib;System;System.Core;netstandard;LabApi;Assembly-CSharp;Assembly-CSharp-firstpass;Mirror;CommandSystem.Core;Pooling;UnityEngine.CoreModule;UnityEngine.PhysicsModule;UnityEngine.AIModule;UnityEngine.AnimationModule">
+      <HintPath>$(ServerManagedPath)/%(Identity).dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SwiftArcade" HintPath="$(ServerPluginsPath)/SwiftArcade.dll" Private="false" />
+    <Reference Include="0Harmony" HintPath="$(ServerDependenciesPath)/0Harmony.dll" Private="false" />
+  </ItemGroup>
+</Project>

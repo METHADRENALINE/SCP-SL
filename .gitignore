@@ -10,6 +10,8 @@
 !/src/**/*.slnx
 !/src/**/LICENSE
 !/src/SecretAPI/SecretAPI.SourceGenerators/AnalyzerReleases.*.md
+!/src/Methadrenaline.Npcs/MotionCalibration.txt
+!/src/Methadrenaline.Npcs/Training/fit_motion.py
 !/src/Methadrenaline.Server/Localization/catalog.json
 !/src/Methadrenaline.Server/Map/native-cyrillic-advances.bin
 !/src/Methadrenaline.Server/Map/native-room-icons.deflate
@@ -43,6 +45,7 @@
 !/configs/game/hoster_policy.txt
 !/configs/plugins/InventoryControl/config.yml
 !/configs/plugins/InventoryControl/properties.yml
+!/configs/plugins/METHADRENALINE NPCs/config.yml
 !/configs/plugins/METHADRENALINE/config.yml
 !/configs/plugins/METHADRENALINE/properties.yml
 !/configs/plugins/ProjectMER/config.yml

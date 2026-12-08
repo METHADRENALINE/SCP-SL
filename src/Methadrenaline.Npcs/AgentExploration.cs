@@ -1,0 +1,323 @@
+using System.Collections.Generic;
+using Interactables.Interobjects.DoorUtils;
+using LabApi.Features.Wrappers;
+using MapGeneration;
+using Methadrenaline.Server;
+using PlayerRoles;
+using UnityEngine;
+
+namespace Methadrenaline.Npcs;
+
+internal sealed partial class Agent
+{
+    private readonly HashSet<FacilityMap.Passage> travelled = new();
+    private readonly Queue<FacilityMap.Area> roomsToSearch = new();
+    private readonly Dictionary<FacilityMap.Area, (FacilityMap.Passage? First, int Steps)> routes = new();
+    private FacilityMap.Passage? travel;
+    private FacilityZone travelZone;
+    private float travelUntil, travelLimit, travelClosest, nextRecall;
+    private readonly HashSet<FacilityMap.Area> knownGenerators = new();
+    private readonly HashSet<Generator> seenGenerators = new();
+    private readonly Dictionary<FacilityMap.Area, float> lastSweep = new();
+    private Vector3? searchCorner;
+    private KeycardItem? carriedMap;
+    private readonly Dictionary<ushort, bool> mapInterest = new();
+    private bool alternateGate;
+    private readonly HashSet<FacilityZone> learnedZones = new();
+    private FacilityZone? readingZone;
+    private float readingSince, nextMapEquip;
+    private float searchDeadline, inspectLandingUntil;
+    private FacilityMap.Area? inspectLanding;
+    private bool seeksWeapon, likesRefining, willArmWarhead, fightsRivalCivilians, sawComputer;
+
+    private void StartExploring()
+    {
+        travelled.Clear();
+        learnedZones.Clear();
+        carriedMap = null;
+        InterruptMapReading();
+        nextMapEquip = 0;
+        mapInterest.Clear();
+        alternateGate = random.NextDouble() < .075;
+        knownGenerators.Clear();
+        seenGenerators.Clear();
+        lastSweep.Clear();
+        inspectLanding = observed914 = null;
+        inspectLandingUntil = 0;
+        searchCorner = null;
+        surfaceVisits.Clear();
+        outdoorDoors.Clear();
+        surfaceUntil = surfaceScan = 0;
+        surfaceLandings.Clear();
+        surfaceStep = knownEvacuation = null;
+        routes.Clear();
+        roomsToSearch.Clear();
+        travel = null;
+        travelUntil = travelLimit = nextRecall = 0;
+        travelClosest = float.PositiveInfinity;
+        sawComputer = false;
+        seeksWeapon = random.NextDouble() < .43;
+        likesRefining = random.NextDouble() < .55;
+        willArmWarhead = random.NextDouble() < .25;
+        fightsRivalCivilians = random.NextDouble() < .35;
+    }
+
+    private void EnterRoom(FacilityMap.Area? previous, FacilityMap.Area here, float now)
+    {
+        visited[here] = now;
+        searchCorner = null;
+        if (previous != null && previous != here)
+        {
+            var used = passage?.From == previous && passage.To == here ? passage :
+                previous.Exits.Find(e => e.To == here && e.Lift == null);
+            if (used != null)
+            {
+                if (used.Lift == null) RememberPassage(used, now);
+                travelled.Add(used);
+                foreach (var back in here.Exits)
+                    if (back.To == previous && (used.Lift != null ? used.Lift == back.Lift : used.Door == back.Door))
+                        travelled.Add(back);
+            }
+        }
+        if (now < nextRecall || HoldingMap()) return;
+        nextRecall = now + 30f;
+        FacilityMap.Area? oldest = null;
+        float cutoff = now - 75f;
+        foreach (var room in visited)
+            if (room.Key != here && room.Key != previous && room.Value < cutoff)
+                (oldest, cutoff) = (room.Key, room.Value);
+        if (oldest == null || random.NextDouble() >= .125) return;
+        visited.Remove(oldest);
+        knownGenerators.Remove(oldest);
+        seenGenerators.RemoveWhere(g => !g.Base || Service.Map.At(g.Base.transform.position) == oldest);
+        lastSweep.Remove(oldest);
+        if (observed914 == oldest) observed914 = null;
+        travelled.RemoveWhere(link => link.From == oldest || link.To == oldest);
+    }
+
+    internal void InterruptMapReading() => readingZone = null;
+
+    private bool HoldingMap() => Player.CurrentItem is { } item && RoundParticipants.IsSiteMap(item.Type, item.Serial);
+
+    private void ReadMap(FacilityMap.Area? here, float now)
+    {
+        if (here == null || here.Room.Zone is not (FacilityZone.LightContainment or FacilityZone.HeavyContainment or FacilityZone.Entrance) ||
+            learnedZones.Contains(here.Room.Zone) || !HoldingMap())
+        {
+            InterruptMapReading();
+            return;
+        }
+        if (readingZone != here.Room.Zone)
+        {
+            readingZone = here.Room.Zone;
+            readingSince = now;
+        }
+        else if (now - readingSince > 30f)
+        {
+            learnedZones.Add(here.Room.Zone);
+            InterruptMapReading();
+        }
+    }
+
+    private bool KnowsPassage(FacilityMap.Passage edge) => travelled.Contains(edge) ||
+        edge.From.Room.Zone == edge.To.Room.Zone && learnedZones.Contains(edge.From.Room.Zone);
+
+    private void ReadWhileWalking(float now)
+    {
+        if (carriedMap == null || Player.CurrentItem == carriedMap || now < nextMapEquip || area == null ||
+            learnedZones.Contains(area.Room.Zone) || area.Room.Zone is not (FacilityZone.LightContainment or FacilityZone.HeavyContainment or FacilityZone.Entrance) ||
+            Intent is not (Intent.Search or Intent.Explore or Intent.Escape or Intent.Patrol) || visibleEnemy != null ||
+            now < threatenUntil || evacuating || Player.IsDisarmed || innerBarrier != null && now < readerUntil ||
+            passage?.Door is { TargetState: false } door && (door.transform.position - Player.Position).sqrMagnitude < 16f) return;
+        Equip(carriedMap, now);
+        nextMapEquip = now + 2f;
+    }
+
+    private bool Carries(DoorPermissionFlags permission)
+    {
+        foreach (var card in cards)
+        {
+            if (card.Type == ItemType.SurfaceAccessPass && permission == DoorPermissionFlags.ExitGates) return true;
+            if ((card.Permissions & permission) == permission) return true;
+        }
+        return false;
+    }
+
+    private bool SweepForSupplies(float now)
+    {
+        if (area == null || Player.IsDisarmed) return false;
+        if (searchCorner is { } cornerGoal)
+        {
+            if (now < searchDeadline && !RecentlyFailed(cornerGoal, now) && (cornerGoal - Player.Position).sqrMagnitude > 2.6f)
+            { Set(Intent.Search, cornerGoal); return true; }
+            searchCorner = null;
+            return false;
+        }
+        bool landing = area == inspectLanding && now < inspectLandingUntil;
+        bool interested = landing || area.Room.Name switch
+        {
+            RoomName.Hcz096 => !Carries(DoorPermissionFlags.ExitGates),
+            RoomName.HczMicroHID => seeksWeapon,
+            RoomName.HczArmory or RoomName.LczArmory => seeksWeapon && FindGun() == null,
+            RoomName.HczWarhead => willArmWarhead && !sawLever,
+            RoomName.Lcz914 => !Carries(DoorPermissionFlags.Checkpoints),
+            _ => false
+        };
+        if (!interested || lastSweep.TryGetValue(area, out float last) && now - last < (landing ? 3f : 60f)) return false;
+        lastSweep[area] = now;
+        Vector3? best = null;
+        float distance = 16f * 16f;
+        foreach (var door in area.InternalDoors)
+        {
+            if (!door || door.ActiveLocks != 0 || !door.TargetState && !HasAccess(door.PermissionsPolicy, door)) continue;
+            var doorPoint = door.transform.position + Vector3.up;
+            float gap = (doorPoint - Player.Camera.position).sqrMagnitude;
+            if (gap >= distance || !InView(doorPoint - Player.Camera.position)) continue;
+            if (Physics.Linecast(Player.Camera.position, doorPoint, out var hit,
+                PlayerRoles.FirstPersonControl.FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
+                hit.collider.GetComponentInParent<DoorVariant>() != door) continue;
+            Vector3 forward = door.transform.forward;
+            if (Vector3.Dot(Player.Position - door.transform.position, forward) > 0) forward = -forward;
+            if (FacilityMap.StandingFloor(door.transform.position + forward * 2f, out var interior))
+            { best = interior; distance = gap; }
+        }
+        if (!best.HasValue)
+        {
+            foreach (var point in Service.Map.Places(area))
+            {
+                float gap = (Player.Position - point).sqrMagnitude;
+                if (gap < 9f || gap > 225f || RecentlyFailed(point, now) ||
+                    !InView(point + Vector3.up - Player.Camera.position) ||
+                    !ClearLine(Player.Camera.position, point + Vector3.up)) continue;
+                if (!best.HasValue || gap > distance) { best = point; distance = gap; }
+            }
+        }
+        if (!best.HasValue) return false;
+        travel = null;
+        searchCorner = best;
+        searchDeadline = landing ? Mathf.Min(inspectLandingUntil, now + 7f) : now + 10f;
+        leaveAfter = landing ? inspectLandingUntil : searchDeadline;
+        Set(Intent.Search, best);
+        return true;
+    }
+
+    private bool Advance(float now, FacilityZone desiredZone, Intent intent, bool run)
+    {
+        if (area == null) return false;
+        if (travel?.From == area)
+        {
+            float remaining = Vector3.Distance(Player.Position, travel.Entrance);
+            if (remaining + 1f < travelClosest)
+            {
+                travelClosest = remaining;
+                travelUntil = Mathf.Min(travelLimit, Mathf.Max(travelUntil, now + 22f));
+            }
+        }
+        if (travel?.From != area || desiredZone != travelZone || now >= travelUntil || float.IsPositiveInfinity(Passable(travel)))
+        {
+            if (travel?.From == area && now >= travelUntil) avoid[travel] = now + 14f;
+            travel = ChoosePassage(now, desiredZone, intent);
+            travelZone = desiredZone;
+            travelClosest = float.PositiveInfinity;
+            travelLimit = now + 90f;
+            travelUntil = now + (travel?.Lift != null ? 75f : 32f);
+        }
+        if (travel == null) return false;
+        if (passage != travel)
+        {
+            if (crossing || ridingLift || approachLocked) return true;
+            passage = travel;
+            repath = stuckSince = useAfter = 0;
+            liftSince = now;
+            footpath.Reset();
+        }
+        goalArea = travel.To;
+        plannedGoal = travel.Lift != null ? travel.LandingExit :
+            travel.Door != null || travel.Opening != null ? travel.Across(2.4f) : Service.Map.Anchor(travel.To);
+        Set(intent, plannedGoal, run);
+        rescanRoute = now + 1.5f;
+        return true;
+    }
+
+    private FacilityMap.Passage? ChoosePassage(float now, FacilityZone desiredZone, Intent intent)
+    {
+        var start = area!;
+        routes.Clear();
+        roomsToSearch.Clear();
+        routes[start] = (null, 0);
+        roomsToSearch.Enqueue(start);
+        bool civilian = Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist;
+        bool needsGate = civilian && !Carries(DoorPermissionFlags.ExitGates);
+        bool needsCheckpoint = civilian && !Carries(DoorPermissionFlags.Checkpoints);
+        bool wantsGun = civilian && seeksWeapon && FindGun() == null;
+        FacilityMap.Passage? best = null;
+        float highest = float.NegativeInfinity;
+        bool bestIsQuickReturn = false;
+        while (roomsToSearch.Count > 0)
+        {
+            var room = roomsToSearch.Dequeue();
+            var route = routes[room];
+            foreach (var exit in room.Exits)
+            {
+                if (avoid.TryGetValue(exit, out float until) && until > now ||
+                    float.IsPositiveInfinity(Passable(exit))) continue;
+                var next = exit.To;
+                if ((evacuating || intent == Intent.Patrol && !(willArmWarhead && room.Room.Name == RoomName.HczWarhead && !sawLever)) && exit.Lift != null && room.Room == next.Room &&
+                    room.Exits.Exists(e => e.To.Room != room.Room) && !next.Exits.Exists(e => e.To.Room != next.Room))
+                    continue;
+                var first = route.First ?? exit;
+                bool familiar = KnowsPassage(exit);
+                if (routes.ContainsKey(next)) continue;
+                if (familiar)
+                {
+                    routes[next] = (first, route.Steps + 1);
+                    roomsToSearch.Enqueue(next);
+                }
+                if (next == start || room.Room.Zone == FacilityZone.Surface && exit.Lift != null &&
+                    !surfaceLandings.Contains(exit) && !familiar) continue;
+                float score = travelled.Contains(exit) ? -6f : 7f;
+                if (visited.TryGetValue(next, out float last))
+                {
+                    float absence = now - last;
+                    score += Mathf.Clamp(absence / 12f, 0f, 5f);
+                    if (!evacuating && sawComputer && (knownGenerators.Contains(next) || next.Room.Name == RoomName.Hcz079) && absence > 15f) score += 16f;
+                    if (!evacuating && absence > 18f && (needsCheckpoint && likesRefining && cards.Count > 0 && next == observed914 ||
+                        needsGate && next.Room.Name == RoomName.Hcz096 ||
+                        wantsGun && next.Room.Name is RoomName.LczArmory or RoomName.HczArmory))
+                        score += 14f;
+                }
+                if ((familiar || room == start) && start.Room.Zone != desiredZone && next.Room.Zone == desiredZone && room.Room.Zone != desiredZone)
+                    score += evacuating ? 95f : 65f;
+                if (start.Room.Zone != desiredZone && next.Room.Zone == start.Room.Zone &&
+                    (visited.ContainsKey(next) || learnedZones.Contains(next.Room.Zone)) && LeadsToZone(next.Room.Name, desiredZone))
+                    score += evacuating ? 32f : 18f;
+                if (evacuating && exit.Lift != null && next.Room.Zone == room.Room.Zone &&
+                    room.Exits.Exists(e => e.Lift == null) && !next.Exits.Exists(e => e.Lift == null)) score -= 45f;
+                if (start.Room.Zone == desiredZone && next.Room.Zone != desiredZone) score -= 45f;
+                if (!evacuating && Player.Team is Team.FoundationForces or Team.ChaosInsurgency && !civilian && !returnToPanel &&
+                    room.Room.Zone != FacilityZone.Surface && next.Room.Zone == FacilityZone.Surface) score -= 55f;
+                if (civilian && room.Room.Zone == FacilityZone.HeavyContainment && next.Room.Zone == FacilityZone.LightContainment)
+                    score -= 22f;
+                if (intent == Intent.Patrol && room == start && room.Room.Zone == FacilityZone.Surface && exit.Lift != null &&
+                    IsAssignedGate(exit)) score += 42f;
+                if (IsRecentReverse(first, now)) score -= 25f;
+                score += profile.Range(0, 5f) - route.Steps * 3f;
+                if (room == start)
+                    score -= Mathf.Min(14f, Vector3.Distance(Player.Position, exit.Entrance) * .16f);
+                bool quickReturn = !evacuating && first.Lift == null && now - lastPassageAt < 4f && IsRecentReverse(first, now);
+                if (best == null || bestIsQuickReturn && !quickReturn || bestIsQuickReturn == quickReturn && score > highest)
+                    (best, highest, bestIsQuickReturn) = (first, score, quickReturn);
+            }
+        }
+        return best;
+    }
+
+    private static bool LeadsToZone(RoomName sign, FacilityZone zone) => zone switch
+    {
+        FacilityZone.HeavyContainment => sign is RoomName.LczCheckpointA or RoomName.LczCheckpointB or RoomName.HczCheckpointToEntranceZone,
+        FacilityZone.LightContainment => sign is RoomName.HczCheckpointA or RoomName.HczCheckpointB,
+        FacilityZone.Entrance => sign == RoomName.HczCheckpointToEntranceZone,
+        FacilityZone.Surface => sign is RoomName.EzGateA or RoomName.EzGateB,
+        _ => false
+    };
+}
