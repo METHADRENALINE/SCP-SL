@@ -137,6 +137,19 @@ internal static class ActorMovementInput
     }
 }
 
+[HarmonyPatch(typeof(FpcMotor), nameof(FpcMotor.UpdatePosition))]
+internal static class ActorLiftPassenger
+{
+    private static bool Prefix(FpcMotor __instance, ref bool __0)
+    {
+        if (!NpcService.Motors.TryGetValue(__instance, out var agent) ||
+            agent.MovingCabin(__instance.MainModule) == null) return true;
+        // The cabin waypoint moves every passenger. A separate motor step also accumulates fall speed.
+        __0 = false;
+        return false;
+    }
+}
+
 [HarmonyPatch(typeof(FpcMotor), "GetFrameMove")]
 internal static class ActorFrameMove
 {
