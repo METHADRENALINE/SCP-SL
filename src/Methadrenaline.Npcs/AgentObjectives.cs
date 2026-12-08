@@ -115,7 +115,7 @@ internal sealed partial class Agent
             return Advance(now, area.Room.Zone == FacilityZone.HeavyContainment ? FacilityZone.Entrance : FacilityZone.Surface, Intent.Objective, true);
         if (surfaceControl && !sawPanel && area.Room.Zone == FacilityZone.Surface)
         {
-            WalkSurface(now, Intent.Objective, false, lookingForPanel: true);
+            WalkSurface(now, Intent.Objective, false);
             return true;
         }
         if (!surfaceControl && (!sawLever || atSurface)) return false;

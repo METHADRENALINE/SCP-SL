@@ -34,7 +34,37 @@ internal sealed partial class Agent
         };
     }
 
-    private void WalkSurface(float now, Intent intent, bool evacuating, bool lookingForPanel = false)
+    private void ThinkSurfaceSurvivor(float now)
+    {
+        if (TryReprisal(now)) return;
+        if (Player.IsSCP)
+        {
+            if (PlanScpAbility(now)) return;
+            if (visibleEnemy != null && now >= observationStart)
+            {
+                Pursue(now, swift: true);
+                return;
+            }
+        }
+        else
+        {
+            if (TryCombat(now, allowFlight: true) || TryHeal(now)) return;
+            if (Player.Role is PlayerRoles.RoleTypeId.ClassD or PlayerRoles.RoleTypeId.Scientist)
+            {
+                WalkSurface(now, Intent.Escape, true);
+                return;
+            }
+        }
+        if (now < forgetAt && Flat(memory - Player.Position).sqrMagnitude > 3f &&
+            Service.Map.At(memory) == area)
+        {
+            Set(Intent.Search, memory, true);
+            return;
+        }
+        WalkSurface(now, Intent.Patrol, false);
+    }
+
+    private void WalkSurface(float now, Intent intent, bool evacuating, bool enterFacility = false)
     {
         Vector3 position = Player.Position;
         surfaceVisits[StreetCell(position)] = now;
@@ -58,7 +88,7 @@ internal sealed partial class Agent
         }
         if (evacuating && knownEvacuation is { } exit && !RecentlyFailed(exit, now))
         { Set(intent, exit, true); return; }
-        if (!evacuating && !lookingForPanel && surfaceLandings.Count > 0 && Advance(now, FacilityZone.Entrance, intent, true)) return;
+        if (enterFacility && surfaceLandings.Count > 0 && Advance(now, FacilityZone.Entrance, intent, true)) return;
         if (surfaceStep is { } next && now < surfaceUntil && !RecentlyFailed(next, now) && Flat(position - next).sqrMagnitude > 2f)
         { Set(intent, next, true); return; }
         float best = float.NegativeInfinity;

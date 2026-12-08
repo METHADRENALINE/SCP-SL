@@ -246,7 +246,7 @@ internal sealed partial class Agent
 
     internal void Think(float now)
     {
-        NextDecision = now + profile.Range(.135f, .24f);
+        NextDecision = now + profile.Range(.12f, .215f);
         if (now >= nextPerk)
         {
             nextPerk = now + profile.Range(1.7f, 3.2f);
@@ -255,7 +255,7 @@ internal sealed partial class Agent
         if (Player.Role == RoleTypeId.Scp079)
         {
             Intent = Intent.Support;
-            if (now >= nextSupport) { nextSupport = now + profile.Range(1.3f, 2.4f); SupportCamera(); }
+            if (now >= nextSupport) { nextSupport = now + profile.Range(1.2f, 2.2f); SupportCamera(); }
             return;
         }
         if (Player.RoleBase is not IFpcRole fpc || !fpc.FpcModule.ModuleReady) return;
@@ -309,11 +309,19 @@ internal sealed partial class Agent
             RefreshRoute();
         }
         string mode = RoundParticipants.Mode;
-        bool emergency = mode != "hideandseek" && !RoundParticipants.IsCarrier(Player) &&
-            (AlphaWarheadController.InProgress || Service.LightZoneClosing && area?.Room.Zone == FacilityZone.LightContainment);
+        bool warhead = AlphaWarheadController.InProgress;
+        bool onSurface = area?.Room.Zone == FacilityZone.Surface;
+        bool canEvacuate = mode != "hideandseek" && !RoundParticipants.IsCarrier(Player);
+        bool emergency = canEvacuate && !onSurface &&
+            (warhead && !AlphaWarheadController.Detonated || Service.LightZoneClosing && area?.Room.Zone == FacilityZone.LightContainment);
+        if (canEvacuate && warhead && onSurface && passage is { Lift: { } lift } pending &&
+            pending.From.Room.Zone == FacilityZone.Surface && pending.To.Room.Zone != FacilityZone.Surface &&
+            (!ridingLift || lift.IsReadyForUserInput && lift.DestinationDoor == pending.Door))
+            RejectPassage(pending, now);
         if (emergency != evacuating)
         {
             evacuating = emergency;
+            if (emergency) avoid.Clear();
             if (!crossing && !ridingLift && openThreshold == null)
             {
                 approachLocked = false;
@@ -348,6 +356,12 @@ internal sealed partial class Agent
 
         RefreshCards();
         Observe(now);
+        if (canEvacuate && warhead && onSurface && !(Player.IsDisarmed && Player.DisarmedBy is { IsAlive: true }))
+        {
+            ThinkSurfaceSurvivor(now);
+            UpdateRoute(now);
+            return;
+        }
         if (emergency && !(Player.IsDisarmed && Player.DisarmedBy is { IsAlive: true }))
         {
             Evacuate(now);
@@ -603,21 +617,17 @@ internal sealed partial class Agent
     private void Evacuate(float now)
     {
         var zone = area!.Room.Zone;
-        if (zone == FacilityZone.Surface)
-        {
-            if (Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist) WalkSurface(now, Intent.Escape, true);
-            else if (!TryCombat(now, allowFlight: false)) Set(Intent.Wait, null);
-            return;
-        }
         var next = zone == FacilityZone.LightContainment ? FacilityZone.HeavyContainment :
             zone == FacilityZone.HeavyContainment ? FacilityZone.Entrance : FacilityZone.Surface;
-        if (!Advance(now, next, Intent.Escape, true)) Set(Intent.Escape, null);
+        if (Advance(now, next, Intent.Escape, true)) return;
+        if (Player.IsHuman && (TryLoot(now, true) || TryLocker(now))) return;
+        Wander(now, Intent.Search, true);
     }
 
     private bool TryEnterFacility(float now)
     {
         if (area == null) return false;
-        WalkSurface(now, Intent.Patrol, evacuating: false);
+        WalkSurface(now, Intent.Patrol, evacuating: false, enterFacility: true);
         return true;
     }
 
