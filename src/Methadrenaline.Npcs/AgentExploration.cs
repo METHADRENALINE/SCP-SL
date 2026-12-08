@@ -24,7 +24,11 @@ internal sealed partial class Agent
     private Vector3? searchCorner;
     private KeycardItem? carriedMap;
     private readonly Dictionary<ushort, bool> mapInterest = new();
-    private bool alternateGate;
+    private bool alternateGate, tunesWeapons, jumpsRailings, closesGates;
+    private FacilityMap.Area? armoryDetour;
+    private float armoryUntil, nextArmorySearch;
+    private enum CardGoal { Checkpoint, Gate, O5 }
+    private CardGoal cardGoal;
     private readonly HashSet<FacilityZone> learnedZones = new();
     private FacilityZone? readingZone;
     private float readingSince, nextMapEquip;
@@ -40,7 +44,14 @@ internal sealed partial class Agent
         InterruptMapReading();
         nextMapEquip = 0;
         mapInterest.Clear();
-        alternateGate = random.NextDouble() < .075;
+        armoryDetour = null;
+        armoryUntil = nextArmorySearch = 0;
+        alternateGate = random.NextDouble() < .10;
+        tunesWeapons = random.NextDouble() < .42;
+        jumpsRailings = random.NextDouble() < .48;
+        closesGates = random.NextDouble() < .25;
+        double ambition = random.NextDouble();
+        cardGoal = ambition < .48 ? CardGoal.Checkpoint : ambition < .85 ? CardGoal.Gate : CardGoal.O5;
         knownGenerators.Clear();
         seenGenerators.Clear();
         lastSweep.Clear();
@@ -90,6 +101,7 @@ internal sealed partial class Agent
                         travelled.Add(back);
             }
         }
+        if (storage != null && !here.Storage.Contains(storage)) storage = null;
         if (now < nextRecall || HoldingMap()) return;
         nextRecall = now + 30f;
         FacilityMap.Area? oldest = null;
@@ -151,6 +163,41 @@ internal sealed partial class Agent
             if (card.Type == ItemType.SurfaceAccessPass && permission == DoorPermissionFlags.ExitGates) return true;
             if ((card.Permissions & permission) == permission) return true;
         }
+        return false;
+    }
+
+    private bool VisitKnownArmory(float now)
+    {
+        if (!seeksWeapon || !Carries(DoorPermissionFlags.ArmoryLevelOne) || FindGun() != null ||
+            area == null || evacuating || now < threatenUntil) return false;
+        if (armoryDetour != null && (now >= armoryUntil || armoryDetour.Room.Zone != area.Room.Zone))
+            armoryDetour = null;
+        if (armoryDetour == null)
+        {
+            if (now < nextArmorySearch) return false;
+            nextArmorySearch = now + 3f;
+            var name = area.Room.Zone == FacilityZone.HeavyContainment ? RoomName.HczArmory : RoomName.LczArmory;
+            foreach (var edge in area.Exits)
+                if (edge.To.Room.Name == name && !float.IsPositiveInfinity(Passable(edge)) && CanSeeEntrance(edge))
+                { armoryDetour = edge.To; break; }
+            if (armoryDetour == null)
+                foreach (var place in visited.Keys)
+                    if (place.Room.Name == name && place.Room.Zone == area.Room.Zone &&
+                        (place == area || Service.Map.Route(area, place, RememberedCost) != null))
+                    { armoryDetour = place; break; }
+            if (armoryDetour == null) return false;
+            armoryUntil = now + 20f;
+            nextArmorySearch = now + 85f;
+        }
+        if (area == armoryDetour)
+        {
+            if (TryLoot(now, false) || TryLocker(now) || SweepForSupplies(now)) return true;
+            armoryDetour = null;
+            return false;
+        }
+        var next = Service.Map.Route(area, armoryDetour, RoutingCost);
+        if (next != null) return FollowPassage(next, now, Intent.Loot, true);
+        armoryDetour = null;
         return false;
     }
 
@@ -235,7 +282,7 @@ internal sealed partial class Agent
             if (remaining + 1f < travelClosest)
             {
                 travelClosest = remaining;
-                travelUntil = Mathf.Min(travelLimit, Mathf.Max(travelUntil, now + 22f));
+                travelUntil = Mathf.Min(travelLimit, Mathf.Max(travelUntil, now + (travel.Lift == null ? 9f : 22f)));
             }
         }
         if (travel?.From != area || desiredZone != travelZone || now >= travelUntil || float.IsPositiveInfinity(Passable(travel)))
@@ -245,9 +292,14 @@ internal sealed partial class Agent
             travelZone = desiredZone;
             travelClosest = float.PositiveInfinity;
             travelLimit = now + 90f;
-            travelUntil = now + (travel?.Lift != null ? 75f : 32f);
+            travelUntil = now + (travel?.Lift != null ? 48f : 10f);
         }
         if (travel == null) return false;
+        return FollowPassage(travel, now, intent, run);
+    }
+
+    private bool FollowPassage(FacilityMap.Passage travel, float now, Intent intent, bool run)
+    {
         if (passage != travel)
         {
             if (crossing || ridingLift || approachLocked) return true;
@@ -303,10 +355,16 @@ internal sealed partial class Agent
                 if (next == start || room.Room.Zone == FacilityZone.Surface && exit.Lift != null &&
                     !surfaceLandings.Contains(exit) && !familiar) continue;
                 float score = travelled.Contains(exit) ? -6f : 7f;
+                if (!evacuating && room == start && next.Room.Zone == start.Room.Zone &&
+                    CanSeeEntrance(exit) && (needsGate && next.Room.Name == RoomName.Hcz096 && Carries(DoorPermissionFlags.ContainmentLevelTwo) ||
+                    wantsGun && next.Room.Name is RoomName.LczArmory or RoomName.HczArmory && Carries(DoorPermissionFlags.ArmoryLevelOne)))
+                    score += 23f;
                 if (visited.TryGetValue(next, out float last))
                 {
                     float absence = now - last;
                     score += Mathf.Clamp(absence / 12f, 0f, 5f);
+                    if (!evacuating && first.Lift != null && first.To.Room == first.From.Room && absence < 65f)
+                        score -= 45f;
                     if (!evacuating && sawComputer && (knownGenerators.Contains(next) || next.Room.Name == RoomName.Hcz079) && absence > 15f) score += 16f;
                     if (!evacuating && absence > 18f && (needsCheckpoint && likesRefining && cards.Count > 0 && next == observed914 ||
                         needsGate && next.Room.Name == RoomName.Hcz096 ||
@@ -347,6 +405,9 @@ internal sealed partial class Agent
         }
         return best;
     }
+
+    private bool CanSeeEntrance(FacilityMap.Passage edge) => edge.Door != null &&
+        CanSeeControl(edge.Across(-.65f) + Vector3.up);
 
     private static bool LeadsToZone(RoomName sign, FacilityZone zone) => zone switch
     {

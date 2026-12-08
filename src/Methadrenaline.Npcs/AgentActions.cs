@@ -110,12 +110,16 @@ internal sealed partial class Agent
         equipUntil = attackAfter = flashAfter = healUntil = lootUntil = 0;
         lockerUntil = nextLootScan = nextLockerScan = 0;
         nextAbility = nextObjectiveUse = finishCloud = finishDance = 0;
-        collectUntil = upgradeDeadline = panelRetryAt = 0;
+        collectUntil = upgradeDeadline = panelRetryAt = refineAgainAt = 0;
+        refinementCycles = 0;
         upgradeStarted = sawLever = sawPanel = returnToPanel = false;
         plannedControl = null;
         controlStand = null;
         scannedZone = null;
         focusRequested = false;
+        rageExit = null;
+        rageGoal = null;
+        nextRageRoute = 0;
         dogAmbushUntil = dogRetryAt = nextOldManGround = lostGroundAt = 0;
         lastSafeGround = null;
         burst = 0;
@@ -126,7 +130,7 @@ internal sealed partial class Agent
 
     private bool TryTuneGun(float now)
     {
-        if (bench == null && now < nextTuning) return false;
+        if (!tunesWeapons || bench == null && now < nextTuning) return false;
         var gun = FindGun();
         if (bench == null)
         {
@@ -141,15 +145,16 @@ internal sealed partial class Agent
                 bench = candidate;
                 best = square;
             }
-            tuneUntil = now + 9f;
+            tuneUntil = now + 6f;
         }
         if (bench == null) return false;
-        if (gun == null || now > tuneUntil || !bench.BaseController || bench.KnownUser is { } user && user != Player)
+        if (gun == null || now > tuneUntil || !bench.BaseController ||
+            RecentlyFailed(bench.BaseController.ActivateCollider.transform.position, now) || bench.KnownUser is { } user && user != Player)
         { bench = null; return false; }
         var panel = bench.BaseController.ActivateCollider;
         if (!bench.IsInRange(Player) || !CanReach(panel))
         {
-            if (FindControlStand(panel, now) is not { } stand) { bench = null; return false; }
+            if (FindControlStand(panel, now) is not { } stand || RecentlyFailed(stand, now)) { bench = null; return false; }
             Set(Intent.Objective, stand, aim: panel.transform.position);
             return true;
         }
@@ -258,7 +263,7 @@ internal sealed partial class Agent
             if (card == null || !Equip(card, now)) return false;
         }
         door.ServerInteract(Player.ReferenceHub, id);
-        if (door.TargetState) Service.RecordDoorOpened();
+        if (door.TargetState) { Service.RecordDoorOpened(); TrackOpenedDoor(door, now); }
         return door.TargetState;
     }
 
@@ -428,7 +433,7 @@ internal sealed partial class Agent
 
     private bool TryLocker(float now)
     {
-        if (Player.IsDisarmed || !Player.IsHuman || Intent == Intent.Retreat) return false;
+        if (Player.IsDisarmed || !Player.IsHuman || now < threatenUntil && Intent == Intent.Retreat) return false;
         if (storage == null || !storage.Base || storage.IsOpen || now > lockerUntil)
         {
             if (storage != null && storage.Base && !storage.IsOpen && now > lockerUntil)
@@ -440,7 +445,8 @@ internal sealed partial class Agent
             foreach (var chamber in area!.Storage)
             {
                 if (!chamber.Base || chamber.IsOpen || skippedChambers.TryGetValue(chamber, out var until) && now < until) continue;
-                Vector3 point = chamber.Base.transform.position;
+                if (!InteractableCollider.TryGetCollider(chamber.Locker.Base, chamber.Id, out var handle)) continue;
+                Vector3 point = handle.transform.position;
                 float square = (point - Player.Position).sqrMagnitude;
                 var policy = new DoorPermissionsPolicy(chamber.RequiredPermissions, true, false);
                 if (square >= nearest || RecentlyFailed(point, now) || !HasAccess(policy) || !InView(point - Player.Camera.position)) continue;
@@ -452,10 +458,14 @@ internal sealed partial class Agent
             lockerUntil = now + 6f;
         }
         if (storage is not { } target) return false;
-        Vector3 position = target.Base.transform.position;
-        if ((position - Player.Position).sqrMagnitude > 3.9f)
+        if (!InteractableCollider.TryGetCollider(target.Locker.Base, target.Id, out var latch))
+        { storage = null; return false; }
+        Vector3 position = latch.transform.position;
+        if (!CanReach(latch))
         {
-            Set(Intent.Loot, position, false, false, position);
+            if (FindControlStand(latch, now) is not { } stand)
+            { skippedChambers[target] = now + 20f; storage = null; return false; }
+            Set(Intent.Loot, stand, false, false, position);
             return true;
         }
         Set(Intent.Loot, null, quiet: true, aim: position);

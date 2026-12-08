@@ -45,5 +45,6 @@ public static class RoundParticipants
     public static bool IsCarrier(Player player) => ServerPlugin.Instance?.Paravoz?.IsParavoz(player) == true;
     public static bool IsCarrierIsolated(Player player) => ServerPlugin.Instance?.Paravoz?.WaitingCarrier == player;
     public static bool IsCarrierHunter(Player player) => ServerPlugin.Instance?.Paravoz?.IsHunter(player) == true;
+    public static bool BraceletSequenceStarted(Player prisoner) => ServerPlugin.Instance?.Bracelets?.IsCommitted(prisoner) == true;
     public static bool IsEscortGuard(Player player) => ServerPlugin.Instance?.Escort.IsGuard(player) == true;
 }
