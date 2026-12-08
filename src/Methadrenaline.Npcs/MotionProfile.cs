@@ -24,7 +24,7 @@ internal sealed class MotionProfile
         this.random = random;
         Boldness = Range(.22f, .9f);
         Curiosity = Range(.28f, .95f);
-        Reaction = Range(.19f, .44f);
+        Reaction = Range(.17f, .40f);
         AimError = Range(.55f, 2.8f);
         Bias = random.Next(2) == 0 ? 1f : -1f;
     }

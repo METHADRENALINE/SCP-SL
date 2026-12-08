@@ -276,6 +276,7 @@ internal sealed partial class Agent
         FacilityMap.Passage? best = null;
         float highest = float.NegativeInfinity;
         bool bestIsQuickReturn = false;
+        int bestEvacuationRank = -1;
         while (roomsToSearch.Count > 0)
         {
             var room = roomsToSearch.Dequeue();
@@ -291,7 +292,8 @@ internal sealed partial class Agent
                 var first = route.First ?? exit;
                 bool familiar = KnowsPassage(exit);
                 if (routes.ContainsKey(next)) continue;
-                if (familiar)
+                if (evacuating && next.Room.Zone != start.Room.Zone && next.Room.Zone != desiredZone) continue;
+                if (familiar && (!evacuating || next.Room.Zone == start.Room.Zone))
                 {
                     routes[next] = (first, route.Steps + 1);
                     roomsToSearch.Enqueue(next);
@@ -328,8 +330,17 @@ internal sealed partial class Agent
                 if (room == start)
                     score -= Mathf.Min(14f, Vector3.Distance(Player.Position, exit.Entrance) * .16f);
                 bool quickReturn = !evacuating && first.Lift == null && now - lastPassageAt < 4f && IsRecentReverse(first, now);
-                if (best == null || bestIsQuickReturn && !quickReturn || bestIsQuickReturn == quickReturn && score > highest)
-                    (best, highest, bestIsQuickReturn) = (first, score, quickReturn);
+                int rank = 0;
+                if (evacuating)
+                {
+                    if (next.Room.Zone == desiredZone && (room == start || familiar || LeadsToZone(room.Room.Name, desiredZone))) rank = 3;
+                    else if (visited.ContainsKey(next) && LeadsToZone(next.Room.Name, desiredZone) &&
+                        next.Exits.Exists(e => e.To.Room.Zone == desiredZone && !float.IsPositiveInfinity(Passable(e)))) rank = 2;
+                    else if (!visited.ContainsKey(next)) rank = 1;
+                }
+                if (best == null || rank > bestEvacuationRank || rank == bestEvacuationRank &&
+                    (bestIsQuickReturn && !quickReturn || bestIsQuickReturn == quickReturn && score > highest))
+                    (best, highest, bestIsQuickReturn, bestEvacuationRank) = (first, score, quickReturn, rank);
             }
         }
         return best;
