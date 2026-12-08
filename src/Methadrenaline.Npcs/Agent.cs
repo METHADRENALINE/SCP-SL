@@ -266,6 +266,7 @@ internal sealed partial class Agent
             var body = fpc.FpcModule.CharController;
             body.stepOffset = Mathf.Min(body.height, DefaultStepHeight(Motor));
         }
+        if (MovingCabin(fpc.FpcModule) != null) return;
         var current = Service.Map.At(Player);
         if (current != area && area != null && current != null && !ridingLift)
         {

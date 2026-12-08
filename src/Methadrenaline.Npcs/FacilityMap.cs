@@ -77,6 +77,7 @@ internal sealed class FacilityMap : IDisposable
         internal readonly AsyncOperation Work = work;
     }
 
+    private readonly Dictionary<(ElevatorDoor, ElevatorDoor), Passage> liftPassages = new();
     private readonly Dictionary<RoomIdentifier, Area> rooms = new();
     private readonly Dictionary<RoomIdentifier, Area[]> floors = new();
     private readonly List<Area> areas = new();
@@ -206,6 +207,7 @@ internal sealed class FacilityMap : IDisposable
         foreach (var edge in area.Exits)
         {
             if (edge.Door is not ElevatorDoor door || edge.Destination is not { } arrival) continue;
+            liftPassages[(door, arrival)] = edge;
             edge.LiftApproach = FindLandingFloor(door, area, 1.45f);
             edge.LiftExit = FindLandingFloor(arrival, edge.To, 2f);
         }
@@ -264,6 +266,13 @@ internal sealed class FacilityMap : IDisposable
         costs = new float[areas.Count];
         first = new Passage?[areas.Count];
         expanded = new bool[areas.Count];
+    }
+
+    internal Passage? PassengerRoute(ElevatorChamber cabin)
+    {
+        var from = cabin.PreviousDoor;
+        var to = cabin.DestinationDoor;
+        return from != null && to != null && liftPassages.TryGetValue((from, to), out var edge) ? edge : null;
     }
 
     private Area? Landing(ElevatorDoor door)
@@ -499,6 +508,7 @@ internal sealed class FacilityMap : IDisposable
         rampShortcuts.Clear();
         meshes.Clear();
         rooms.Clear();
+        liftPassages.Clear();
         floors.Clear();
         areas.Clear();
         doors.Clear();

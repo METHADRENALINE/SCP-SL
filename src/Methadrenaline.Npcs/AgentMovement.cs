@@ -10,6 +10,7 @@ using MapGeneration;
 using Methadrenaline.Server;
 using PlayerRoles;
 using PlayerRoles.FirstPersonControl;
+using RelativePositioning;
 using UnityEngine;
 using UnityEngine.AI;
 
@@ -33,7 +34,9 @@ internal sealed partial class Agent
     private FacilityMap.Passage? returnDoor;
     private float returnAfter;
     private float crossingLane;
-    private Vector3 steeringOrigin, cabinOffset, progressWaypoint;
+    private Vector3 steeringOrigin, progressWaypoint;
+    private byte? lastWaypoint;
+    private ElevatorChamber? passengerCabin;
     private Vector3? panelLook, boardingFloor;
     private float bestWaypointGap, waypointProgressAt;
     private FacilityMap.Area? goalArea;
@@ -63,6 +66,8 @@ internal sealed partial class Agent
     {
         footpath.Reset();
         panelLook = boardingFloor = null;
+        lastWaypoint = null;
+        passengerCabin = null;
         waypointProgressAt = 0;
         SetThreshold(null);
         passage = null;
@@ -346,7 +351,6 @@ internal sealed partial class Agent
         float depth = Vector3.Dot(Flat(position - opening), inward);
         float safeDepth = Mathf.Min(1.25f, Flat(center - opening).magnitude * .8f);
         bool safelyInside = aboard && lift.IsReadyForUserInput && lift.DestinationDoor == door && depth >= safeDepth;
-        if (safelyInside) cabinOffset = lift.transform.InverseTransformPoint(position);
         if (safelyInside && !ridingLift)
         {
             ridingLift = true;
@@ -559,6 +563,7 @@ internal sealed partial class Agent
         footpath.Reset();
         detour = null;
         SetThreshold(null);
+        boardingFloor = null;
         avoid[edge] = now + 14f;
         Goal = null;
         if (travel == edge) travel = null;
@@ -1037,18 +1042,43 @@ internal sealed partial class Agent
         else corner = 1;
     }
 
+    internal ElevatorChamber? MovingCabin(FirstPersonMovementModule module)
+    {
+        byte waypoint = module.RelativePosition.WaypointId;
+        if (lastWaypoint != waypoint)
+        {
+            lastWaypoint = waypoint;
+            passengerCabin = WaypointBase.TryGetWaypoint<ElevatorWaypoint>(waypoint, out var liftWaypoint)
+                ? ((IMovableWaypoint)liftWaypoint).transform.GetComponent<ElevatorChamber>() : null;
+        }
+        return passengerCabin != null && !passengerCabin.IsReadyForUserInput &&
+            passengerCabin.WorldspaceBounds.Contains(module.Position) ? passengerCabin : null;
+    }
+
     internal void Step(float now)
     {
         if (Motor == null || Player.RoleBase is not IFpcRole fpc || !fpc.FpcModule.ModuleReady) return;
-        if (passage?.Lift is { IsReadyForUserInput: false } moving)
+        if (MovingCabin(fpc.FpcModule) is { } cabin)
         {
             SetThreshold(null);
-            if (ridingLift)
+            walking = false;
+            Input = Vector3.zero;
+            boardingFloor = null;
+            if ((!ridingLift || passage?.Lift != cabin || passage.Destination != cabin.DestinationDoor) &&
+                Service.Map.PassengerRoute(cabin) is { } ride)
             {
-                Vector3 seat = moving.transform.TransformPoint(cabinOffset);
-                if ((seat - Player.Position).sqrMagnitude > .64f)
-                    fpc.FpcModule.ServerOverridePosition(seat);
+                passage = ride;
+                travel = departure = null;
+                ridingLift = approachLocked = true;
+                crossing = false;
+                liftSince = now;
+                repath = stuckSince = 0;
             }
+            return;
+        }
+        if (passage?.Lift is { IsReadyForUserInput: false })
+        {
+            SetThreshold(null);
             if (!ridingLift && boardingFloor is { } fallback)
             {
                 boardingFloor = null;
