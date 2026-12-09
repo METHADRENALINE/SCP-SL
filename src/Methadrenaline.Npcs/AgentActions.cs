@@ -237,7 +237,7 @@ internal sealed partial class Agent
 
     private bool TryOpen(DoorVariant door, float now)
     {
-        if (door.TargetState || DoorIsBroken(door)) return true;
+        if (door.TargetState || DoorIsBroken(door) || CanPhaseDoor(door)) return true;
         if (door.ActiveLocks != 0) return false;
         door = Service.Map.ReaderFor(door);
         if (door is Interactables.Interobjects.CheckpointDoor panel && (panel.CurSequence != 0 || panel.TargetState)) return true;
