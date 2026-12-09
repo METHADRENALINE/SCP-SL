@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using HarmonyLib;
 using Interactables;
 using Interactables.Interobjects;
+using CheckpointDoor = Interactables.Interobjects.CheckpointDoor;
 using ElevatorDoor = Interactables.Interobjects.ElevatorDoor;
 using Interactables.Interobjects.DoorUtils;
 using LabApi.Features.Wrappers;
@@ -280,9 +281,20 @@ internal sealed partial class Agent
                 return;
             }
             Vector3 near = passage.Across(-1.25f);
+            if (area.Room.Name == RoomName.HczCheckpointToEntranceZone && area.InternalDoors.Count > 0)
+            {
+                var approach = near;
+                if (HandleInternalReader(near, now, ref approach, true)) return;
+                if (approach != near)
+                {
+                    WalkToward(approach, now);
+                    return;
+                }
+                if (ApproachCheckpointLane(near, now)) return;
+            }
             bool phasing = CanPhaseDoor(door);
             var reader = Service.Map.ReaderFor(door);
-            bool checkpoint = reader is Interactables.Interobjects.CheckpointDoor;
+            bool checkpoint = reader is CheckpointDoor;
             if (Flat(Player.Position - passage.Entrance).sqrMagnitude < (checkpoint ? 100f : 36f) &&
                 Mathf.Abs(Player.Position.y - near.y) < 2.4f && now >= useAfter && !door.TargetState)
             {
@@ -687,7 +699,7 @@ internal sealed partial class Agent
         {
             if (!liftThreshold && !completePath && TryDescend(position, target, now)) return;
             if (TryDoorInWay(position, target, now)) return;
-            if (!liftThreshold && ignoredDoor == null && Player.IsHuman)
+            if (!liftThreshold && ignoredDoor == null && (Player.IsHuman || area?.Room.Name == RoomName.HczCheckpointToEntranceZone))
             {
                 Vector3 stand = target;
                 if (HandleInternalReader(target, now, ref stand)) return;
@@ -912,8 +924,9 @@ internal sealed partial class Agent
                 break;
             }
         if (!door || door is ElevatorDoor || door!.TargetState || DoorIsBroken(door)) return false;
+        var panel = Service.Map.ReaderFor(door);
         if ((area?.Room.Name == RoomName.HczRampTunnel && area.InternalDoors.Contains(door) && door.PermissionsPolicy.RequiredPermissions != 0) ||
-            Player.IsHuman && (door.ActiveLocks != 0 || !HasAccess(door.PermissionsPolicy, door)))
+            Player.IsHuman && (door.ActiveLocks != 0 || panel.ActiveLocks != 0 || !HasAccess(panel.PermissionsPolicy, panel)))
         {
             if (passage?.Door != door && area?.InternalDoors.Contains(door) == true)
             {
@@ -929,7 +942,7 @@ internal sealed partial class Agent
             }
             if (passage is { } blocked)
             {
-                blockedReaders[blocked] = door;
+                blockedReaders[blocked] = panel;
                 RejectPassage(blocked, now);
             }
             else
@@ -945,7 +958,7 @@ internal sealed partial class Agent
             obstructingDoor = null;
             return true;
         }
-        if (!Player.IsHuman) return false;
+        if (!Player.IsHuman && (panel == door || !HasAccess(panel.PermissionsPolicy, panel))) return false;
         if (obstructingDoor != door || now - lastObstruction > 1.5f) { obstructingDoor = door; obstructionSince = now; }
         lastObstruction = now;
         if (now - obstructionSince > 4f)
@@ -997,9 +1010,10 @@ internal sealed partial class Agent
         return true;
     }
 
-    private bool HandleInternalReader(Vector3 destination, float now, ref Vector3 waypoint)
+    private bool HandleInternalReader(Vector3 destination, float now, ref Vector3 waypoint, bool checkpointPassage = false)
     {
-        if (innerBarrier == null || innerBarrier.TargetState || innerReader == null || now >= readerUntil)
+        if (innerBarrier == null || innerBarrier.TargetState || innerReader == null || now >= readerUntil ||
+            checkpointPassage && !CheckpointBlocksPath(innerBarrier, destination))
         {
             innerBarrier = null;
             innerReader = null;
@@ -1008,8 +1022,11 @@ internal sealed partial class Agent
             float best = float.PositiveInfinity;
             foreach (var door in area.InternalDoors)
             {
-                if (!door || door.TargetState || door.ActiveLocks != 0 || DoorIsBroken(door) || !HasAccess(door.PermissionsPolicy, door) ||
-                    !InteractableCollider.AllInstances.TryGetValue(door, out var controls)) continue;
+                if (!door || door.TargetState || door.ActiveLocks != 0 || DoorIsBroken(door)) continue;
+                if (checkpointPassage && !CheckpointBlocksPath(door, destination)) continue;
+                var panel = Service.Map.ReaderFor(door);
+                if (panel.ActiveLocks != 0 || !HasAccess(panel.PermissionsPolicy, panel) ||
+                    !InteractableCollider.AllInstances.TryGetValue(panel, out var controls)) continue;
                 foreach (var reader in controls.Values)
                 {
                     var point = reader.transform.position;
@@ -1036,6 +1053,47 @@ internal sealed partial class Agent
         }
         if (FindControlStand(innerReader!, now) is { } stand) waypoint = stand;
         return false;
+    }
+
+    private bool CheckpointBlocksPath(DoorVariant door, Vector3 destination)
+    {
+        if (Service.Map.ReaderFor(door) is not CheckpointDoor panel ||
+            panel.TargetState || panel.CurSequence != CheckpointDoor.SequenceState.Idle)
+            return false;
+        var plane = door.transform;
+        float side = Vector3.Dot(Player.Position - plane.position, plane.forward);
+        float targetSide = Vector3.Dot(destination - plane.position, plane.forward);
+        return Mathf.Abs(side) < .35f || side * targetSide < 0f;
+    }
+
+    private bool ApproachCheckpointLane(Vector3 destination, float now)
+    {
+        Vector3 position = Player.Position;
+        Vector3? waypoint = null;
+        float best = float.PositiveInfinity;
+        foreach (var leaf in area!.InternalDoors)
+        {
+            if (!leaf || Service.Map.ReaderFor(leaf) is not CheckpointDoor panel) continue;
+            Vector3 center = leaf.transform.position;
+            Vector3 normal = Flat(leaf.transform.forward).normalized;
+            if (Vector3.Dot(destination - center, normal) < 0f) normal = -normal;
+            float depth = Vector3.Dot(position - center, normal);
+            if (depth >= .9f) continue;
+            bool open = leaf.GetExactState() >= .8f || DoorIsBroken(leaf);
+            if (!open && (leaf.ActiveLocks != 0 || panel.ActiveLocks != 0 ||
+                !HasAccess(panel.PermissionsPolicy, panel))) continue;
+            Vector3 before = center - normal * 1.55f;
+            Vector3 after = center + normal * 1.55f;
+            bool aligned = (Flat(position - center) - normal * depth).sqrMagnitude < .35f;
+            Vector3 step = open && (depth > -.55f || aligned && depth > -2.2f) ? after : before;
+            if (Flat(step - position).sqrMagnitude < .25f ||
+                !CanWalkDirect(position, step, false, null)) continue;
+            float cost = Flat(before - position).sqrMagnitude;
+            if (cost < best) (waypoint, best) = (step, cost);
+        }
+        if (waypoint is not { } target) return false;
+        WalkToward(target, now);
+        return true;
     }
 
     private Vector3? ReaderApproach(DoorVariant door, float now)
