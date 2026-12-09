@@ -281,7 +281,7 @@ internal sealed partial class Agent
             {
                 float depth = Vector3.Dot(Flat(Player.Position - doorway.Entrance),
                     (doorway.Across(1f) - doorway.Entrance).normalized);
-                if (depth < 1.65f)
+                if (depth < 1.65f && !(avoid.TryGetValue(doorway, out float retry) && now < retry))
                 {
                     current = area;
                     if (!crossing && (passage == doorway || passage == null && depth >= 0f))
@@ -693,7 +693,7 @@ internal sealed partial class Agent
         bool frightened = target.IsSCP && allowFlight && profile.Boldness < (Soldier ? .34f : .72f);
         if (FindGun() == null || frightened || allowFlight && Player.Health < Player.MaxHealth * (.66f - profile.Boldness * .35f))
         {
-            Flee(target.Position, now);
+            Flee(target.Position, now, target.Role == RoleTypeId.Scp173 ? AimPoint(target) : null);
             return true;
         }
 
@@ -746,11 +746,11 @@ internal sealed partial class Agent
         return best < 7 * 7;
     }
 
-    private void Flee(Vector3 threat, float now)
+    private void Flee(Vector3 threat, float now, Vector3? watch = null)
     {
         if (Intent == Intent.Retreat && Goal is { } route && now < wanderAt && Vector3.Distance(Player.Position, route) > 2f)
         {
-            Set(Intent.Retreat, route, true);
+            Set(Intent.Retreat, route, true, aim: watch);
             return;
         }
         FacilityMap.Passage? best = null;
@@ -764,7 +764,7 @@ internal sealed partial class Agent
         }
         Vector3 away = Vector3.ProjectOnPlane(Player.Position - threat, Vector3.up).normalized;
         wanderAt = now + 1.5f;
-        Set(Intent.Retreat, best != null ? Service.Map.Anchor(best.To) : Player.Position + away * 4f, true);
+        Set(Intent.Retreat, best != null ? Service.Map.Anchor(best.To) : Player.Position + away * 4f, true, aim: watch);
     }
 
     private void EscapeOrLoot(float now, bool urgent, Intent intent = Intent.Escape)
@@ -781,19 +781,15 @@ internal sealed partial class Agent
             ? DoorPermissionFlags.Checkpoints : DoorPermissionFlags.ExitGates);
         bool atExit = area.Exits.Exists(edge => edge.To.Room.Zone != area.Room.Zone &&
             !float.IsPositiveInfinity(Passable(edge)));
-        if (!(hasAccess && atExit) && (TryLoot(now, true) || TryLocker(now) || SweepForSupplies(now))) return;
+        bool followingEscapeRoute = hasAccess && travel?.From == area && travelZone != area.Room.Zone && now < travelUntil;
+        if (!followingEscapeRoute && !(hasAccess && atExit) &&
+            (TryLoot(now, !hasAccess) || TryLocker(now) || SweepForSupplies(now))) return;
         FacilityZone desired = area!.Room.Zone switch
         {
             FacilityZone.LightContainment => FacilityZone.HeavyContainment,
             FacilityZone.HeavyContainment => FacilityZone.Entrance,
             _ => FacilityZone.Surface
         };
-        if (!evacuating && Player.Role is (RoleTypeId.ClassD or RoleTypeId.Scientist) &&
-            (area.Room.Zone == FacilityZone.LightContainment && !Carries(DoorPermissionFlags.Checkpoints) ||
-             area.Room.Zone is (FacilityZone.HeavyContainment or FacilityZone.Entrance) && !Carries(DoorPermissionFlags.ExitGates)) &&
-            !area.Exits.Exists(exit => exit.Lift != null && exit.To.Room.Zone == desired &&
-                !float.IsPositiveInfinity(Passable(exit))))
-            desired = area.Room.Zone;
         if (!Advance(now, desired, intent, urgent || profile.Boldness > .5f))
             Wander(now, Intent.Explore, urgent);
     }

@@ -16,6 +16,7 @@ internal sealed partial class Agent
     private FacilityMap.Passage? travel;
     private FacilityZone travelZone;
     private FacilityZone? roamingZone;
+    private FacilityZone? checkpointDestination;
     private float roamAfter, reconsiderRoamAt;
     private float travelUntil, travelLimit, travelClosest, nextRecall;
     private readonly HashSet<FacilityMap.Area> knownGenerators = new();
@@ -69,6 +70,7 @@ internal sealed partial class Agent
         roomsToSearch.Clear();
         travel = null;
         roamingZone = null;
+        checkpointDestination = null;
         roamAfter = 0;
         travelUntil = travelLimit = nextRecall = 0;
         travelClosest = float.PositiveInfinity;
@@ -82,7 +84,12 @@ internal sealed partial class Agent
     private void EnterRoom(FacilityMap.Area? previous, FacilityMap.Area here, float now)
     {
         visited[here] = now;
-        if (previous?.Room.Zone != here.Room.Zone)
+        bool insideCheckpoint = here.Room.Name == RoomName.HczCheckpointToEntranceZone;
+        if (insideCheckpoint && previous?.Room.Name != here.Room.Name)
+            checkpointDestination = travelZone != previous?.Room.Zone && travel?.To == here ? travelZone : roamingZone;
+        bool completedCheckpoint = !insideCheckpoint && checkpointDestination == here.Room.Zone;
+        if (!insideCheckpoint) checkpointDestination = null;
+        if (!insideCheckpoint && (previous?.Room.Zone != here.Room.Zone || completedCheckpoint))
         {
             roamingZone = null;
             roamAfter = now + profile.Range(12f, 28f);
@@ -262,6 +269,8 @@ internal sealed partial class Agent
     private FacilityZone RoamingDestination(float now)
     {
         FacilityZone current = area!.Room.Zone;
+        if (checkpointDestination is FacilityZone.HeavyContainment or FacilityZone.Entrance)
+            return checkpointDestination.Value;
         if (current == FacilityZone.Surface) return FacilityZone.Entrance;
         if (now < roamAfter) return current;
         if (roamingZone.HasValue && now < reconsiderRoamAt && !(Service.LightZoneClosing && roamingZone == FacilityZone.LightContainment))
@@ -355,6 +364,10 @@ internal sealed partial class Agent
                 if (next == start || room.Room.Zone == FacilityZone.Surface && exit.Lift != null &&
                     !surfaceLandings.Contains(exit) && !familiar) continue;
                 float score = travelled.Contains(exit) ? -6f : 7f;
+                if (room == start && room.Room.Name == RoomName.HczCheckpointToEntranceZone &&
+                    (checkpointDestination == next.Room.Zone || desiredZone == next.Room.Zone) &&
+                    next.Room.Name != room.Room.Name && room.Room.Zone == next.Room.Zone)
+                    score += 60f;
                 if (!evacuating && room == start && next.Room.Zone == start.Room.Zone &&
                     CanSeeEntrance(exit) && (needsGate && next.Room.Name == RoomName.Hcz096 && Carries(DoorPermissionFlags.ContainmentLevelTwo) ||
                     wantsGun && next.Room.Name is RoomName.LczArmory or RoomName.HczArmory && Carries(DoorPermissionFlags.ArmoryLevelOne)))

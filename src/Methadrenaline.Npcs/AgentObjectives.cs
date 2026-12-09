@@ -250,7 +250,7 @@ internal sealed partial class Agent
             {
                 foreach (var pickup in area.Loot)
                 {
-                    if (!pickup.IsSpawned || pickup.IsInUse || pickup.IsLocked || !UsefulLoot.IsCard(pickup.Type) ||
+                    if (pickup.IsDestroyed || !pickup.Base || !pickup.IsSpawned || pickup.IsInUse || pickup.IsLocked || !UsefulLoot.IsCard(pickup.Type) ||
                         (pickup.Position - output).sqrMagnitude > 14f || !SeesPickup(pickup)) continue;
                     supplies = pickup;
                     lastSeenSupply = pickup.Position;

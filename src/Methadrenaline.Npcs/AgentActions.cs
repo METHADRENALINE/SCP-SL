@@ -741,7 +741,7 @@ internal sealed partial class Agent
                     return;
                 }
                 if (door.ActiveLocks == 0 &&
-                    role.SubroutineModule.TryGetSubroutine<Scp079DoorLockChanger>(out var locked) && locked.IsReady)
+                    role.SubroutineModule.TryGetSubroutine<Scp079DoorLockChanger>(out var locked))
                 {
                     UseAbility(locked, w => w.WriteUInt(door.netId));
                     return;
