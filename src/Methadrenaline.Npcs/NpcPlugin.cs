@@ -138,6 +138,7 @@ internal sealed class NpcService : IDisposable
     internal readonly FacilityMap Map = new();
     internal readonly int DefaultCount;
     internal IReadOnlyList<Player> Scene => scene;
+    internal IReadOnlyList<Agent> Actors => order;
     internal Player? Computer { get; private set; }
     internal int RoleChanges { get; private set; }
     internal int RouteMoves { get; private set; }
@@ -378,6 +379,18 @@ internal sealed class NpcService : IDisposable
     internal bool CanCallLift(ElevatorChamber lift, float now) =>
         (!liftCalls.TryGetValue(lift, out float until) || now >= until) &&
         !order.Any(actor => actor.UsingLift(lift));
+
+    internal bool OperatesPanel(Agent self, ElevatorChamber lift, Vector3 panel)
+    {
+        float distance = (self.Player.Position - panel).sqrMagnitude;
+        foreach (var other in order)
+        {
+            if (other == self || !other.Player.IsAlive || !other.AboardForDeparture(lift)) continue;
+            float otherDistance = (other.Player.Position - panel).sqrMagnitude;
+            if (otherDistance < distance || otherDistance == distance && other.Player.PlayerId < self.Player.PlayerId) return false;
+        }
+        return true;
+    }
 
     internal bool CanDepartLift(ElevatorChamber lift)
     {

@@ -244,6 +244,12 @@ internal sealed partial class Agent
         if (!Enemies(Player, source)) return;
         float now = Time.realtimeSinceStartup;
         threatenUntil = now + 3;
+        if (Player.RoleBase is IFpcRole fpc && (ridingLift || MovingCabin(fpc.FpcModule) != null))
+        {
+            shotBearing = source.Position;
+            alertUntil = now + .85f;
+            NextDecision = Mathf.Min(NextDecision, now);
+        }
         if (visibleEnemy == null) Hear(source, source.Position);
     }
 
@@ -269,7 +275,11 @@ internal sealed partial class Agent
             var body = fpc.FpcModule.CharController;
             body.stepOffset = Mathf.Min(body.height, DefaultStepHeight(Motor));
         }
-        if (MovingCabin(fpc.FpcModule) != null) return;
+        if (MovingCabin(fpc.FpcModule) != null)
+        {
+            ObserveCabin(now);
+            return;
+        }
         CheckDoorBehind(now);
         var current = Service.Map.At(Player);
         if (current != area && area != null && current != null && !ridingLift)
@@ -339,6 +349,7 @@ internal sealed partial class Agent
         }
         if (crossing || (ridingLift || approachLocked) && passage?.Lift != null)
         {
+            if (ridingLift) ObserveCabin(now);
             UpdateRoute(now);
             return;
         }

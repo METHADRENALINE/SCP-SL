@@ -50,7 +50,7 @@ internal sealed partial class Agent
         else replies[target] = remaining - 1;
     }
 
-    private bool TryReprisal(float now)
+    private bool TryReprisal(float now, bool keepRoute = false)
     {
         if (replies.Count == 0 || Player.IsDisarmed || FindGun() == null) return false;
         foreach (var attacker in replies.Keys)
@@ -60,7 +60,7 @@ internal sealed partial class Agent
             if ((point - Player.Camera.position).sqrMagnitude > 45 * 45 || !ClearLine(Player.Camera.position, point)) continue;
             replyTarget = visibleEnemy = attacker;
             observationStart = now;
-            Set(Intent.Fight, null, aim: point);
+            if (!keepRoute) Set(Intent.Fight, null, aim: point);
             return true;
         }
         replyTarget = null;

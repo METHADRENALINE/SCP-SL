@@ -5,6 +5,7 @@ using System.Threading;
 using CentralAuth;
 using HarmonyLib;
 using LabApi.Features.Wrappers;
+using Interactables.Interobjects;
 using Methadrenaline.Server;
 using Mirror;
 using PlayerRoles;
@@ -137,14 +138,49 @@ internal static class ActorMovementInput
     }
 }
 
+[HarmonyPatch(typeof(ElevatorChamber), "UpdateSequence")]
+internal static class ActorBoarding
+{
+    private static readonly Action<FirstPersonMovementModule> RefreshPosition =
+        AccessTools.MethodDelegate<Action<FirstPersonMovementModule>>(AccessTools.Method(typeof(FirstPersonMovementModule), "UpdateRelativePosition"));
+
+    private static void Prefix(ElevatorChamber __instance, out bool __state) =>
+        __state = __instance.CurSequence == ElevatorChamber.ElevatorSequence.DoorClosing;
+
+    private static void Postfix(ElevatorChamber __instance, bool __state)
+    {
+        if (!__state || __instance.CurSequence != ElevatorChamber.ElevatorSequence.MovingAway ||
+            NpcPlugin.Instance?.Service is not { } service) return;
+        var bounds = __instance.WorldspaceBounds;
+        foreach (var actor in service.Actors)
+        {
+            if (actor.Player.RoleBase is not IFpcRole fpc) continue;
+            var module = fpc.FpcModule;
+            if (module.ModuleReady && (bounds.Contains(module.Position) || module.RelativePosition.WaypointId == __instance.Network_waypointId))
+                RefreshPosition(module);
+        }
+    }
+}
+
 [HarmonyPatch(typeof(FpcMotor), nameof(FpcMotor.UpdatePosition))]
 internal static class ActorLiftPassenger
 {
+    private static readonly Action<FpcMotor, Vector3> SetMotion = AccessTools.MethodDelegate<Action<FpcMotor, Vector3>>(
+        AccessTools.PropertySetter(typeof(FpcMotor), "MoveDirection"));
+    private static readonly Action<FpcMotor> Move = AccessTools.MethodDelegate<Action<FpcMotor>>(
+        AccessTools.Method(typeof(FpcMotor), "Move"));
+
     private static bool Prefix(FpcMotor __instance, ref bool __0)
     {
         if (!NpcService.Motors.TryGetValue(__instance, out var agent) ||
-            agent.MovingCabin(__instance.MainModule) == null) return true;
-        // The cabin waypoint moves every passenger. A separate motor step also accumulates fall speed.
+            agent.MovingCabin(__instance.MainModule) is not { } cabin) return true;
+        // The waypoint supplies the vertical displacement. The native motor publishes the passenger's own step.
+        var module = __instance.MainModule;
+        Vector3 velocity = __instance.InputLocked || __instance.MovementLocked ? Vector3.zero :
+            Vector3.ClampMagnitude(agent.Input, 1f) * Mathf.Min(3f, module.MaxMovementSpeed);
+        if (!cabin.WorldspaceBounds.Contains(module.Position + velocity * Time.deltaTime)) velocity = Vector3.zero;
+        SetMotion(__instance, velocity);
+        Move(__instance);
         __0 = false;
         return false;
     }
