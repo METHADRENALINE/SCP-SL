@@ -126,6 +126,7 @@ internal static class CommunityVoicePatch
     {
         var plugin = ServerPlugin.Instance;
         if (plugin?.HideAndSeek.Active == true) plugin.HideAndSeek.Voice.Process(e);
+        else if (plugin?.Modifiers.Symptomatic(e.Player) == true) plugin.Modifiers.Voice.Process(e);
         else plugin?.Paravoz?.Voice.Process(e);
     }
 }

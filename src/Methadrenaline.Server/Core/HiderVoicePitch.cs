@@ -2,7 +2,7 @@ using System;
 
 namespace Methadrenaline.Server.Core;
 
-internal sealed class HiderVoicePitch
+internal sealed class HiderVoicePitch(float ratio = HiderVoicePitch.Ratio)
 {
     internal const float Ratio = 1.75f;
     private const int DelaySpan = 1440;
@@ -34,7 +34,7 @@ internal sealed class HiderVoicePitch
             samples[i] = Read(phase) * blend + Read(other) * (1f - blend);
 
             write = (write + 1) & (history.Length - 1);
-            phase -= Ratio - 1f;
+            phase -= ratio - 1f;
             if (phase < 0) phase += DelaySpan;
         }
     }

@@ -131,7 +131,8 @@ public sealed class BraceletLedger
     {
         if (!TryGet(prisoner, out binding)) return false;
         active.Remove(prisoner);
-        notices.Add(new BraceletDeathNotice(binding, now + BraceletPolicy.DeathNoticeSeconds));
+        if (binding.Captor.NetworkId != 0)
+            notices.Add(new BraceletDeathNotice(binding, now + BraceletPolicy.DeathNoticeSeconds));
         return true;
     }
 
