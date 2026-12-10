@@ -34,13 +34,14 @@ public sealed class ServerPlugin : Plugin<Config>
     internal SiteMapController? SiteMaps { get; private set; }
     internal FortuneCoin Coin { get; } = new();
     internal HideAndSeekRound HideAndSeek { get; } = new();
+    internal RoundModifiers Modifiers { get; } = new();
     internal EscortRound Escort { get; } = new();
     internal bool RestrictNavigationItems => HideAndSeek.Active || IsParavozRound || Escort.Active || PerkRounds?.Policy.Mode == Methadrenaline.Server.Core.CommunityRoundMode.Escort;
     internal bool IsParavozRound => Paravoz?.Active == true || PerkRounds?.Policy.Mode == Methadrenaline.Server.Core.CommunityRoundMode.Paravoz;
     public override string Name => "METHADRENALINE";
     public override string Author => "Wechirok";
     public override string Description => "Private community gameplay and temporary facility anomalies.";
-    public override Version Version => new(1, 26, 4);
+    public override Version Version => new(1, 27, 0);
     public override LabApi.Loader.Features.Plugins.Enums.LoadPriority Priority => LabApi.Loader.Features.Plugins.Enums.LoadPriority.Lowest;
     public override Version RequiredApiVersion => new(1, 1, 7);
 
@@ -64,6 +65,7 @@ public sealed class ServerPlugin : Plugin<Config>
             Paravoz.Enable();
             Escort.Enable();
             HideAndSeek.Enable();
+            Modifiers.Enable();
             SiteMaps.Enable();
             Coin.Enable(Config);
             Blackout.Audio.Load(Config.BlackoutPrivateAmbienceFile, Config.BlackoutEffectsDirectory);
@@ -130,6 +132,7 @@ public sealed class ServerPlugin : Plugin<Config>
         SiteMaps?.Dispose();
         SiteMaps = null;
         Coin.Dispose();
+        Modifiers.Disable();
         HideAndSeek.Disable();
         Escort.Disable();
         Paravoz?.Dispose();
@@ -150,6 +153,7 @@ public sealed class ServerPlugin : Plugin<Config>
     {
         var mode = PerkRounds?.Policy.Mode;
         Director.BeginRound(mode);
+        Modifiers.Begin(mode);
         if (mode == Methadrenaline.Server.Core.CommunityRoundMode.Paravoz) Paravoz!.BeginRound();
         if (mode == Methadrenaline.Server.Core.CommunityRoundMode.Blackout) Blackout.Begin();
         if (mode == Methadrenaline.Server.Core.CommunityRoundMode.Escort) Paravoz!.RemoveSurfacePasses();
@@ -185,6 +189,7 @@ public sealed class ServerPlugin : Plugin<Config>
 
     private void ResetOtherRoundModes(bool keepBlackoutAnnouncementsMuted)
     {
+        Modifiers.Reset();
         Escort.Reset();
         Director.Reset();
         Blackout.Reset(keepBlackoutAnnouncementsMuted);

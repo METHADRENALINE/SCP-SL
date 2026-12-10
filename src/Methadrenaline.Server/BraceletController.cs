@@ -48,6 +48,7 @@ internal sealed class BraceletController : IDisposable
     internal static bool EligibleCaptor(Player player) => player.IsAlive;
     private static Player? Resolve(BraceletLife life)
     {
+        if (life.NetworkId == 0) return null;
         Player? player = Player.Get(life.NetworkId);
         return player != null && !player.IsDestroyed && player.LifeId == life.LifeId ? player : null;
     }
@@ -79,6 +80,7 @@ internal sealed class BraceletController : IDisposable
 
     internal void Bind(Player captor, Player prisoner)
     {
+        if (ServerPlugin.Instance?.Modifiers.IsAgent(prisoner) == true) return;
         if (Ledger.TryGet(Life(prisoner), out var existing) && (existing.Committed || existing.Captor.Equals(Life(captor)))) return;
         ReleasePrisoner(prisoner.NetworkId);
         if (Ledger.Bind(Life(prisoner), Life(captor), prisoner.Nickname, Vector3.Distance(captor.Position, prisoner.Position)))
@@ -171,7 +173,9 @@ internal sealed class BraceletController : IDisposable
 
     internal void Tick()
     {
-        if (disposed || (Ledger.Active.Count == 0 && Ledger.Notices.Count == 0 && explosions.Count == 0 && hudPlayers.Count == 0 && ServerPlugin.Instance?.Paravoz?.WaitingCarrier == null)) return;
+        if (disposed || (Ledger.Active.Count == 0 && Ledger.Notices.Count == 0 && explosions.Count == 0 &&
+            (hudPlayers.Count == 0 || hudPlayers.Count == 1 && ServerPlugin.Instance?.Modifiers.Agent != null) &&
+            ServerPlugin.Instance?.Paravoz?.WaitingCarrier == null)) return;
         float now = Now;
         if (now < nextCheck) return;
         nextCheck = now + 0.05f;
@@ -236,6 +240,16 @@ internal sealed class BraceletController : IDisposable
     }
 
     internal void CheckNow() { nextCheck = 0; Tick(); }
+
+    internal bool StartAgentSequence(Player agent)
+    {
+        var life = Life(agent);
+        if (!Ledger.Bind(life, default, agent.Nickname)) return IsCommitted(agent);
+        if (!Ledger.TryGet(life, out var binding)) return false;
+        lastPositions[life] = agent.Position;
+        BeginDetonation(binding, new Footprint(agent.ReferenceHub), agent, Now);
+        return binding.Committed;
+    }
 
     private void BeginDetonation(BraceletBinding binding, Footprint captor, Player prisoner, float now)
     {
@@ -311,6 +325,8 @@ internal sealed class BraceletController : IDisposable
 
     internal string Hud(Player viewer)
     {
+        if (ServerPlugin.Instance?.Modifiers is { } modifiers && modifiers.IsAgent(viewer))
+            return modifiers.Countdown;
         var rows = new List<string>();
         string waiting = ServerPlugin.Instance?.Paravoz?.WaitingHud(viewer) ?? "";
         if (waiting.Length > 0) rows.Add(waiting);
@@ -352,9 +368,10 @@ internal sealed class BraceletController : IDisposable
         return rows.Count == 0 ? "" : "<align=left><size=25>" + string.Join("\n", rows) + "</size></align>";
     }
 
-    private void UpdateHud()
+    internal void UpdateHud()
     {
         var viewers = new HashSet<Player>();
+        if (ServerPlugin.Instance?.Modifiers.Agent is { } agent) viewers.Add(agent);
         if (ServerPlugin.Instance?.Paravoz?.WaitingCarrier is { } waiting) viewers.Add(waiting);
         foreach (var life in Ledger.Active.SelectMany(b => new[] { b.Prisoner, b.Captor }).Concat(Ledger.Notices.Select(n => n.Binding.Captor)))
         {

@@ -18,6 +18,8 @@ internal static class RoleHudLocalization
         if (localization == null) return label;
         if (ServerPlugin.Instance?.HideAndSeek.IsHunter(subject) == true) label = "Hunter";
         if (ServerPlugin.Instance?.Escort.IsGuard(subject) == true) label = "Escort";
+        var modifiers = ServerPlugin.Instance?.Modifiers;
+        if (modifiers?.IsAgent(subject) == true) label = "O5 Council Agent";
         if (label == subject.Role.ToString()) label = subject.Role switch
         {
             RoleTypeId.CustomRole => "Custom role",
@@ -28,7 +30,11 @@ internal static class RoleHudLocalization
             RoleTypeId.ChaosFlamingo => "CI Flamingo",
             _ => label
         };
-        return localization.Catalog.Translate(label, localization.Language(Viewer ?? subject.ReferenceHub));
+        var language = localization.Language(Viewer ?? subject.ReferenceHub);
+        string role = localization.Catalog.Translate(label, language);
+        return modifiers?.Symptomatic(subject) == true
+            ? role + " " + localization.Catalog.Translate("with the Shelley virus", language)
+            : role;
     }
 
     internal static void Refresh(ReferenceHub hub)

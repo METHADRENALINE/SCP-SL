@@ -117,7 +117,7 @@ internal sealed class PerkRoundController : IDisposable
 
     internal void ScpKilled(PlayerDeathEventArgs ev)
     {
-        if (MapSpawningAllowed && ev.OldRole != RoleTypeId.Scp079 && ev.OldRole.GetTeam() == Team.SCPs &&
+        if (MapSpawningAllowed && ev.OldRole is not (RoleTypeId.Scp079 or RoleTypeId.Scp0492) && ev.OldRole.GetTeam() == Team.SCPs &&
             ev.Attacker != null && ev.Attacker != ev.Player)
             PerkSpawner.SpawnPerks();
     }
