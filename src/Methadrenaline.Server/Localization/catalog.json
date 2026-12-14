@@ -5188,5 +5188,83 @@
     "en": "Hunt · {0} s",
     "uk": "Полювання · {0} с",
     "ru": "Охота · {0} с"
+  },
+  {
+    "source": "Checkpoint EX-C",
+    "en": "Checkpoint EX-C",
+    "uk": "КПП EX-C",
+    "ru": "КПП EX-C"
+  },
+  {
+    "source": "Elevator system C",
+    "en": "Elevator system C",
+    "uk": "Ліфти C",
+    "ru": "Лифты C"
+  },
+  {
+    "source": "Greenhouse",
+    "en": "Greenhouse",
+    "uk": "Теплиця",
+    "ru": "Теплица"
+  },
+  {
+    "source": "Rapid recharge",
+    "en": "Rapid recharge",
+    "uk": "Швидка зарядка",
+    "ru": "Быстрая зарядка"
+  },
+  {
+    "source": "Power efficiency",
+    "en": "Power efficiency",
+    "uk": "Енергоефективність",
+    "ru": "Энергоэффективность"
+  },
+  {
+    "source": "Regenerate AUX power faster. Levels grant +10%, +20%, and +30%.",
+    "en": "Regenerate AUX power faster. Levels grant +10%, +20%, and +30%.",
+    "uk": "Прискорює відновлення AUX на 10%, 20% та 30% за рівнями.",
+    "ru": "Ускоряет восстановление AUX на 10%, 20% и 30% по уровням."
+  },
+  {
+    "source": "Spend less AUX on abilities. Levels reduce costs by 10%, 20%, and 30%.",
+    "en": "Spend less AUX on abilities. Levels reduce costs by 10%, 20%, and 30%.",
+    "uk": "Знижує витрати AUX на здібності на 10%, 20% та 30% за рівнями.",
+    "ru": "Снижает расход AUX на способности на 10%, 20% и 30% по уровням."
+  },
+  {
+    "source": "Regenerate AUX 10% faster.",
+    "en": "Regenerate AUX 10% faster.",
+    "uk": "AUX відновлюється на 10% швидше.",
+    "ru": "AUX восстанавливается на 10% быстрее."
+  },
+  {
+    "source": "Spend 10% less AUX.",
+    "en": "Spend 10% less AUX.",
+    "uk": "Витрати AUX знижено на 10%.",
+    "ru": "Расход AUX снижен на 10%."
+  },
+  {
+    "source": "Regenerate AUX 20% faster.",
+    "en": "Regenerate AUX 20% faster.",
+    "uk": "AUX відновлюється на 20% швидше.",
+    "ru": "AUX восстанавливается на 20% быстрее."
+  },
+  {
+    "source": "Spend 20% less AUX.",
+    "en": "Spend 20% less AUX.",
+    "uk": "Витрати AUX знижено на 20%.",
+    "ru": "Расход AUX снижен на 20%."
+  },
+  {
+    "source": "Regenerate AUX 30% faster.",
+    "en": "Regenerate AUX 30% faster.",
+    "uk": "AUX відновлюється на 30% швидше.",
+    "ru": "AUX восстанавливается на 30% быстрее."
+  },
+  {
+    "source": "Spend 30% less AUX.",
+    "en": "Spend 30% less AUX.",
+    "uk": "Витрати AUX знижено на 30%.",
+    "ru": "Расход AUX снижен на 30%."
   }
 ]

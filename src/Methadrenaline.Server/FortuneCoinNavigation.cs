@@ -87,7 +87,22 @@ internal sealed class FortuneCoinNavigation
     private readonly List<Passage>[] passages;
     private readonly Door[][] securityDoors;
     private readonly Dictionary<int, float> fights = new();
-    private readonly int surface;
+    private readonly int[] surfaces;
+
+    private int BestSurface(Search search)
+    {
+        int best = search.Best(surfaces[0]);
+        for (int i = 1; i < surfaces.Length; i++)
+        {
+            int candidate = search.Best(surfaces[i]);
+            if (search.Costs[candidate] < search.Costs[best]) best = candidate;
+        }
+        return best;
+    }
+
+    private static bool IsLightCheckpoint(Door door) =>
+        door.DoorName is DoorName.LczCheckpointA or DoorName.LczCheckpointB ||
+        door.NameTag == "LCZ_CHECKPOINT_C";
 
     internal FortuneCoinNavigation()
     {
@@ -97,10 +112,10 @@ internal sealed class FortuneCoinNavigation
         var lifts = Elevator.List.Select(lift => (Lift: lift, Doors: lift.Doors.ToArray())).ToArray();
         rooms = SplitLiftFloors(facility, lifts.Select(entry => entry.Doors));
         passages = rooms.Select(_ => new List<Passage>()).ToArray();
-        securityDoors = rooms.Select((room, index) => room.Doors.Where(door => (door.DoorName is
-            DoorName.LczCheckpointA or DoorName.LczCheckpointB or DoorName.HczCheckpoint or DoorName.EzGateA or DoorName.EzGateB) &&
+        securityDoors = rooms.Select((room, index) => room.Doors.Where(door => (IsLightCheckpoint(door) || door.DoorName is
+            DoorName.HczCheckpoint or DoorName.EzGateA or DoorName.EzGateB) &&
             door.Rooms.Count() == 1 && Index(room, door.Position) == index).ToArray()).ToArray();
-        surface = Array.FindIndex(rooms, room => room.Zone == FacilityZone.Surface);
+        surfaces = Enumerable.Range(0, rooms.Length).Where(i => rooms[i].Zone == FacilityZone.Surface).ToArray();
         signs = FortuneCoinSigns.Read();
         if (ItemType.SurfaceAccessPass.TryGetTemplate(out NativeKeycard template)) passTemplate = template as SingleUseKeycardItem;
         foreach (Door door in Door.List)
@@ -112,7 +127,7 @@ internal sealed class FortuneCoinNavigation
                     if (from != to) passages[from].Add(new Passage(to, door));
         }
         for (int from = 0; from < facility.Length; from++)
-            foreach (RoomIdentifier neighbor in facility[from].ConnectedRooms)
+            foreach (RoomIdentifier neighbor in facility[from].ConnectedRooms.Select(r => r.Base))
                 if (ids.TryGetValue(neighbor, out int to) && from != to &&
                     !HasPhysicalPassage(facility[from], neighbor))
                 {
@@ -189,7 +204,7 @@ internal sealed class FortuneCoinNavigation
         foreach (Player player in Player.ReadyList)
         {
             if (player == viewer || !player.IsAlive || player.IsHost || player.IsTutorial ||
-                !IsHostile(viewer, player) || PocketDimension.IsPlayerInside(player)) continue;
+                !IsHostile(viewer, player) || PocketDimensionRoom.IsPlayerInside(player)) continue;
             int room = Index(player.Room, player.Position);
             if (room < 0) continue;
             bool isScp = player.IsSCP || IsTrain(player);
@@ -219,9 +234,9 @@ internal sealed class FortuneCoinNavigation
     private (int[] Step, Pickup? Target, int[]? Warning) Plan(Player viewer, int start, float[] danger,
         List<(int Room, Vector3 Position, int Role)> scps, Pickup? preferred)
     {
-        if (surface < 0 || AlphaWarheadController.Detonated && start != surface)
+        if (surfaces.Length == 0 || AlphaWarheadController.Detonated && rooms[start].Zone != FacilityZone.Surface)
             return (new[] { NoExit }, null, null);
-        if (start == surface)
+        if (rooms[start].Zone == FacilityZone.Surface)
         {
             Vector3 closest = Escape.EscapeZones.Select(zone => zone.ClosestPoint(viewer.Position))
                 .DefaultIfEmpty(Escape.DefaultEscapeZone.ClosestPoint(viewer.Position))
@@ -237,7 +252,7 @@ internal sealed class FortuneCoinNavigation
             items.Any(card => card.Type == ItemType.SurfaceAccessPass && card.Base is SingleUseKeycardItem pass &&
                 securityDoors.SelectMany(doors => doors).Any(door => IsGate(door) && pass.GetPermissions(door.Base) != 0)));
         var current = Find(start, viewer.Position, viewer, access, danger);
-        if (current.First[current.Best(surface)] is { } direct) return (Step(viewer, start, direct), null, null);
+        if (current.First[BestSurface(current)] is { } direct) return (Step(viewer, start, direct), null, null);
 
         if (!viewer.IsDisarmed)
         {
@@ -328,7 +343,7 @@ internal sealed class FortuneCoinNavigation
                 float cost = (previous?.Cost ?? 0) + entry.Cost + 6;
                 var candidate = new Goal(previous?.First ?? card, previous == null ? path.First[entry.State] : previous.FirstStep,
                     after, remaining, cost, card);
-                float finish = cost + remaining.Costs[remaining.Best(surface)];
+                float finish = cost + remaining.Costs[BestSurface(remaining)];
                 if (finish < bestCost)
                 {
                     best = candidate;
@@ -384,7 +399,7 @@ internal sealed class FortuneCoinNavigation
         {
             float cost = current.Costs[current.Best(i)];
             if (float.IsPositiveInfinity(cost) || rooms[i].Name is not
-                (MapGeneration.RoomName.LczCheckpointA or MapGeneration.RoomName.LczCheckpointB or
+                (MapGeneration.RoomName.LczCheckpointA or MapGeneration.RoomName.LczCheckpointB or MapGeneration.RoomName.LczCheckpointC or
                  MapGeneration.RoomName.HczCheckpointToEntranceZone or MapGeneration.RoomName.EzGateA or MapGeneration.RoomName.EzGateB))
                 continue;
             int zone = ZoneLevel(rooms[i].Zone);
@@ -464,7 +479,7 @@ internal sealed class FortuneCoinNavigation
             var node = pending.Min;
             pending.Remove(node);
             int room = node.State / 2;
-            if (room == surface) continue;
+            if (rooms[room].Zone == FacilityZone.Surface) continue;
             foreach (var passage in passages[room])
             {
                 bool pass = (node.State & 1) != 0;
@@ -499,8 +514,7 @@ internal sealed class FortuneCoinNavigation
         bool lightLift = passage.Lift != null && source.Zone == FacilityZone.LightContainment;
         foreach (var door in securityDoors[room])
         {
-            bool mandatory = !initial && (gateLift && IsGate(door) || lightLift && door.DoorName is
-                DoorName.LczCheckpointA or DoorName.LczCheckpointB);
+            bool mandatory = !initial && (gateLift && IsGate(door) || lightLift && IsLightCheckpoint(door));
             if ((mandatory || checkpoint || Crosses(door, from, passage.Position)) &&
                 !CanUse(door, viewer, cards, ref pass)) return false;
         }

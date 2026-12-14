@@ -49,7 +49,8 @@ internal static class ParavozEnvironmentDiagnostics
                 pane.layer = 14;
                 pane.AddComponent<NetworkIdentity>();
                 var collider = pane.AddComponent<BoxCollider>(); collider.size = new Vector3(1, 2, .05f);
-                var native = pane.AddComponent<BreakableWindow>(); collider.enabled = true;
+                var native = pane.AddComponent<MapGeneration.Spawnables.BreakableGlass>(); collider.enabled = true;
+                HarmonyLib.AccessTools.Field(native.GetType(), "_targetDisable").SetValue(native, collider.gameObject);
                 var window = Window.Get(native)!;
                 void Place(Vector3 delta) { pane.transform.position = origin + delta; Physics.SyncTransforms(); }
                 void Fire() => plugin.Paravoz.Abilities.FireTick(carrier);
@@ -65,8 +66,8 @@ internal static class ParavozEnvironmentDiagnostics
                 var child = new GameObject("SecondCollider"); child.transform.SetParent(pane.transform, false);
                 child.layer = 14; child.AddComponent<BoxCollider>().size = new Vector3(1, 2, .04f);
                 Physics.SyncTransforms(); Fire();
-                Check("glass_takes_one_native_hit_per_tick", native.Health == 15 && !native.NetworkIsBroken);
-                Fire(); Check("glass_breaks_after_two_hits", native.NetworkIsBroken && native.Health == 0);
+                Check("glass_takes_one_native_hit_per_tick", native.Health == 15 && !native.IsBroken);
+                Fire(); Check("glass_breaks_after_two_hits", native.IsBroken && native.Health == 0);
                 Check("glass_keeps_carrier_attribution", native.LastAttacker.Hub == hub);
                 plugin.Paravoz.Abilities.Forget(carrier.NetworkId);
 
@@ -82,7 +83,7 @@ internal static class ParavozEnvironmentDiagnostics
                 plugin.SiteMaps.BeginRound();
                 Check("paravoz_removes_existing_maps", !Pickup.List.Any(p => plugin.SiteMaps.IsMap(p.Type, p.Serial)) &&
                     !carrier.Items.Any(item => item.Serial == serial));
-                Check("paravoz_blocks_map_command", plugin.SiteMaps.GiveTo(runner) == "Site-02 Maps are unavailable in Paravoz mode.");
+                Check("paravoz_blocks_map_command", plugin.SiteMaps.GiveTo(runner) == "Site-02 Maps are unavailable in this mode.");
                 completed = true;
             }
             finally

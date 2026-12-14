@@ -88,12 +88,13 @@ def build(game: Path, app: Path, port: int, music: Path) -> None:
                f'-p:ServerDependenciesPath={app / "LabAPI/dependencies" / str(port)}',
                f'-p:ServerPluginsPath={app / "LabAPI/plugins" / str(port)}',
                f'-p:ParavozMusicFile={music}']
+    subprocess.run(['dotnet', 'run', '--project', str(REPO / 'src/LabApiRelink'), '-c', 'Release', '--',
+                    str(game / 'SCPSL_Data/Managed'), str(app / 'LabAPI/dependencies' / str(port)),
+                    str(app / 'LabAPI/plugins' / str(port))], check=True)
     projects = [('src/SecretAPI/SecretAPI/SecretAPI.csproj', ['SecretAPI.dll']),
                 ('src/ScpProximityChat/ScpProximityChat.SecretAPI/ScpProximityChat.SecretAPI.csproj',
                  ['ScpProximityChat.Core.dll', 'ScpProximityChat.SecretAPI.dll']),
-                ('src/Methadrenaline.Server/Methadrenaline.Server.csproj', ['Methadrenaline.Server.dll']),
-                ('src/Methadrenaline.Npcs/Methadrenaline.Npcs.csproj', ['Methadrenaline.Npcs.dll']),
-                ('src/Methadrenaline.RouteCapture/Methadrenaline.RouteCapture.csproj', ['Methadrenaline.RouteCapture.dll'])]
+                ('src/Methadrenaline.Server/Methadrenaline.Server.csproj', ['Methadrenaline.Server.dll'])]
     for relative, names in projects:
         project = REPO / relative
         subprocess.run(['dotnet', 'build', str(project), '-c', 'Release', '--nologo', *options], check=True)
@@ -136,9 +137,10 @@ def main() -> int:
     manifest = json.loads((REPO / 'deployment/manifest.json').read_text())
     if not args.skip_server_download:
         subprocess.run([args.steamcmd, '+force_install_dir', str(game), '+login', 'anonymous',
-                        '+app_update', str(manifest['game']['steam_app']), 'validate', '+quit'], check=True)
+                        '+app_update', str(manifest['game']['steam_app']), '-beta',
+                        manifest['game']['branch'], 'validate', '+quit'], check=True)
     managed = game / 'SCPSL_Data/Managed'
-    for name in ['Assembly-CSharp.dll', 'LabApi.dll', 'mscorlib.dll']:
+    for name in ['Assembly-CSharp.dll', 'Northwood.SCPSL.dll', 'DigitalDust.dll', 'LabApi.dll', 'mscorlib.dll']:
         if not (managed / name).is_file():
             parser.error('The dedicated game server is missing or incomplete')
     if not (game / 'LocalAdmin').is_file():
@@ -150,6 +152,7 @@ def main() -> int:
     for entry in manifest['artifacts']:
         install_artifact(app, entry, args.port, cache)
     build(game, app, args.port, music)
+    write(app / 'LabAPI' / f'LabApi-{args.port}.yml', b'load_unsupported_plugins: true\n')
     write(root / 'serverctl', (REPO / 'deployment/serverctl').read_bytes(), 0o700)
     write(root / 'instance.json', json.dumps({'port': args.port}, indent=2).encode() + b'\n')
     print('Installation complete. Edit private settings under state/SCP Secret Laboratory before starting ./serverctl start.')

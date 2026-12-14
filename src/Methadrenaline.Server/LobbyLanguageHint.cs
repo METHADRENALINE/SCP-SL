@@ -24,7 +24,7 @@ internal sealed class LobbyLanguageHint(LocalizationService localization) : IDis
         ServerEvents.RoundStarted += Hide;
         ServerEvents.RoundRestarted += Hide;
         PlayerEvents.Left += Left;
-        if (!Round.IsRoundStarted && !RoundRestarting.RoundRestart.IsRoundRestarting) Show();
+        if (!Round.IsRoundStarted && !ServerPlugin.Restarting) Show();
     }
 
     private void Show()

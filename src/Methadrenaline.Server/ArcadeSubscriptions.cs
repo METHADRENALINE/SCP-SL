@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using LabApi.Events.Handlers;
+using LabApi.Events;
 using ArcadeCore = SwiftArcadeMode.Core;
 
 namespace Methadrenaline.Server;
@@ -28,10 +29,33 @@ internal static class ArcadeSubscriptions
         return result.ToArray();
     }
 
-    internal static int Count() => Events.Sum(pair => ((Delegate?)pair.Field.GetValue(null))?.GetInvocationList().Count(IsArcade) ?? 0);
+    private static readonly FieldInfo[] LabEvents = typeof(PlayerEvents).Assembly.GetTypes()
+        .Where(t => t.Namespace == "LabApi.Events.Handlers" && !t.ContainsGenericParameters)
+        .SelectMany(t => t.GetFields(BindingFlags.Static | BindingFlags.Public))
+        .Where(f => typeof(LabEvent).IsAssignableFrom(f.FieldType)).ToArray();
+    private static readonly MethodInfo Collect = AccessTools.Method(typeof(LabEvent), "GetSortedHandlers");
+    private static readonly MethodInfo Remove = AccessTools.Method(typeof(LabEvent), "Remove");
+
+    private static IEnumerable<(LabEvent Event, Delegate Handler)> Subscriptions()
+    {
+        var callbacks = new List<Delegate>();
+        var args = new object[] { callbacks };
+        foreach (var field in LabEvents)
+        {
+            if (field.GetValue(null) is not LabEvent evt) continue;
+            callbacks.Clear();
+            Collect.Invoke(evt, args);
+            foreach (var callback in callbacks)
+                if (IsArcade(callback)) yield return (evt, callback);
+        }
+    }
+
+    internal static int Count() => Subscriptions().Count() + Events.Sum(pair => ((Delegate?)pair.Field.GetValue(null))?.GetInvocationList().Count(IsArcade) ?? 0);
 
     internal static void Clear()
     {
+        foreach (var sub in Subscriptions().ToArray())
+            Remove.Invoke(sub.Event, new object[] { sub.Handler });
         foreach (var pair in Events)
             foreach (var callback in (((Delegate?)pair.Field.GetValue(null))?.GetInvocationList() ?? Array.Empty<Delegate>()).Where(IsArcade))
                 pair.Event.GetRemoveMethod(true)!.Invoke(null, new object[] { callback });

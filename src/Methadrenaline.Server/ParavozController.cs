@@ -479,16 +479,16 @@ internal sealed class ParavozController : IDisposable
         var controller = DecontaminationController.Singleton;
         if (controller == null) return;
         var previous = controller.DecontaminationOverride;
-        double startTime = controller.NetworkRoundStartTime;
+        float startTime = DecontaminationController.ElapsedTime;
         decontamination = new RestorationScope(error => Logger.Error("[METHADRENALINE] Decontamination cleanup: " + error));
         decontamination.Add(() =>
         {
             if (!controller) return;
-            controller.NetworkRoundStartTime = startTime;
+            DecontaminationController.ElapsedTime = startTime;
             controller.DecontaminationOverride = previous;
         });
-        controller.DecontaminationOverride = DecontaminationController.DecontaminationStatus.Disabled;
-        controller.NetworkRoundStartTime = 0;
+        controller.DecontaminationOverride = DecontaminationStatus.Disabled;
+        DecontaminationController.ElapsedTime = 0;
     }
 
     internal void Reset()

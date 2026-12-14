@@ -23,7 +23,7 @@ public sealed class GameModeCommand : ICommand
         if (!ModeVotePolicy.TryMode(value, out var mode)) { response = Description; return false; }
         var plugin = ServerPlugin.Instance;
         if (plugin == null) { response = "METHADRENALINE is disabled."; return false; }
-        if (Round.IsRoundStarted || RoundRestarting.RoundRestart.IsRoundRestarting)
+        if (Round.IsRoundStarted || ServerPlugin.Restarting)
         { response = "Choose a mode in the lobby, before the round starts."; return false; }
         if (mode is (CommunityRoundMode.Paravoz or CommunityRoundMode.HideAndSeek) && System.Linq.Enumerable.Count(EventDirector.Participants) < 2)
         { response = ModeVotePolicy.Label(mode) + " requires at least two players."; return false; }

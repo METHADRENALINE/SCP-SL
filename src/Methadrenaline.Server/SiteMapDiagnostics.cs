@@ -131,7 +131,8 @@ internal static class SiteMapDiagnostics
             player.CurrentItem = card;
             foreach (var zone in new[] { FacilityZone.LightContainment, FacilityZone.HeavyContainment, FacilityZone.Entrance })
             {
-                var room = Room.Get(zone).First(r => Room.GetRoomAtPosition(r.Position + Vector3.up) == r);
+                var room = Room.Get(zone).Where(r => Room.GetRoomAtPosition(r.Position + Vector3.up) == r)
+                    .OrderByDescending(r => r.Name == RoomName.Unnamed).First();
                 player.Position = room.Position + Vector3.up;
                 maps.RefreshViewers(new[] { player });
                 string text = hud(player, typeof(SiteMapController), "HudTag").Replace('\u00A0', ' ');

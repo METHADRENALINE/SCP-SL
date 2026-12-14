@@ -413,7 +413,7 @@ internal sealed partial class HideAndSeekRound
     private void Left(PlayerLeftEventArgs ev)
     {
         Forget(ev.Player);
-        if (ev.Player != soloPlayer || RoundRestarting.RoundRestart.IsRoundRestarting) return;
+        if (ev.Player != soloPlayer || ServerPlugin.Restarting) return;
         Reset();
         Round.Restart();
     }

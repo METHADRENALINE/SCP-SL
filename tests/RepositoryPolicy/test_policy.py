@@ -9,6 +9,14 @@ spec.loader.exec_module(policy)
 
 
 class PublicationPolicyTests(unittest.TestCase):
+    def test_release_tag_is_not_a_server_address(self):
+        path = 'deployment/manifest.json'
+        tag = b'.'.join([b'2', b'0', b'0', b'1'])
+        asset = b'https://github.com/owner/project/releases/download/' + tag + b'/plugin.dll'
+        self.assertEqual([], policy.problems(path, asset))
+        self.assertIn('non-example network address', policy.problems(path, asset + b' ' + tag))
+        self.assertIn('non-example network address', policy.problems(path, b'https://' + tag + b'/plugin.dll'))
+
     def test_root_readme_is_allowed_and_still_scanned(self):
         self.assertEqual([], policy.problems('README.md', (ROOT / 'README.md').read_bytes()))
         for name in ['src/README.md', 'README.txt', 'readme.md', 'docs/README.md']:
