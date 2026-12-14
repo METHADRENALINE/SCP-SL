@@ -21,7 +21,7 @@ internal static class BlackoutWarnings
     internal static void RefreshClients()
     {
         if (DecontaminationController.Singleton is { } decon && decon)
-            decon.SetSyncVarDirtyBit(1UL);
+            decon.SetSyncVarDirtyBit(2UL);
         if (AlphaWarheadController.Singleton is { } warhead && warhead)
             warhead.SetSyncVarDirtyBit(1UL);
     }
@@ -110,7 +110,7 @@ internal static class BlackoutClientWarningState
     private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase original)
     {
         bool decon = original.DeclaringType == typeof(DecontaminationController);
-        var field = AccessTools.Field(original.DeclaringType, decon ? nameof(DecontaminationController.RoundStartTime) : nameof(AlphaWarheadController.Info));
+        var field = AccessTools.Field(original.DeclaringType, decon ? "_decontaminationOverride" : nameof(AlphaWarheadController.Info));
         var clientValue = AccessTools.Method(typeof(BlackoutClientWarningState), decon ? nameof(ClientDecontaminationStart) : nameof(ClientWarheadInfo));
         foreach (var instruction in instructions)
         {
@@ -123,8 +123,8 @@ internal static class BlackoutClientWarningState
         }
     }
 
-    private static double ClientDecontaminationStart(DecontaminationController decon)
-        => BlackoutWarnings.Muted ? 0d : decon.RoundStartTime;
+    private static DecontaminationStatus ClientDecontaminationStart(DecontaminationController decon)
+        => BlackoutWarnings.Muted ? DecontaminationStatus.Disabled : decon.DecontaminationOverride;
 
     private static AlphaWarheadSyncInfo ClientWarheadInfo(AlphaWarheadController warhead)
     {
@@ -135,10 +135,4 @@ internal static class BlackoutClientWarningState
             return playback.ShowsFinale ? warhead.Info : default;
         return warhead.Info;
     }
-}
-
-[HarmonyPatch(typeof(AlphaWarheadController), nameof(AlphaWarheadController.RpcShake))]
-internal static class BlackoutWarheadShake
-{
-    private static bool Prefix() => !BlackoutWarnings.Muted;
 }

@@ -100,7 +100,10 @@ def problems(path: str, data: bytes) -> list[str]:
     numeric_ids = re.findall(r'(?<![\w])\d{17,20}(?![\w])', text)
     if any(value not in EXAMPLE_IDS for value in numeric_ids):
         found.append('non-example account identifier')
-    address_text = re.sub(r'"version":\s*"[0-9]+(?:\.[0-9]+){3}"', '', text) if path == 'deployment/manifest.json' else text
+    address_text = text
+    if path == 'deployment/manifest.json':
+        address_text = re.sub(r'"version":\s*"[0-9]+(?:\.[0-9]+){3}"', '', text)
+        address_text = re.sub(r'https://github\.com/[\w.-]+/[\w.-]+/releases/download/\d+(?:\.\d+){3}(?=/)', '', address_text)
     for candidate in IPV4.findall(address_text):
         try:
             address = ipaddress.ip_address(candidate)

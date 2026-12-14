@@ -34,7 +34,7 @@ public static partial class AdminToyExtensions
 
         public PrimitiveObjectToy WithType(PrimitiveType type)
         {
-            toy.Type = type;
+            toy.Type = (global::AdminToys.PrimitiveToyType)type;
             return toy;
         }
 

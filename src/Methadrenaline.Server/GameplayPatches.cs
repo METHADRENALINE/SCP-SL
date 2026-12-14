@@ -30,8 +30,8 @@ internal static class ParavozAutomaticWarheadPatch
 [HarmonyPatch(typeof(DecontaminationController), "set_DecontaminationOverride")]
 internal static class ParavozDecontaminationPatch
 {
-    private static bool Prefix(DecontaminationController.DecontaminationStatus value)
-        => value == DecontaminationController.DecontaminationStatus.Disabled || (ServerPlugin.Instance?.Paravoz?.Active != true && ServerPlugin.Instance?.HideAndSeek.Active != true);
+    private static bool Prefix(DecontaminationStatus value)
+        => value == DecontaminationStatus.Disabled || (ServerPlugin.Instance?.Paravoz?.Active != true && ServerPlugin.Instance?.HideAndSeek.Active != true);
 }
 
 [HarmonyPatch(typeof(NativeRadio), nameof(NativeRadio.OnAdded))]
@@ -41,7 +41,7 @@ internal static class RadioAcquisitionPatch
     {
         if (!Mirror.NetworkServer.active) return;
         __instance.BatteryPercent = 100;
-        ____rangeId = (byte)RadioMessages.RadioRangeLevel.UltraRange;
+        ____rangeId = (byte)RadioMessages.RadioRangeLevel.Long;
     }
 }
 
@@ -51,15 +51,15 @@ internal static class UltraRangeRadioPickupPatch
     private static void Postfix(NativeRadioPickup __instance)
     {
         if (Mirror.NetworkServer.active)
-            __instance.NetworkSavedRange = (byte)RadioMessages.RadioRangeLevel.UltraRange;
+            __instance.NetworkSavedRange = (byte)RadioMessages.RadioRangeLevel.Long;
     }
 }
 
 [HarmonyPatch(typeof(Player), "get_CurrentSpectators")]
 internal static class ValidSpectatorsPatch
 {
-    private static void Postfix(Player __instance, List<Player> __result)
-        => __result.RemoveAll(p => p.IsDestroyed || p.RoleBase is not SpectatorRole || p.CurrentlySpectating != __instance);
+    private static void Postfix(Player __instance, ref IEnumerable<Player> __result)
+        => __result = System.Linq.Enumerable.Where(__result, p => !p.IsDestroyed && p.RoleBase is SpectatorRole && p.CurrentlySpectating == __instance);
 }
 
 [HarmonyPatch(typeof(UltimateHUD.Options), "GetRoleDisplayName")]

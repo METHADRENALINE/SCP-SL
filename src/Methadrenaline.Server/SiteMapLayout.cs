@@ -39,8 +39,8 @@ internal sealed class SiteMapLayout
         font = Resources.Load<TMP_FontAsset>("Fonts & Materials/LiberationSans SDF");
         if (!font || font.faceInfo.ascentLine <= font.faceInfo.descentLine)
             throw new InvalidOperationException("The native map font metrics are unavailable.");
-        rooms = generated.OrderByDescending(room => room.MainCoords.z)
-            .ThenBy(room => room.MainCoords.x).ThenBy(room => room.MainCoords.y).ToArray();
+        rooms = generated.OrderByDescending(room => room.MainCoords?.z)
+            .ThenBy(room => room.MainCoords?.x).ThenBy(room => room.MainCoords?.y).ToArray();
         const float grid = 15f;
         float left = rooms.Min(room => room.transform.position.x) - grid / 2;
         float top = rooms.Max(room => room.transform.position.z) + grid / 2;
@@ -169,7 +169,7 @@ internal sealed class SiteMapLayout
                      new Vector2(Mathf.Floor(centers[Array.IndexOf(rooms, room)].x / side),
                          Mathf.Floor(centers[Array.IndexOf(rooms, room)].y / side))))
         {
-            var shared = group.OrderBy(room => room.MainCoords.y).ToArray();
+            var shared = group.OrderBy(room => room.MainCoords?.y).ToArray();
             for (int slot = 0; slot < shared.Length; slot++)
             {
                 var room = shared[slot];

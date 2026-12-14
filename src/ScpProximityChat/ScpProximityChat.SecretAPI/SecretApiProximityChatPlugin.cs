@@ -25,7 +25,7 @@ public sealed class SecretApiProximityChatPlugin : Plugin<SecretApiProximityChat
 
     public override Version Version => GetType().Assembly.GetName().Version;
 
-    public override Version RequiredApiVersion { get; } = new(1, 0, 0);
+    public override Version RequiredApiVersion { get; } = new(2, 0, 0);
 
     private readonly PersonalizationEventHandlers _handlers = new();
     private static readonly Tag VoiceTipTag = new("scp-proximity.keybind");

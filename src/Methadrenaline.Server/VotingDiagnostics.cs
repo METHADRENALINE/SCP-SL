@@ -22,6 +22,7 @@ internal static class VotingDiagnostics
         var policy = (ModeVotePolicy)AccessTools.Field(typeof(ModeVotingController), "policy").GetValue(voting);
         bool locked = Round.IsLobbyLocked;
         short timer = RoundStart.singleton.Timer;
+        var startTimestamp = RoundStart.singleton.NetworkRoundStartTimestamp;
         var next = plugin.PerkRounds!.NextMode;
         var checks = new List<string>();
         void Check(string name, bool result) => checks.Add(name + "=" + (result ? "PASS" : "FAIL"));
@@ -57,7 +58,7 @@ internal static class VotingDiagnostics
         finally
         {
             RoundStart.singleton.NetworkTimer = timer;
-            ((System.Diagnostics.Stopwatch)AccessTools.Field(typeof(RoundStart), "RoundStartTimer").GetValue(null)).Reset();
+            RoundStart.singleton.NetworkRoundStartTimestamp = startTimestamp;
             plugin.PerkRounds.NextMode = next;
             policy.Reset();
             voting.AdministrativeStart = false;

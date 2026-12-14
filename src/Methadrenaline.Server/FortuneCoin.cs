@@ -117,7 +117,7 @@ internal sealed class FortuneCoin : IDisposable
     {
         var player = ev.Player;
         if (!serials.TryGet(ev.CoinItem.Serial, out var bank) || !Round.IsRoundInProgress || !player.IsAlive || !player.IsHuman ||
-            player.IsHost || player.IsNpc || player.IsDummy || PocketDimension.IsPlayerInside(player)) return;
+            player.IsHost || player.IsNpc || player.IsDummy || PocketDimensionRoom.IsPlayerInside(player)) return;
         if (sessions.ContainsKey(player)) return;
         float now = Time.unscaledTime;
         if (cooldowns.TryGetValue(player, out float next) && next > now) return;
@@ -193,12 +193,12 @@ internal sealed class FortuneCoin : IDisposable
         session.Speech.PlayCue(clip);
         yield return Timing.WaitForSeconds(PocketAudioLength);
         if (!CanPlay(session) || AlphaWarheadController.Detonated ||
-            !PocketReady() || PocketDimension.IsPlayerInside(player)) yield break;
-        PocketDimension.ForceInside(player);
+            !PocketReady() || PocketDimensionRoom.IsPlayerInside(player)) yield break;
+        PocketDimensionRoom.ForceInside(player);
         yield return Timing.WaitForSeconds(.2f);
-        if (!CanPlay(session) || !PocketDimension.IsPlayerInside(player)) yield break;
+        if (!CanPlay(session) || !PocketDimensionRoom.IsPlayerInside(player)) yield break;
 
-        var portals = PocketDimension.PocketTeleports.Where(p => p.GameObject && p.Collider).ToArray();
+        var portals = PocketDimensionRoom.PocketTeleports.Where(p => p.GameObject && p.Collider).ToArray();
         if (portals.Length == 0) yield break;
         var center = Vector3.zero;
         foreach (var p in portals) center += p.Collider.bounds.center;
@@ -211,7 +211,7 @@ internal sealed class FortuneCoin : IDisposable
         {
             if (!InPocket(session)) yield break;
             bool final = step == changes;
-            var portal = FortunePocketAdvice.Pick(PocketDimension.PocketTeleports.Where(p => p.GameObject),
+            var portal = FortunePocketAdvice.Pick(PocketDimensionRoom.PocketTeleports.Where(p => p.GameObject),
                 p => p.IsExit, shown, previous, final, random);
             if (portal == null) yield break;
             PointAt(session, center, portal);
@@ -227,7 +227,7 @@ internal sealed class FortuneCoin : IDisposable
         while (InPocket(session)) yield return Timing.WaitForSeconds(.5f);
     }
 
-    private bool InPocket(Session session) => CanPlay(session) && PocketDimension.IsPlayerInside(session.Player);
+    private bool InPocket(Session session) => CanPlay(session) && PocketDimensionRoom.IsPlayerInside(session.Player);
 
     private static void PointAt(Session session, Vector3 origin, PocketTeleport portal)
     {
@@ -237,7 +237,7 @@ internal sealed class FortuneCoin : IDisposable
         {
             var marker = PrimitiveObjectToy.Create(position, networkSpawn: false);
             session.ExitMarker = marker;
-            marker.Type = PrimitiveType.Sphere;
+            marker.Type = AdminToys.PrimitiveToyType.Sphere;
             marker.Flags = AdminToys.PrimitiveFlags.Visible;
             marker.Color = new Color(1f, .82f, .18f);
             marker.Scale = Vector3.one * .8f;
@@ -283,9 +283,9 @@ internal sealed class FortuneCoin : IDisposable
 
     private static bool PocketReady()
     {
-        if (PocketDimension.Instance == null || PocketDimensionTeleport.DebugBool) return false;
+        if (PocketDimensionRoom.Instance == null || PocketDimensionTeleport.DebugBool) return false;
         int wrong = 0, right = 0;
-        foreach (var portal in PocketDimension.PocketTeleports)
+        foreach (var portal in PocketDimensionRoom.PocketTeleports)
         {
             if (!portal.GameObject) continue;
             if (portal.IsExit) right++;

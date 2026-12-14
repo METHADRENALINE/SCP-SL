@@ -22,6 +22,9 @@ public sealed class ServerPlugin : Plugin<Config>
 {
     private const string PatchId = "methadrenaline.server";
     private Harmony? harmony;
+    internal static bool Restarting { get; private set; }
+    private static void BeginRestart() => Restarting = true;
+    private static void EndRestart() => Restarting = false;
     internal static ServerPlugin? Instance { get; private set; }
     internal EventDirector Director { get; private set; } = null!;
     internal LocalizationService? Localization { get; private set; }
@@ -41,14 +44,17 @@ public sealed class ServerPlugin : Plugin<Config>
     public override string Name => "METHADRENALINE";
     public override string Author => "Wechirok";
     public override string Description => "Private community gameplay and temporary facility anomalies.";
-    public override Version Version => new(1, 27, 0);
+    public override Version Version => new(1, 29, 0);
     public override LabApi.Loader.Features.Plugins.Enums.LoadPriority Priority => LabApi.Loader.Features.Plugins.Enums.LoadPriority.Lowest;
-    public override Version RequiredApiVersion => new(1, 1, 7);
+    public override Version RequiredApiVersion => new(2, 0, 0);
 
     public override void Enable()
     {
         Config.Validate();
         Instance = this;
+        EndRestart();
+        RoundRestarting.RoundRestart.OnRestartTriggered += BeginRestart;
+        ServerEvents.WaitingForPlayers += EndRestart;
         Director = new EventDirector(Config);
         try
         {
@@ -96,15 +102,19 @@ public sealed class ServerPlugin : Plugin<Config>
             PlayerEvents.ChangingRadioRange += ChangingRadioRange;
             Logger.Info($"[METHADRENALINE] Enabled: preferences={Config.PreferredScpRoles}, maximum SCPs={RolePolicy.MaxScps}, radios={Config.RadiosForHumans}, events={Config.EventsEnabled}, chaos=1-2 bundles/round, chaos notifications=off; modes=Vanilla (almost)/Paravoz/Blackout/Escort/Hide and Seek; radios=infinite; random_grenades=off.");
         }
-        catch
+        catch (Exception error)
         {
-            Disable();
+            Logger.Error("[METHADRENALINE] Enable failed: " + error);
+            try { Disable(); }
+            catch (Exception cleanup) { Logger.Error("[METHADRENALINE] Cleanup failed: " + cleanup.Message); }
             throw;
         }
     }
 
     public override void Disable()
     {
+        RoundRestarting.RoundRestart.OnRestartTriggered -= BeginRestart;
+        ServerEvents.WaitingForPlayers -= EndRestart;
         ServerEvents.RoundStarted -= RoundStarted;
         ServerEvents.RoundEnded -= RoundEnded;
         ServerEvents.WaitingForPlayers -= Reset;
@@ -201,7 +211,7 @@ public sealed class ServerPlugin : Plugin<Config>
     internal bool BeginHideAndSeekSolo(int playerId, bool asHunter, out string response)
     {
         var players = RoundParticipants.ConnectedPlayers.ToArray();
-        if (!Round.IsRoundInProgress || RoundRestarting.RoundRestart.IsRoundRestarting || players.Length != 1)
+        if (!Round.IsRoundInProgress || ServerPlugin.Restarting || players.Length != 1)
         { response = "Solo Hide and Seek requires exactly one connected player and an active round."; return false; }
         if (players[0].PlayerId != playerId)
         { response = "Player not found."; return false; }

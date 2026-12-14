@@ -42,7 +42,7 @@ internal sealed class EventHandlers : CustomEventsHandler
             return;
         }
         ev.Player.VoiceModule!.CurrentChannel = VoiceChatChannel.Proximity;
-        if (ev.Player.IsSCP && Intercom.CheckPerms(ev.Player.ReferenceHub))
+        if (ev.Player.IsSCP && Intercom.CheckPerms(ev.Player.ReferenceHub, null))
         {
             ev.IsAllowed = IntercomSpeech.Process(ev.Player, ref ev.Message);
             return;
