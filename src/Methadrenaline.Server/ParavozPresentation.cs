@@ -150,7 +150,7 @@ internal sealed class ParavozPresentation : IDisposable
                 var ember = PrimitiveToy.Create(Vector3.zero, parent, networkSpawn: false);
                 emitter.Toys.Add(ember);
                 emitter.Embers.Add(ember);
-                ember.Type = AdminToys.PrimitiveToyType.Sphere;
+                ember.Type = PrimitiveType.Sphere;
                 ember.Flags = PrimitiveFlags.Visible;
                 ember.Color = i % 2 == 0 ? new Color(1, 0.35f, 0.035f) : new Color(1, 0.12f, 0.01f);
             }

@@ -109,7 +109,7 @@ internal sealed class PerkRoundController : IDisposable
 
     internal bool IsCurrent(int epoch) => !disposed && Active && epoch == Epoch;
 
-    private bool MapSpawningAllowed => Active && PerkSpawner.AllowSpawn && !ServerPlugin.Restarting;
+    private bool MapSpawningAllowed => Active && PerkSpawner.AllowSpawn && !RoundRestarting.RoundRestart.IsRoundRestarting;
 
     internal bool CanSpawnPerkIn(FacilityZone zone) =>
         zone == FacilityZone.Surface || (!(spawnedOnDetonation || Warhead.IsDetonated) &&
@@ -138,7 +138,7 @@ internal sealed class PerkRoundController : IDisposable
 
     internal bool TrySpawnPerks(bool replace, out string response)
     {
-        if (!Round.IsRoundInProgress || ServerPlugin.Restarting)
+        if (!Round.IsRoundInProgress || RoundRestarting.RoundRestart.IsRoundRestarting)
         {
             response = replace ? "Perk respawn requires an active round." : "Perk spawning requires an active round.";
             return false;
@@ -161,7 +161,7 @@ internal sealed class PerkRoundController : IDisposable
             response = "Enter a positive number of upgrade choices.";
             return false;
         }
-        if (!Round.IsRoundInProgress || ServerPlugin.Restarting)
+        if (!Round.IsRoundInProgress || RoundRestarting.RoundRestart.IsRoundRestarting)
         {
             response = "Granting SCP upgrade choices requires an active round.";
             return false;

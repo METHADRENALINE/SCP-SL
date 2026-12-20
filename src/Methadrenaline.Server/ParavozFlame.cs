@@ -20,7 +20,7 @@ internal static class ParavozFlame
             var flame = PrimitiveToy.Create(Vector3.zero, parent, networkSpawn: false);
             toys.Add(flame);
             flames.Add(flame);
-            flame.Type = AdminToys.PrimitiveToyType.Sphere;
+            flame.Type = PrimitiveType.Sphere;
             flame.Flags = PrimitiveFlags.Visible;
             flame.Color = i % 2 == 0 ? new Color(1, 0.15f, 0.015f, 0.55f) : new Color(1, 0.72f, 0.12f, 0.8f);
         }

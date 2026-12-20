@@ -142,7 +142,7 @@ internal static class PerkRoundDiagnostics
             check("perk_spawn_event_host_available", false);
             return;
         }
-        var surface = Room.Get(FacilityZone.Surface).FirstOrDefault(r => r.Name == MapGeneration.RoomName.SzExterior);
+        var surface = Room.Get(FacilityZone.Surface).FirstOrDefault();
         var main = surface == null ? null : PerkRoomSpawnPatch.SpawnPosition(surface);
         var exit = surface == null ? null : PerkRoomSpawnPatch.SurfaceExitSpawnPosition(surface);
         check("surface_main_spawns_two_meters_over_floor", main is { } first && IsSurfaceDrop(first));
@@ -187,7 +187,7 @@ internal static class PerkRoundDiagnostics
 
         Pickup[] NewPickups(HashSet<ushort> prior) => Pickup.List.Where(p =>
             !prior.Contains(p.Serial) && PerkSpawner.PerkPickups.ContainsKey(p.Serial)).ToArray();
-        bool IsSurfaceDrop(Vector3 point) => Room.GetRoomAtPosition(point)?.Zone == FacilityZone.Surface && !global::Escape.DefaultEscapeZone.Contains(point) &&
+        bool IsSurfaceDrop(Vector3 point) => Room.GetRoomAtPosition(point) == surface &&
             Physics.Raycast(point, Vector3.down, out var floor, 2.1f, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
             floor.normal.y > .95f && Mathf.Abs(floor.distance - 2f) < .05f;
     }
@@ -308,21 +308,23 @@ internal static class PerkRoundDiagnostics
             candidate && candidate.Room && candidate.Room.Zone == MapGeneration.FacilityZone.HeavyContainment &&
             Scp079InteractableBase.TryGetInteractable<Scp079Camera>(candidate.SyncId, out var registered) &&
             registered == candidate).ToArray();
+        var setCamera = AccessTools.PropertySetter(typeof(Scp079CurrentCameraSync), nameof(Scp079CurrentCameraSync.CurrentCamera));
         foreach (var origin in cameras)
         {
-            camera.SetCurrentCamera(origin);
+            setCamera.Invoke(camera, new object[] { origin });
             var target = cameras.FirstOrDefault(candidate =>
                 candidate != origin && camera.GetSwitchCost(candidate) > 0 && camera.GetSwitchCost(candidate) < energy.MaxAux);
             if (!target) continue;
 
             float price = camera.GetSwitchCost(target) * factor;
+            // The discounted balance is deliberately too low to pay the original price.
             energy.CurrentAux = price + .01f;
             using var writer = NetworkWriterPool.Get();
-            writer.WriteByte(0);
+            writer.WriteByte(0); // ClientSwitchState.None accompanies a confirmed camera ID.
             writer.WriteUShort(target.SyncId);
             using var reader = NetworkReaderPool.Get(writer.ToArraySegment());
             camera.ServerProcessCmd(reader);
-            bool switched = camera.TryGetCurrentCamera(out var current) && current == target;
+            bool switched = camera.CurrentCamera == target;
             bool paid = Mathf.Abs(energy.CurrentAux - .01f) < .001f;
             check(switched && paid ? name : $"{name} (switched {switched}, balance {energy.CurrentAux:0.###}, price {price:0.###})",
                 switched && paid);

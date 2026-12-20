@@ -102,7 +102,7 @@ internal sealed class ParavozAbilities
             float damage = 15f;
             if (target.ReferenceHub.playerStats.TryGetModule<HumeShieldStat>(out var shield))
                 damage = damage * 3 < shield.CurValue ? damage * 3 : damage + shield.CurValue / 3;
-            var handler = new ExplosionDamageHandler(new Footprint(hub), new Footprint(target.ReferenceHub), Vector3.zero, damage, 100, ExplosionType.Custom);
+            var handler = new ExplosionDamageHandler(new Footprint(hub), Vector3.zero, damage, 100, ExplosionType.Custom);
             if (!target.ReferenceHub.playerStats.DealDamage(handler)) continue;
             hitmarker |= Hitmarker.CheckHitmarkerPerms(handler, target.ReferenceHub);
             if (target.IsAlive) target.ReferenceHub.playerEffectsController.EnableEffect<Burned>(60);
@@ -130,9 +130,9 @@ internal sealed class ParavozAbilities
                 if (!InFlame(origin, forward, point, out var direction, out float distance)) continue;
                 if (Physics.Raycast(origin, direction, out var hit, distance + 0.02f,
                         PlayerRolesUtils.AttackMask, QueryTriggerInteraction.Ignore) &&
-                    hit.collider.GetComponentInParent<MapGeneration.Spawnables.BreakableGlass>() != window.Base) continue;
+                    hit.collider.GetComponentInParent<BreakableWindow>() != window.Base) continue;
                 const float damage = 15f;
-                window.Base.Damage(damage, new ExplosionDamageHandler(new Footprint(carrier.ReferenceHub), default,
+                window.Base.Damage(damage, new ExplosionDamageHandler(new Footprint(carrier.ReferenceHub),
                     Vector3.zero, damage, 100, ExplosionType.Custom), point);
                 break;
             }

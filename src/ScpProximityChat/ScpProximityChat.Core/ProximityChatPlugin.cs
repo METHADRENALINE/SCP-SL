@@ -23,7 +23,7 @@ public sealed class ProximityChatPlugin : Plugin<ProximityChatConfig>
 
     public override Version Version => GetType().Assembly.GetName().Version;
 
-    public override Version RequiredApiVersion { get; } = new(2, 0, 0);
+    public override Version RequiredApiVersion { get; } = new(1, 0, 0);
 
     public override LoadPriority Priority => LoadPriority.High;
 
