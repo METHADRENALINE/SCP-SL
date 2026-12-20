@@ -114,7 +114,7 @@ internal static class BraceletDiagnostics
             Physics.SyncTransforms();
             var process = AccessTools.Method(typeof(DisarmingHandlers), "ServerProcessDisarmMessage");
             Check("native_cuff_prerequisites", captor.ReferenceHub.CanStartDisarming(prisoner.ReferenceHub) && (captor.ReferenceHub.transform.position - prisoner.ReferenceHub.transform.position).sqrMagnitude < 20);
-            process.Invoke(null, new object[] { captor.Connection, new DisarmMessage(prisoner.ReferenceHub, true) });
+            process.Invoke(null, new object[] { captor.Connection, new DisarmMessage(prisoner.ReferenceHub, true, false) });
             Check("native_cuff_arms", controller.Ledger.Active.Count == 1 && prisoner.IsDisarmed);
             int activationSignals = controller.Audio.SignalsPlayed;
             Cuff(captor, prisoner);
@@ -407,7 +407,7 @@ internal static class BraceletDiagnostics
                     spectator.WritePrivateSpawnData(death);
                     new CustomReasonDamageHandler(localization.Text(prisoner.ReferenceHub, BraceletDeathPresentation.DeathText)).WriteDeathScreen(expected);
                     Check("native_death_screen_localization_" + language, death.ToArraySegment().SequenceEqual(expected.ToArraySegment()));
-                    var nearby = new ExplosionDamageHandler(new Footprint(captor.ReferenceHub), new Footprint(prisoner.ReferenceHub), Vector3.zero, 100, 100, ExplosionType.Grenade);
+                    var nearby = new ExplosionDamageHandler(new Footprint(captor.ReferenceHub), Vector3.zero, 100, 100, ExplosionType.Grenade);
                     BraceletDeathPresentation.Exploding = true;
                     try { BraceletDeathPresentation.MarkExplosion(nearby); }
                     finally { BraceletDeathPresentation.Exploding = false; }
@@ -429,7 +429,7 @@ internal static class BraceletDiagnostics
                 }
                 finally { localization.Forget(prisoner.ReferenceHub); }
             }
-            var ordinary = new ExplosionDamageHandler(new Footprint(captor.ReferenceHub), new Footprint(prisoner.ReferenceHub), Vector3.zero, 100, 100, ExplosionType.Grenade);
+            var ordinary = new ExplosionDamageHandler(new Footprint(captor.ReferenceHub), Vector3.zero, 100, 100, ExplosionType.Grenade);
             var originalAttacker = ordinary.Attacker;
             Check("ordinary_grenades_keep_native_presentation", !BraceletDeathPresentation.IsBracelet(ordinary) && ReferenceEquals(ordinary, BraceletDeathPresentation.BodyHandler(ordinary, null)));
             BraceletDeathPresentation.Exploding = true;

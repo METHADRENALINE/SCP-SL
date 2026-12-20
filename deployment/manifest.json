@@ -2,18 +2,18 @@
   "schema_version": 1,
   "game": {
     "steam_app": 996560,
-    "branch": "public-beta",
-    "tested_version": "15.0.0",
-    "tested_steam_build": 27367720,
-    "labapi_version": "2.0.0"
+    "branch": "public",
+    "tested_version": "14.2.9",
+    "tested_steam_build": 26443947,
+    "labapi_version": "1.1.7"
   },
   "artifacts": [
     {
       "name": "SecretLabNAudio.Core.dll",
-      "version": "v2.2.0-beta.3",
-      "sha256": "5fee12ce30a1b4a0c90f256c5fa9828607098c32bb56fd981819c523dd5f5734",
+      "version": "v2.1.2",
+      "sha256": "f82df5c68a158223c184175f4be5c2466b0e60c8e911625f9f2073ec98150158",
       "target": "LabAPI/dependencies/{port}/SecretLabNAudio.Core.dll",
-      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.2.0-beta.3/SecretLabNAudio.Core.dll"
+      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.1.2/SecretLabNAudio.Core.dll"
     },
     {
       "name": "UltimateHUD.dll",
@@ -53,81 +53,81 @@
     },
     {
       "name": "InventoryControl.dll",
-      "version": "2.0.0.1",
-      "sha256": "368f359dec34d35843fad1d458324120c341b2509792f5b92111d2eccf72b4cf",
+      "version": "1.0.3",
+      "sha256": "91a971a424cfe52cde3f04c4bbff7a1915e8a4e975d84b72a831510525d32236",
       "target": "LabAPI/plugins/{port}/InventoryControl.dll",
-      "url": "https://github.com/MedveMarci/InventoryControl/releases/download/2.0.0.1/InventoryControl.dll"
+      "url": "https://github.com/MedveMarci/InventoryControl/releases/download/1.0.3/InventoryControl.dll"
     },
     {
       "name": "NLayer.NAudioSupport.dll",
-      "version": "v2.2.0-beta.3-runtime",
+      "version": "v2.1.2-runtime",
       "sha256": "ce0bd802a21d2cd48363642a21281fe2945e6c85b8ec3d838266cf30e60e32e8",
       "target": "LabAPI/dependencies/{port}/NLayer.NAudioSupport.dll",
-      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.2.0-beta.3/SecretLabNAudio.zip",
-      "archive_sha256": "33b650a8f6127c3124614b0c01d7575fc0be1d4caa38822c3cef11a2452068e0",
+      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.1.2/SecretLabNAudio.zip",
+      "archive_sha256": "d205f56ba907c02b0a0625cde7674043cf6fe5c0dc4d24bbacd670dec33df633",
       "member": "bin/NLayer.NAudioSupport.dll"
     },
     {
       "name": "System.ValueTuple.dll",
-      "version": "v2.2.0-beta.3-runtime",
+      "version": "v2.1.2-runtime",
       "sha256": "e905d102585b22c6df04f219af5cbdbfa7bc165979e9788b62df6dcc165e10f4",
       "target": "LabAPI/dependencies/{port}/System.ValueTuple.dll",
-      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.2.0-beta.3/SecretLabNAudio.zip",
-      "archive_sha256": "33b650a8f6127c3124614b0c01d7575fc0be1d4caa38822c3cef11a2452068e0",
+      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.1.2/SecretLabNAudio.zip",
+      "archive_sha256": "d205f56ba907c02b0a0625cde7674043cf6fe5c0dc4d24bbacd670dec33df633",
       "member": "bin/System.ValueTuple.dll"
     },
     {
       "name": "SecretLabNAudio.dll",
-      "version": "v2.2.0-beta.3-runtime",
-      "sha256": "a5a64cef4bab26953e78c012626305dc93f9df2d95076acb7e5d377f3c0e40e5",
+      "version": "v2.1.2-runtime",
+      "sha256": "2528ac462f31c70b654ecc7a84e63d2a3b359d3eb7e098223b2bda7a3f8d0144",
       "target": "LabAPI/plugins/global/SecretLabNAudio.dll",
-      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.2.0-beta.3/SecretLabNAudio.zip",
-      "archive_sha256": "33b650a8f6127c3124614b0c01d7575fc0be1d4caa38822c3cef11a2452068e0",
+      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.1.2/SecretLabNAudio.zip",
+      "archive_sha256": "d205f56ba907c02b0a0625cde7674043cf6fe5c0dc4d24bbacd670dec33df633",
       "member": "bin/SecretLabNAudio.dll"
     },
     {
       "name": "NAudio.Core.dll",
-      "version": "v2.2.0-beta.3-runtime",
+      "version": "v2.1.2-runtime",
       "sha256": "fcf493fc47a2f478a65303886b975fbdbf714cbb1f2d79f7fce97e4bb16b01a8",
       "target": "LabAPI/dependencies/{port}/NAudio.Core.dll",
-      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.2.0-beta.3/SecretLabNAudio.zip",
-      "archive_sha256": "33b650a8f6127c3124614b0c01d7575fc0be1d4caa38822c3cef11a2452068e0",
+      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.1.2/SecretLabNAudio.zip",
+      "archive_sha256": "d205f56ba907c02b0a0625cde7674043cf6fe5c0dc4d24bbacd670dec33df633",
       "member": "bin/NAudio.Core.dll"
     },
     {
       "name": "NLayer.dll",
-      "version": "v2.2.0-beta.3-runtime",
+      "version": "v2.1.2-runtime",
       "sha256": "70f17ddfb089f1bab75ec8991328fc73ed050ee1e82b1b7a87bf894a248d61d7",
       "target": "LabAPI/dependencies/{port}/NLayer.dll",
-      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.2.0-beta.3/SecretLabNAudio.zip",
-      "archive_sha256": "33b650a8f6127c3124614b0c01d7575fc0be1d4caa38822c3cef11a2452068e0",
+      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.1.2/SecretLabNAudio.zip",
+      "archive_sha256": "d205f56ba907c02b0a0625cde7674043cf6fe5c0dc4d24bbacd670dec33df633",
       "member": "bin/NLayer.dll"
     },
     {
       "name": "NAudio.Vorbis.dll",
-      "version": "v2.2.0-beta.3-runtime",
+      "version": "v2.1.2-runtime",
       "sha256": "0ae4de203ffeb14cc5f10859402d3f56e9fe6689c58587d52ba4aa731ef3e8c0",
       "target": "LabAPI/dependencies/{port}/NAudio.Vorbis.dll",
-      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.2.0-beta.3/SecretLabNAudio.zip",
-      "archive_sha256": "33b650a8f6127c3124614b0c01d7575fc0be1d4caa38822c3cef11a2452068e0",
+      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.1.2/SecretLabNAudio.zip",
+      "archive_sha256": "d205f56ba907c02b0a0625cde7674043cf6fe5c0dc4d24bbacd670dec33df633",
       "member": "bin/NAudio.Vorbis.dll"
     },
     {
       "name": "NVorbis.dll",
-      "version": "v2.2.0-beta.3-runtime",
+      "version": "v2.1.2-runtime",
       "sha256": "2c6c2281c29344679c97df33a283897ab60c6a676c858d7c675209195315e982",
       "target": "LabAPI/dependencies/{port}/NVorbis.dll",
-      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.2.0-beta.3/SecretLabNAudio.zip",
-      "archive_sha256": "33b650a8f6127c3124614b0c01d7575fc0be1d4caa38822c3cef11a2452068e0",
+      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.1.2/SecretLabNAudio.zip",
+      "archive_sha256": "d205f56ba907c02b0a0625cde7674043cf6fe5c0dc4d24bbacd670dec33df633",
       "member": "bin/NVorbis.dll"
     },
     {
       "name": "NAudio.Wasapi.dll",
-      "version": "v2.2.0-beta.3-runtime",
+      "version": "v2.1.2-runtime",
       "sha256": "618ef0e49d64e7a66dfe64bbf6ae81705b9d9683d8a9f321e5c3024d666bdf82",
       "target": "LabAPI/dependencies/{port}/NAudio.Wasapi.dll",
-      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.2.0-beta.3/SecretLabNAudio.zip",
-      "archive_sha256": "33b650a8f6127c3124614b0c01d7575fc0be1d4caa38822c3cef11a2452068e0",
+      "url": "https://github.com/Axwabo/SecretLabNAudio/releases/download/v2.1.2/SecretLabNAudio.zip",
+      "archive_sha256": "d205f56ba907c02b0a0625cde7674043cf6fe5c0dc4d24bbacd670dec33df633",
       "member": "bin/NAudio.Wasapi.dll"
     },
     {
@@ -139,10 +139,12 @@
     },
     {
       "name": "AudioPlayerApi.dll",
-      "sha256": "8fe0d5946b11b36633a3d2bc5d8493a0ab2fcc69eac843d6ef0db8be89ae8340",
+      "sha256": "d034aa58d1f386c8d65f83ed3d57dc75995deb9c45347f64435bd311e5f5772e",
       "target": "LabAPI/dependencies/{port}/AudioPlayerApi.dll",
-      "version": "1.1.4",
-      "url": "https://github.com/Killers0992/AudioPlayerApi/releases/download/1.1.4/AudioPlayerApi.dll"
+      "version": "1.1.2",
+      "url": "https://github.com/Killers0992/AudioPlayerApi/releases/download/1.1.2/dependencies.zip",
+      "archive_sha256": "e4fa950abd821c21ff67b4141cafc244b0a7df1dc2f2e354dab3ac5117ddbf21",
+      "member": "dependencies/AudioPlayerApi.dll"
     },
     {
       "name": "FrikanUtils.dll",

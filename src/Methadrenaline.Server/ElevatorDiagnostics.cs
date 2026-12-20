@@ -16,10 +16,10 @@ internal static class ElevatorDiagnostics
 {
     internal static IEnumerator<float> Probe(ParavozController mode, Player carrier, Player human, Action<string, bool> check)
     {
-        var lifts = NativeElevator.AllChambers.Where(c => c.IsReady && ElevatorPanel.AllPanels.Any(p => p.AssignedChamber == c) && Interactables.Interobjects.ElevatorDoor.GetDoorsForGroup(c.AssignedGroup).Count >= 2 && c.ActiveLocksAnyDoors == 0).ToArray();
+        var lifts = NativeElevator.AllChambers.Where(c => c.IsReady && c.FloorDoors.Count >= 2 && c.ActiveLocksAnyDoors == 0).ToArray();
         if (lifts.Length == 0) { check("elevator_groups_available", false); yield break; }
         var levels = lifts.ToDictionary(c => c, c => c.DestinationLevel);
-        var doors = lifts.SelectMany(c => Interactables.Interobjects.ElevatorDoor.GetDoorsForGroup(c.AssignedGroup)).Distinct().ToArray();
+        var doors = lifts.SelectMany(c => c.FloorDoors).Distinct().ToArray();
         var targets = doors.ToDictionary(d => d, d => d.TargetState);
         var locks = doors.ToDictionary(d => d, d => d.ActiveLocks);
         var carrierPosition = carrier.Position;
@@ -57,14 +57,14 @@ internal static class ElevatorDiagnostics
                 lift.ServerInteract(carrier.ReferenceHub, panel.ColliderId);
                 if (ParavozBoundaries.SurfaceLift(lift))
                 {
-                    surfaceBlocked &= lift.Network_syncDestinationLevel == levels[lift];
+                    surfaceBlocked &= lift.DestinationLevel == levels[lift];
                     lift.ServerInteract(human.ReferenceHub, panel.ColliderId);
                 }
-                else interiorAllowed &= lift.Network_syncDestinationLevel != levels[lift];
+                else interiorAllowed &= lift.DestinationLevel != levels[lift];
             }
             check("surface_elevator_buttons_reject_paravoz", lifts.Any(ParavozBoundaries.SurfaceLift) && surfaceBlocked);
             check("interior_elevator_buttons_accept_paravoz", interiorAllowed);
-            check("surface_elevator_buttons_accept_humans", lifts.Where(ParavozBoundaries.SurfaceLift).All(c => c.Network_syncDestinationLevel != levels[c]));
+            check("surface_elevator_buttons_accept_humans", lifts.Where(ParavozBoundaries.SurfaceLift).All(c => c.DestinationLevel != levels[c]));
             float deadline = Time.realtimeSinceStartup + 60;
             bool carrierInside = true, humanInside = true;
             do
@@ -110,7 +110,7 @@ internal static class ElevatorDiagnostics
             {
                 arrived.Add(lift);
                 arrivalDoorsOpen &= lift.DestinationDoor.TargetState;
-                departureDoorsClosed &= lift.TryGetDoorAtLevel(levels[lift], out var departure) && !departure.TargetState;
+                departureDoorsClosed &= lift.PreviousDoor == lift.DestinationDoor || !lift.PreviousDoor.TargetState;
             }
             foreach (var door in doors)
             {

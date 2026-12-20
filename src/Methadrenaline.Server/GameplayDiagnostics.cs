@@ -141,14 +141,14 @@ internal static class GameplayDiagnostics
                 var players = hubs.Select(h => Player.Get(h)!).ToArray();
                 var decon = DecontaminationController.Singleton;
                 var deconMode = decon.DecontaminationOverride;
-                double deconStart = DecontaminationController.ElapsedTime;
+                double deconStart = decon.NetworkRoundStartTime;
                 plugin.Paravoz!.BeginRound(players);
                 plugin.SiteMaps!.BeginRound();
                 Check("paravoz_has_no_site_maps", !Pickup.List.Any(pickup => plugin.SiteMaps.IsMap(pickup.Type, pickup.Serial)));
-                decon.DecontaminationOverride = DecontaminationStatus.Decontaminating;
+                decon.DecontaminationOverride = DecontaminationController.DecontaminationStatus.Forced;
                 Check("paravoz_decontamination_disabled_and_client_timer_cleared",
-                    decon.DecontaminationOverride == DecontaminationStatus.Disabled &&
-                    DecontaminationController.ElapsedTime == 0 && !decon.IsDecontaminating);
+                    decon.DecontaminationOverride == DecontaminationController.DecontaminationStatus.Disabled &&
+                    decon.NetworkRoundStartTime == 0 && !decon.IsDecontaminating);
                 ProbeWarheadTimers(paravoz: true);
                 yield return Timing.WaitForSeconds(10.5f);
                 if (EventDirector.Participants.Any()) yield break;
@@ -227,7 +227,7 @@ internal static class GameplayDiagnostics
                 Check("runner_role_color_unchanged", UltimateHUD.Options.GetRoleColor(runners[0]) == "#" + ColorUtility.ToHtmlStringRGB(runners[0].RoleBase.RoleColor));
 
                 var radio = (LabApi.Features.Wrappers.RadioItem)runners[0].AddItem(ItemType.Radio)!;
-                const RadioMessages.RadioRangeLevel ultra = RadioMessages.RadioRangeLevel.Long;
+                const RadioMessages.RadioRangeLevel ultra = RadioMessages.RadioRangeLevel.UltraRange;
                 Check("radio_grant_and_status_use_ultra_range", radio.RangeLevel == ultra &&
                     new RadioStatusMessage(radio.Base).Range == ultra);
                 radio.Base.ServerProcessCmd(RadioMessages.RadioCommand.ChangeRange);
@@ -250,7 +250,7 @@ internal static class GameplayDiagnostics
                 {
                     var pickup = (NativeRadioPickup)droppedRadio.Base;
                     Check("radio_drop_keeps_ultra_range", pickup.SavedRange == (byte)ultra);
-                    pickup.NetworkSavedRange = (byte)RadioMessages.RadioRangeLevel.Short;
+                    pickup.NetworkSavedRange = (byte)RadioMessages.RadioRangeLevel.LowRange;
                     var recovered = (LabApi.Features.Wrappers.RadioItem)runners[0].AddItem(droppedRadio)!;
                     Check("radio_pickup_overrides_legacy_range", recovered.RangeLevel == ultra);
                 }
@@ -259,14 +259,12 @@ internal static class GameplayDiagnostics
                 float hp = carrier.Health;
                 carrier.Damage(new UniversalDamageHandler(50, DeathTranslations.Falldown));
                 Check("world_damage_blocked", carrier.Health == hp);
-                carrier.Damage(new ExplosionDamageHandler(new Footprint(runners[0].ReferenceHub), new Footprint(carrier.ReferenceHub), Vector3.zero, 50, 100, ExplosionType.Custom));
+                carrier.Damage(new ExplosionDamageHandler(new Footprint(runners[0].ReferenceHub), Vector3.zero, 50, 100, ExplosionType.Custom));
                 Check("runner_damage_blocked", carrier.Health == hp);
                 runners[0].Position = Escape.DefaultEscapeZone.center;
                 Physics.SyncTransforms();
                 AccessTools.Method(typeof(Escape), "ServerHandlePlayer").Invoke(null, new object[] { runners[0].ReferenceHub });
-                float loadoutDeadline = Time.realtimeSinceStartup + 2f;
-                while (Time.realtimeSinceStartup < loadoutDeadline && !runners[0].Items.Any(item => item.Type == ItemType.GunE11SR))
-                    yield return Timing.WaitForOneFrame;
+                yield return Timing.WaitForSeconds(0.3f);
                 Check("hunter_registered", plugin.Paravoz.IsHunter(runners[0]));
                 Check("native_escape_sets_hunter_body", runners[0].Role == RoleTypeId.NtfPrivate);
                 Check("native_escape_clears_hunter_protection", !runners[0].IsGodModeEnabled && runners[0].GetEffect<SpawnProtected>()?.IsEnabled != true);
@@ -278,7 +276,7 @@ internal static class GameplayDiagnostics
                 string hunterInfo = (string)AccessTools.Method(typeof(UltimateHUD.Hints), "BuildPlayerInfo").Invoke(null, new object[] { runners[0] });
                 Check("escaped_class_visible", hunterInfo.Contains("Paravoz Hunter") && !hunterInfo.Contains("Class-D"));
                 carrier.DisableEffect<SpawnProtected>();
-                var hunterHit = new ExplosionDamageHandler(new Footprint(runners[0].ReferenceHub), new Footprint(carrier.ReferenceHub), Vector3.zero, 50, 100, ExplosionType.Custom);
+                var hunterHit = new ExplosionDamageHandler(new Footprint(runners[0].ReferenceHub), Vector3.zero, 50, 100, ExplosionType.Custom);
                 carrier.Damage(hunterHit);
                 Logger.Info($"[METHADRENALINE] Hunter damage result: hp={carrier.Health}; before={hp}; attacker={runners[0].NetworkId}; god={runners[0].IsGodModeEnabled}; protected={runners[0].GetEffect<SpawnProtected>()?.Intensity}; damage_after={hunterHit.Damage}; absorbed_ahp={hunterHit.AbsorbedAhpDamage}; absorbed_hs={hunterHit.AbsorbedHumeDamage}; target_stats_match={((IHealthbarRole)carrier.RoleBase).TargetStats == carrier.ReferenceHub.playerStats}; effects={string.Join(",", carrier.ReferenceHub.playerEffectsController.AllEffects.Where(e => e.IsEnabled).Select(e => e.GetType().Name + ":" + e.Intensity))}");
                 Check("hunter_damage_allowed", carrier.Health < hp && carrier.IsAlive);
@@ -344,7 +342,7 @@ internal static class GameplayDiagnostics
                     Check("carrier_breaks_doors", breakable.IsDestroyed);
                 }
                 finally { if (breakable.IsDestroyed) breakable.ServerRepair(); }
-                var gate = Gate.List.First(g => g.Rooms.Any(r => r.Zone != MapGeneration.FacilityZone.Surface));
+                var gate = Door.Get(LabApi.Features.Enums.DoorName.Lcz914Gate)!;
                 bool gateWasOpened = gate.IsOpened;
                 try
                 {
@@ -461,10 +459,9 @@ internal static class GameplayDiagnostics
                 carrier.Damage(new FirearmDamageHandler(rifle, 20, 1));
                 Check("hunter_still_damages_after_winner_selected", carrier.Health < hp);
 
-                var surface = Room.Get(MapGeneration.FacilityZone.Surface).First(r => r.Name == MapGeneration.RoomName.SzExterior);
+                var surface = Room.Get(MapGeneration.FacilityZone.Surface).First();
                 Vector3 indoorPosition = carrier.Position;
-                boundaries.Forget(carrier.NetworkId);
-                carrier.Position = PerkRoomSpawnPatch.SpawnPosition(surface) ?? throw new InvalidOperationException("No safe surface position.");
+                carrier.Position = surface.Position + Vector3.up;
                 Vector3 exteriorPosition = carrier.Position;
                 boundaryTime = Time.realtimeSinceStartup;
                 plugin.Paravoz.Boundaries.Tick(carrier, boundaryTime);
@@ -487,7 +484,7 @@ internal static class GameplayDiagnostics
 
                 plugin.Paravoz.Reset();
                 Check("paravoz_restores_native_decontamination_on_reset",
-                    decon.DecontaminationOverride == deconMode && DecontaminationController.ElapsedTime == deconStart);
+                    decon.DecontaminationOverride == deconMode && decon.NetworkRoundStartTime == deconStart);
                 ProbeWarheadTimers(paravoz: false);
                 Check("carrier_abilities_cleaned_on_reset", !plugin.Paravoz.Abilities.Enabled(carrier) && carrier.GetEffect<MovementBoost>()!.Intensity == 0 && !carrier.GetEffect<Invigorated>()!.IsEnabled);
                 Check("presentation_and_music_cleaned_on_reset", emitters.Count == 0 &&

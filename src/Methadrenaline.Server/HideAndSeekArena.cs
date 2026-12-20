@@ -20,8 +20,8 @@ internal sealed class HideAndSeekArena
     private readonly Dictionary<LightsController, bool> lights = new();
     private readonly List<(Door Door, bool Open, bool OwnedLock)> doors = new();
     private DecontaminationController? decon;
-    private DecontaminationStatus oldDecon;
-    private float oldStart;
+    private DecontaminationController.DecontaminationStatus oldDecon;
+    private double oldStart;
     internal FacilityZone Zone { get; }
     internal int HuntSeconds => Zone switch
     {
@@ -85,9 +85,9 @@ internal sealed class HideAndSeekArena
         if (decon)
         {
             oldDecon = decon!.DecontaminationOverride;
-            oldStart = DecontaminationController.ElapsedTime;
-            decon.DecontaminationOverride = DecontaminationStatus.Disabled;
-            DecontaminationController.ElapsedTime = 0;
+            oldStart = decon.NetworkRoundStartTime;
+            decon.DecontaminationOverride = DecontaminationController.DecontaminationStatus.Disabled;
+            decon.NetworkRoundStartTime = 0;
         }
         foreach (var door in Door.List)
         {
@@ -130,7 +130,7 @@ internal sealed class HideAndSeekArena
             if (pair.Key.Base) pair.Key.LightsEnabled = pair.Value;
         if (decon)
         {
-            DecontaminationController.ElapsedTime = oldStart;
+            decon!.NetworkRoundStartTime = oldStart;
             decon.DecontaminationOverride = oldDecon;
         }
     }

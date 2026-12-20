@@ -37,8 +37,6 @@
     <Reference Include="System.Memory" HintPath="$(ServerManagedPath)/System.Memory.dll" Private="false" />
     <Reference Include="LabApi" HintPath="$(ServerManagedPath)/LabApi.dll" Private="false" />
     <Reference Include="Assembly-CSharp" HintPath="$(ServerManagedPath)/Assembly-CSharp.dll" Private="false" />
-    <Reference Include="Northwood.SCPSL" HintPath="$(ServerManagedPath)/Northwood.SCPSL.dll" Private="false" />
-    <Reference Include="DigitalDust" HintPath="$(ServerManagedPath)/DigitalDust.dll" Private="false" />
     <Reference Include="Assembly-CSharp-firstpass" HintPath="$(ServerManagedPath)/Assembly-CSharp-firstpass.dll" Private="false" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(ServerManagedPath)/UnityEngine.CoreModule.dll" Private="false" />
     <Reference Include="UnityEngine.UI" HintPath="$(ServerManagedPath)/UnityEngine.UI.dll" Private="false" />

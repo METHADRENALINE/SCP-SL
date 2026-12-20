@@ -133,7 +133,7 @@ internal sealed class SiteMapController : IDisposable
     {
         if (!CardType.TryGetTemplate(out NativeCard template))
             throw new InvalidOperationException("Site-02 Map template is unavailable.");
-        ushort serial = InventorySystem.Items.Identifiers.ItemSerialGenerator.GenerateNext();
+        ushort serial = ItemSerialGenerator.GenerateNext();
         var pickup = InventoryExtensions.ServerCreatePickup(template, new PickupSyncInfo(CardType, template.Weight, serial),
             position, Quaternion.Euler(0, random.Next(360), 0), spawn: false);
         try
@@ -197,12 +197,12 @@ internal sealed class SiteMapController : IDisposable
     {
         if (serials.Count == 0 || Time.unscaledTime < nextUpdate) return;
         nextUpdate = Time.unscaledTime + 0.2f;
-        RefreshViewers(Player.ReadyList.Where(p => !p.IsNpc));
+        RefreshViewers(Player.ReadyList);
     }
 
     private void ChangedItem(PlayerChangedItemEventArgs ev)
     {
-        if (ev.Player.IsNpc || ev.OldItem?.Serial == ev.NewItem?.Serial) return;
+        if (ev.OldItem?.Serial == ev.NewItem?.Serial) return;
         if (ev.NewItem is not { } item || !IsMap(item.Type, item.Serial)) Hide(ev.Player);
         else RefreshViewer(ev.Player);
     }
@@ -227,7 +227,7 @@ internal sealed class SiteMapController : IDisposable
 
     private void RefreshViewer(Player player)
     {
-        if (!player.IsAlive || player.CurrentItem is not { } item || !IsMap(item.Type, item.Serial))
+        if (player.IsNpc || !player.IsAlive || player.CurrentItem is not { } item || !IsMap(item.Type, item.Serial))
         {
             Hide(player);
             return;

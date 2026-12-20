@@ -3,7 +3,6 @@ namespace SecretAPI.Features;
 using System;
 using Decals;
 using InventorySystem.Items;
-using InventorySystem.Items.Identifiers;
 using InventorySystem.Items.Autosync;
 using InventorySystem.Items.Firearms.Modules;
 using Mirror;
