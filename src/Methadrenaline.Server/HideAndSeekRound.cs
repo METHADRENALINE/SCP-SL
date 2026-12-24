@@ -295,10 +295,9 @@ internal sealed partial class HideAndSeekRound
                 !arena.IsInAllowedElevator(player))
                 player.Position = arena.RandomFloor() + Vector3.up * .25f;
             Crawl(player, pair.Value.Movement, now);
-            if (call && signals.Play(player, IsActiveHunter))
+            if (call && signals.Play(player))
                 Pulse(player, player.Camera.position, HideAndSeekSignals.AudibleRadius);
         }
-        signals.Update();
     }
 
     private bool IsActiveHunter(Player? player) =>
@@ -367,6 +366,7 @@ internal sealed partial class HideAndSeekRound
     private void Finish(RoundSummary.LeadingTeam team)
     {
         winner = team;
+        signals.Stop();
         foreach (var pair in hunters) pair.Value.Echoes.Clear(pair.Key);
         if (!Round.IsLocked) Round.End(force: true);
     }
