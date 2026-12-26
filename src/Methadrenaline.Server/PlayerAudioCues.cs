@@ -14,21 +14,42 @@ internal sealed class PlayerAudioCues
     internal bool Play(Player source, string clip, float near, float radius, bool personal = false)
     {
         if (source.IsDestroyed || !source.IsAlive || !AudioClipStorage.AudioClips.ContainsKey(clip)) return false;
-        int life = source.LifeId;
-        var audio = AudioPlayer.Create(clip + "-" + source.NetworkId, destroyWhenAllClipsPlayed: false,
-            sendSoundGlobally: false);
-        if (audio == null) return false;
-
         var parent = source.ReferenceHub.transform;
         var offset = personal ? Vector3.zero : parent.InverseTransformPoint(source.Camera.position);
-        var speaker = audio.AddSpeaker(clip, offset, volume: 1f, isSpatial: !personal, minDistance: near, maxDistance: radius);
-        if (speaker == null)
+        var audio = Create(source, clip, offset, near, radius, out var emitter, personal);
+        if (audio == null || emitter == null) return false;
+        if (!personal) emitter.transform.SetParent(parent, false);
+        Timing.CallDelayed(BlackoutAudio.SpeakerWarmup, () =>
+        {
+            if (audio == null) return;
+            if (emitter == null || source.IsDestroyed || audio.Condition?.Invoke(source.ReferenceHub) != true)
+            {
+                audio.Destroy();
+                return;
+            }
+            audio.AddClip(clip, destroyOnEnd: false);
+            audio.DestroyWhenAllClipsPlayed = true;
+        });
+        return true;
+    }
+
+    internal AudioPlayer? Create(Player source, string name, Vector3 position, float near, float radius,
+        out Speaker? emitter, bool personal = false)
+    {
+        emitter = null;
+        if (source.IsDestroyed || !source.IsAlive) return null;
+        int life = source.LifeId;
+        var audio = AudioPlayer.Create(name + "-" + source.NetworkId, destroyWhenAllClipsPlayed: false,
+            sendSoundGlobally: false);
+        if (audio == null) return null;
+
+        emitter = audio.AddSpeaker(name, position, volume: 1f, isSpatial: !personal, minDistance: near, maxDistance: radius);
+        if (emitter == null)
         {
             audio.Destroy();
-            return false;
+            return null;
         }
-        var origin = speaker.transform;
-        if (!personal) origin.SetParent(parent, false);
+        var origin = emitter.transform;
 
         bool Active() => !source.IsDestroyed && source.IsAlive && source.LifeId == life && origin != null;
         float rangeSquared = radius * radius;
@@ -46,18 +67,7 @@ internal sealed class PlayerAudioCues
 
         playing.RemoveAll(static player => player == null);
         playing.Add(audio);
-        Timing.CallDelayed(BlackoutAudio.SpeakerWarmup, () =>
-        {
-            if (audio == null) return;
-            if (!Active() || audio.Condition == null)
-            {
-                audio.Destroy();
-                return;
-            }
-            audio.AddClip(clip, destroyOnEnd: false);
-            audio.DestroyWhenAllClipsPlayed = true;
-        });
-        return true;
+        return audio;
     }
 
     internal void Stop()
