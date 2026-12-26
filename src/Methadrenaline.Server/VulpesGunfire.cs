@@ -1,3 +1,4 @@
+#if SCP_7019
 using System.Collections.Generic;
 using HarmonyLib;
 using InventorySystem.Items.Firearms.Modules;
@@ -109,3 +110,4 @@ internal static class VulpesPenetratingShot
         return false;
     }
 }
+#endif

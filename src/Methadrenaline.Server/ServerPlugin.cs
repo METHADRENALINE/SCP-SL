@@ -66,7 +66,9 @@ public sealed class ServerPlugin : Plugin<Config>
             Escort.Enable();
             HideAndSeek.Enable();
             Modifiers.Enable();
+#if SCP_7019
             Vulpes.Enable();
+#endif
             SiteMaps.Enable();
             Coin.Enable(Config);
             Blackout.Audio.Load(Config.BlackoutPrivateAmbienceFile, Config.BlackoutEffectsDirectory);
@@ -133,7 +135,9 @@ public sealed class ServerPlugin : Plugin<Config>
         SiteMaps?.Dispose();
         SiteMaps = null;
         Coin.Dispose();
+#if SCP_7019
         Vulpes.Disable();
+#endif
         Modifiers.Disable();
         HideAndSeek.Disable();
         Escort.Disable();
@@ -191,7 +195,9 @@ public sealed class ServerPlugin : Plugin<Config>
 
     private void ResetOtherRoundModes(bool keepBlackoutAnnouncementsMuted)
     {
+#if SCP_7019
         Vulpes.Reset();
+#endif
         Modifiers.Reset();
         Escort.Reset();
         Director.Reset();
@@ -358,11 +364,17 @@ public sealed class CommunityCommand : ICommand
           md bracelets cancel             Cancel the bracelet playtest.
 
         Diagnostics
+        """ + "\n" +
+#if SCP_7019
+        """
           md 7019 self                    Become SCP-7019 in Vanilla or Blackout.
           md 7019 test                    Place a test captain in front of the only player.
           md 7019 stop                    Remove the solo test captain.
           md 7019-npc test                Spawn an AI-controlled SCP-7019 in a solo round.
           md 7019-npc stop                Remove the test NPC.
+        """ + "\n" +
+#endif
+        """
           md diagnose                     Check the facility event director.
           md gameplay                     Run gameplay checks.
           md environmentcheck             Run Paravoz environment checks.
@@ -382,8 +394,10 @@ public sealed class CommunityCommand : ICommand
         switch (action)
         {
             case "help": response = Help; return true;
+#if SCP_7019
             case "7019":
             case "7019-npc": return VulpesPractice.Run(arguments, sender, action == "7019-npc", out response);
+#endif
             case "environmentcheck": response = ParavozEnvironmentDiagnostics.Run(plugin); return response == "Environment diagnostics started.";
             case "mapcheck": response = SiteMapOnlyDiagnostics.Run(plugin); return response == "Site map diagnostics started.";
             case "map":

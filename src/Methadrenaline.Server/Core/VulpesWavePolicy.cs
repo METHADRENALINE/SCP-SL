@@ -1,3 +1,4 @@
+#if SCP_7019
 using System;
 using System.Collections.Generic;
 
@@ -45,3 +46,4 @@ internal sealed class VulpesWavePolicy<T>(Func<T, bool> isCaptain, Func<bool> ha
         waiting.Clear();
     }
 }
+#endif

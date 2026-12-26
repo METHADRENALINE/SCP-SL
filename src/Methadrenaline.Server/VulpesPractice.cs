@@ -1,3 +1,4 @@
+#if SCP_7019
 using System;
 using System.Linq;
 using CommandSystem;
@@ -171,3 +172,4 @@ public static class VulpesPractice
         else provider?.Remove(captain);
     }
 }
+#endif
