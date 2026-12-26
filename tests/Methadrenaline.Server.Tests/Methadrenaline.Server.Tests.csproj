@@ -7,6 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Methadrenaline.Npcs/CryMemory.cs" Link="Npcs/CryMemory.cs" />
     <EmbeddedResource Include="../../src/Methadrenaline.Server/Localization/catalog.xml" LogicalName="catalog.xml" />
     <EmbeddedResource Include="../../src/Methadrenaline.Server/Localization/catalog.json" LogicalName="catalog-source.json" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />

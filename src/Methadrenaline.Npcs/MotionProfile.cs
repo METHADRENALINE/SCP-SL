@@ -14,7 +14,7 @@ internal sealed class MotionProfile
     private readonly System.Random random;
     private Gait gait = Gait.Walk;
     private float resampleAt;
-    internal readonly float Boldness, Curiosity, Reaction, AimError, Bias;
+    internal readonly float Boldness, Curiosity, Reaction, AimError, Bias, Intelligence, SelfPreservation;
     internal float Steering { get; private set; }
     internal float Scan { get; private set; }
     internal float TurnSpeed { get; private set; } = 160;
@@ -27,6 +27,8 @@ internal sealed class MotionProfile
         Reaction = Range(.17f, .40f);
         AimError = Range(.55f, 2.8f);
         Bias = random.Next(2) == 0 ? 1f : -1f;
+        Intelligence = Range(0, 1);
+        SelfPreservation = Range(0, 1);
     }
 
     internal Gait Sample(float now, bool combat, bool urgent, bool cautious)

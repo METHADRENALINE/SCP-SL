@@ -8,6 +8,7 @@ using HarmonyLib;
 using Interactables.Interobjects;
 using Interactables.Interobjects.DoorUtils;
 using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Arguments.Scp939Events;
 using LabApi.Events.Arguments.ServerEvents;
 using LabApi.Events.Handlers;
 using LabApi.Features;
@@ -18,6 +19,9 @@ using Mirror;
 using PlayerRoles;
 using PlayerRoles.FirstPersonControl;
 using PlayerRoles.FirstPersonControl.Thirdperson;
+using PlayerRoles.PlayableScps.Scp096;
+using PlayerRoles.PlayableScps.Scp939;
+using PlayerRoles.PlayableScps.Scp939.Mimicry;
 using UnityEngine;
 using Logger = LabApi.Features.Console.Logger;
 
@@ -163,7 +167,19 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         $"AI tick mean={averageMs:0.00} ms; peak={peakMs:0.00} ms; " +
         string.Join(", ", order.Where(a => a.Player.IsAlive).GroupBy(a => a.Intent).Select(g => $"{g.Key}={g.Count()}"));
 
-    private int Target => requested ?? (auto && scene.Any(p => !p.IsNpc && p.IsReady) ? DefaultCount : 0);
+    private int Target => requested ?? (auto ? DefaultCount : 0);
+
+    internal int LobbyCount(int native)
+    {
+        if (!sceneReady || stopping || order.Count != Target) return native;
+        foreach (var actor in order)
+        {
+            var player = actor.Player;
+            if (!player.IsDestroyed && player.ReferenceHub.Mode == CentralAuth.ClientInstanceMode.Unverified &&
+                PlayerRoles.RoleAssign.RoleAssigner.CheckPlayer(player.ReferenceHub)) native++;
+        }
+        return native;
+    }
 
     internal Agent? Find(ReferenceHub hub) => actors.TryGetValue(hub, out var agent) ? agent : null;
     internal int GetTickets(ReferenceHub hub, int fallback) => Find(hub)?.Tickets ?? fallback;
@@ -181,6 +197,9 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         PlayerEvents.ChangedItem += ItemChanged;
         PlayerEvents.Left += Left;
         PlayerEvents.Hurt += Hurt;
+        PlayerEvents.Death += Death;
+        Scp096TargetsTracker.OnTargetRemoved += RageEnded;
+        Scp939Events.MimickedEnvironment += Mimicked;
         PlayerEvents.ShotWeapon += WeaponHeard;
         RoundParticipants.HeardInHunt += HuntNoise;
         DoorEvents.OnDoorAction += DoorHeard;
@@ -224,6 +243,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         foreach (var actor in order)
         {
             actor.SoftReset();
+            actor.Cries.ResetRound();
             actor.NextDecision = 0;
         }
     }
@@ -251,7 +271,8 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
     {
         if (stopping || !sceneReady || !NetworkServer.active || RoundRestarting.RoundRestart.IsRoundRestarting) return;
         float now = Time.realtimeSinceStartup;
-        if (now >= nextScan)
+        bool scanning = now >= nextScan;
+        if (scanning)
         {
             nextScan = now + .25f;
             Refresh();
@@ -276,6 +297,11 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
             Map.UpdateBake();
         }
         if (!Round.IsRoundInProgress) return;
+        if (scanning)
+            foreach (var player in scene)
+                if (player.RoleBase is Scp096Role shy && shy.StateController.RageState == Scp096RageState.Docile &&
+                    shy.StateController.AbilityState != Scp096AbilityState.TryingNotToCry)
+                    CryAt(player.Position, now);
 
         if (now >= nextTerritory)
         {
@@ -338,7 +364,12 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
     private void UpdatePopulation()
     {
         int wanted = Target;
-        if (order.Count > wanted) { Remove(order[order.Count - 1]); return; }
+        if (order.Count > wanted)
+        {
+            int remaining = Math.Max(wanted, order.Count - 4);
+            while (order.Count > remaining) Remove(order[order.Count - 1]);
+            return;
+        }
         int newCount = Math.Min(wanted, order.Count + 4);
         while (order.Count < newCount)
         {
@@ -354,14 +385,16 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
 
     private Player SpawnActor(Action<Player>? initialize = null)
     {
-        var player = ActorConnection.Create(order.Count + 1);
+        int slot = 0;
+        while (slot < order.Count && order[slot].UnitNumber == slot + 1) slot++;
+        var player = ActorConnection.Create(slot + 1);
         try
         {
             initialize?.Invoke(player);
-            var agent = new Agent(this, player, new System.Random(random.Next()));
+            var agent = new Agent(this, player, slot + 1, new System.Random(random.Next()));
             if (initialize != null) agent.NextDecision = 0;
             actors.Add(player.ReferenceHub, agent);
-            order.Add(agent);
+            order.Insert(slot, agent);
             return player;
         }
         catch
@@ -485,6 +518,39 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         return count;
     }
 
+    private void CryAt(Vector3 position, float now)
+    {
+        foreach (var agent in order)
+            if (agent.Player.IsHuman && agent.Player.IsAlive)
+                agent.HearCry(position, now);
+    }
+
+    private void Mimicked(Scp939MimickedEnvironmentEventArgs ev)
+    {
+        if (order.Count == 0 || !Round.IsRoundInProgress || ev.Player.RoleBase is not Scp939Role dog ||
+            !dog.SubroutineModule.TryGetSubroutine<EnvironmentalMimicry>(out var mimic) ||
+            mimic.Sequences is not { Length: > 0 } sequences ||
+            sequences[ev.PlayedSequence % sequences.Length]?.name != "Impersonation 096") return;
+        var point = dog.SubroutineModule.TryGetSubroutine<MimicPointController>(out var origin) && origin.Active
+            ? origin.MimicPointTransform.position : ev.Player.Position;
+        CryAt(point, Time.realtimeSinceStartup);
+    }
+
+    private void RageEnded(ReferenceHub scp, ReferenceHub target)
+    {
+        if (target != null && Find(target) is { } actor && actor.Player.IsHuman && actor.Player.Health > 0)
+            actor.Cries.SurvivedRage();
+    }
+
+    private void Death(PlayerDeathEventArgs ev)
+    {
+        if (ev.Attacker is not { Role: RoleTypeId.Scp096 } attacker) return;
+        var team = ev.OldRole.GetTeam();
+        foreach (var agent in order)
+            if (agent.Player != ev.Player && agent.Player.IsHuman && agent.Player.IsAlive && agent.Player.Team == team)
+                agent.WitnessKill(ev.OldPosition, attacker);
+    }
+
     private void Hear(Player? player, Vector3 position, float radius, bool gunshot = false)
     {
         if (player == null || !Round.IsRoundInProgress || radius <= 0) return;
@@ -556,6 +622,9 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         PlayerEvents.ChangedItem -= ItemChanged;
         PlayerEvents.Left -= Left;
         PlayerEvents.Hurt -= Hurt;
+        PlayerEvents.Death -= Death;
+        Scp096TargetsTracker.OnTargetRemoved -= RageEnded;
+        Scp939Events.MimickedEnvironment -= Mimicked;
         PlayerEvents.ShotWeapon -= WeaponHeard;
         RoundParticipants.HeardInHunt -= HuntNoise;
         DoorEvents.OnDoorAction -= DoorHeard;
