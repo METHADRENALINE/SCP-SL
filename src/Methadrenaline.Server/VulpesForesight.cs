@@ -1,4 +1,3 @@
-#if SCP_7019
 using System.Collections.Generic;
 using HarmonyLib;
 using InventorySystem.Items.Firearms.Modules;
@@ -186,4 +185,3 @@ internal sealed partial class Vulpes
     private static readonly AccessTools.FieldRef<FlashbangGrenade, AnimationCurve> FlashCurve =
         AccessTools.FieldRefAccess<FlashbangGrenade, AnimationCurve>("_blindingOverDistance");
 }
-#endif

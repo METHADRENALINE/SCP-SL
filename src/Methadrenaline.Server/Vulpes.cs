@@ -1,4 +1,3 @@
-#if SCP_7019
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Handlers;
 using LabApi.Features.Wrappers;
@@ -43,7 +42,9 @@ internal sealed partial class Vulpes
             AudioClipStorage.AudioClips.Add(key, new AudioClipData(key, VulpesWind.Rate, 1, VulpesWind.Create(i)));
         }
         VulpesAttacks.Enable();
+#if SCP_7019_AUTO_SPAWN
         VulpesWave.Enable();
+#endif
         PlayerRoleManager.OnServerRoleSet += RoleSet;
         PlayerEvents.Joined += VulpesPractice.Joined;
         PlayerEvents.Left += Left;
@@ -182,7 +183,9 @@ internal sealed partial class Vulpes
     {
         Clear();
         VulpesPractice.Stop();
+#if SCP_7019_AUTO_SPAWN
         VulpesWave.Reset();
+#endif
     }
 
     internal static void Disable()
@@ -190,11 +193,12 @@ internal sealed partial class Vulpes
         PlayerRoleManager.OnServerRoleSet -= RoleSet;
         PlayerEvents.Joined -= VulpesPractice.Joined;
         PlayerEvents.Left -= Left;
+#if SCP_7019_AUTO_SPAWN
         VulpesWave.Disable();
+#endif
         VulpesAttacks.Disable();
         Reset();
         foreach (var clip in Clips)
             if (clip != null && AudioClipStorage.AudioClips.ContainsKey(clip)) AudioClipStorage.DestroyClip(clip);
     }
 }
-#endif

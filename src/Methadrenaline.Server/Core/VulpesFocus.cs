@@ -1,4 +1,3 @@
-#if SCP_7019
 using System;
 
 namespace Methadrenaline.Server.Core;
@@ -18,4 +17,3 @@ internal static class VulpesFocus
         return (float)Math.Sqrt(x * x + y * y + z * z);
     }
 }
-#endif

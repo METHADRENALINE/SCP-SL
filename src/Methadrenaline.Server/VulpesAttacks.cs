@@ -1,4 +1,3 @@
-#if SCP_7019
 using System;
 using HarmonyLib;
 using InventorySystem.Items.Scp1509;
@@ -115,4 +114,3 @@ internal static class VulpesFlashbang
         return false;
     }
 }
-#endif

@@ -1,4 +1,3 @@
-#if SCP_7019
 using System.Linq;
 using Interactables.Interobjects;
 using LabApi.Features.Wrappers;
@@ -65,4 +64,3 @@ internal sealed partial class Vulpes
             zone == FacilityZone.LightContainment && !Decontamination.IsDecontaminating;
     }
 }
-#endif

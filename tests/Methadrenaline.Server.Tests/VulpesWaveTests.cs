@@ -1,4 +1,4 @@
-#if SCP_7019
+#if SCP_7019_AUTO_SPAWN
 using Methadrenaline.Server.Core;
 using Xunit;
 
