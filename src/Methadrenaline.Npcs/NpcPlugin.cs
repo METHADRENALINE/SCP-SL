@@ -106,7 +106,7 @@ public sealed class NpcCommand : ICommand
     }
 }
 
-internal sealed class NpcService : IDisposable
+internal sealed class NpcService : IDisposable, IPracticeNpcProvider
 {
     internal const int MaximumCount = 128;
     private const float WorkBudgetMs = 2.5f;
@@ -158,7 +158,7 @@ internal sealed class NpcService : IDisposable
     }
 
     internal string Status =>
-        $"NPCs {order.Count}/{Target}; alive={order.Count(a => a.Player.IsAlive)}; mode={RoundParticipants.Mode}; " +
+        $"NPCs {order.Count}/{(VulpesPractice.HasNpc ? 1 : Target)}; alive={order.Count(a => a.Player.IsAlive)}; mode={RoundParticipants.Mode}; " +
         $"{Map.Status}; roles={RoleChanges}; moves={RouteMoves}; crossings={RoomTransitions}; quick_door_returns={QuickDoorReturns}; left_spawn={order.Count(a => a.Player.IsAlive && a.RoomsCrossed > 0)}; doors_opened={DoorsOpened}; combat={FightActions}; abilities={AbilityCommands}; interactions={Interactions}; errors={DecisionErrors}; " +
         $"AI tick mean={averageMs:0.00} ms; peak={peakMs:0.00} ms; " +
         string.Join(", ", order.Where(a => a.Player.IsAlive).GroupBy(a => a.Intent).Select(g => $"{g.Key}={g.Count()}"));
@@ -186,6 +186,7 @@ internal sealed class NpcService : IDisposable
         DoorEvents.OnDoorAction += DoorHeard;
         AnimatedCharacterModel.OnFootstepPlayed += FootstepHeard;
         StaticUnityMethods.OnFixedUpdate += Tick;
+        VulpesPractice.Npcs = this;
     }
 
     internal void SetTarget(int? desired)
@@ -341,17 +342,9 @@ internal sealed class NpcService : IDisposable
         int newCount = Math.Min(wanted, order.Count + 4);
         while (order.Count < newCount)
         {
-            Player? player = null;
-            try
-            {
-                player = ActorConnection.Create(order.Count + 1);
-                var agent = new Agent(this, player, new System.Random(random.Next()));
-                actors.Add(player.ReferenceHub, agent);
-                order.Add(agent);
-            }
+            try { SpawnActor(); }
             catch (Exception error)
             {
-                if (player != null) ActorConnection.Remove(player);
                 nextPopulation += 4;
                 Logger.Error($"NPC spawn failed: {error}");
                 break;
@@ -359,11 +352,44 @@ internal sealed class NpcService : IDisposable
         }
     }
 
+    private Player SpawnActor(Action<Player>? initialize = null)
+    {
+        var player = ActorConnection.Create(order.Count + 1);
+        try
+        {
+            initialize?.Invoke(player);
+            var agent = new Agent(this, player, new System.Random(random.Next()));
+            if (initialize != null) agent.NextDecision = 0;
+            actors.Add(player.ReferenceHub, agent);
+            order.Add(agent);
+            return player;
+        }
+        catch
+        {
+            actors.Remove(player.ReferenceHub);
+            ActorConnection.Remove(player);
+            throw;
+        }
+    }
+
+    Player IPracticeNpcProvider.Spawn(Action<Player> initialize)
+    {
+        if (stopping || !sceneReady || order.Count != 0)
+            throw new InvalidOperationException("The NPC service must be ready with no other actors.");
+        return SpawnActor(initialize);
+    }
+
+    void IPracticeNpcProvider.Remove(Player player)
+    {
+        if (Find(player.ReferenceHub) is { } actor) Remove(actor);
+    }
+
     private void Remove(Agent agent, bool destroy = true)
     {
         agent.SoftReset();
         order.Remove(agent);
         actors.Remove(agent.Player.ReferenceHub);
+        scene.Remove(agent.Player);
         RoundParticipants.Unregister(agent.Player);
         if (destroy) ActorConnection.Remove(agent.Player);
     }
@@ -521,6 +547,7 @@ internal sealed class NpcService : IDisposable
     public void Dispose()
     {
         stopping = true;
+        if (VulpesPractice.Npcs == this) VulpesPractice.Npcs = null;
         StaticUnityMethods.OnFixedUpdate -= Tick;
         ServerEvents.MapGenerated -= MapGenerated;
         ServerEvents.WaitingForPlayers -= Waiting;

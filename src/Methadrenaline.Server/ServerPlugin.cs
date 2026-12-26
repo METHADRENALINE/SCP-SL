@@ -66,6 +66,7 @@ public sealed class ServerPlugin : Plugin<Config>
             Escort.Enable();
             HideAndSeek.Enable();
             Modifiers.Enable();
+            Vulpes.Enable();
             SiteMaps.Enable();
             Coin.Enable(Config);
             Blackout.Audio.Load(Config.BlackoutPrivateAmbienceFile, Config.BlackoutEffectsDirectory);
@@ -132,6 +133,7 @@ public sealed class ServerPlugin : Plugin<Config>
         SiteMaps?.Dispose();
         SiteMaps = null;
         Coin.Dispose();
+        Vulpes.Disable();
         Modifiers.Disable();
         HideAndSeek.Disable();
         Escort.Disable();
@@ -189,6 +191,7 @@ public sealed class ServerPlugin : Plugin<Config>
 
     private void ResetOtherRoundModes(bool keepBlackoutAnnouncementsMuted)
     {
+        Vulpes.Reset();
         Modifiers.Reset();
         Escort.Reset();
         Director.Reset();
@@ -355,6 +358,11 @@ public sealed class CommunityCommand : ICommand
           md bracelets cancel             Cancel the bracelet playtest.
 
         Diagnostics
+          md 7019 self                    Become SCP-7019 in Vanilla or Blackout.
+          md 7019 test                    Place a test captain in front of the only player.
+          md 7019 stop                    Remove the solo test captain.
+          md 7019-npc test                Spawn an AI-controlled SCP-7019 in a solo round.
+          md 7019-npc stop                Remove the test NPC.
           md diagnose                     Check the facility event director.
           md gameplay                     Run gameplay checks.
           md environmentcheck             Run Paravoz environment checks.
@@ -374,6 +382,8 @@ public sealed class CommunityCommand : ICommand
         switch (action)
         {
             case "help": response = Help; return true;
+            case "7019":
+            case "7019-npc": return VulpesPractice.Run(arguments, sender, action == "7019-npc", out response);
             case "environmentcheck": response = ParavozEnvironmentDiagnostics.Run(plugin); return response == "Environment diagnostics started.";
             case "mapcheck": response = SiteMapOnlyDiagnostics.Run(plugin); return response == "Site map diagnostics started.";
             case "map":
