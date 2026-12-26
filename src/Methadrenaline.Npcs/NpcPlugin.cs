@@ -106,11 +106,7 @@ public sealed class NpcCommand : ICommand
     }
 }
 
-#if SCP_7019
 internal sealed class NpcService : IDisposable, IPracticeNpcProvider
-#else
-internal sealed class NpcService : IDisposable
-#endif
 {
     internal const int MaximumCount = 128;
     private const float WorkBudgetMs = 2.5f;
@@ -162,11 +158,7 @@ internal sealed class NpcService : IDisposable
     }
 
     internal string Status =>
-#if SCP_7019
         $"NPCs {order.Count}/{(VulpesPractice.HasNpc ? 1 : Target)}; alive={order.Count(a => a.Player.IsAlive)}; mode={RoundParticipants.Mode}; " +
-#else
-        $"NPCs {order.Count}/{Target}; alive={order.Count(a => a.Player.IsAlive)}; mode={RoundParticipants.Mode}; " +
-#endif
         $"{Map.Status}; roles={RoleChanges}; moves={RouteMoves}; crossings={RoomTransitions}; quick_door_returns={QuickDoorReturns}; left_spawn={order.Count(a => a.Player.IsAlive && a.RoomsCrossed > 0)}; doors_opened={DoorsOpened}; combat={FightActions}; abilities={AbilityCommands}; interactions={Interactions}; errors={DecisionErrors}; " +
         $"AI tick mean={averageMs:0.00} ms; peak={peakMs:0.00} ms; " +
         string.Join(", ", order.Where(a => a.Player.IsAlive).GroupBy(a => a.Intent).Select(g => $"{g.Key}={g.Count()}"));
@@ -194,9 +186,7 @@ internal sealed class NpcService : IDisposable
         DoorEvents.OnDoorAction += DoorHeard;
         AnimatedCharacterModel.OnFootstepPlayed += FootstepHeard;
         StaticUnityMethods.OnFixedUpdate += Tick;
-#if SCP_7019
         VulpesPractice.Npcs = this;
-#endif
     }
 
     internal void SetTarget(int? desired)
@@ -362,22 +352,14 @@ internal sealed class NpcService : IDisposable
         }
     }
 
-#if SCP_7019
     private Player SpawnActor(Action<Player>? initialize = null)
-#else
-    private Player SpawnActor()
-#endif
     {
         var player = ActorConnection.Create(order.Count + 1);
         try
         {
-#if SCP_7019
             initialize?.Invoke(player);
-#endif
             var agent = new Agent(this, player, new System.Random(random.Next()));
-#if SCP_7019
             if (initialize != null) agent.NextDecision = 0;
-#endif
             actors.Add(player.ReferenceHub, agent);
             order.Add(agent);
             return player;
@@ -390,7 +372,6 @@ internal sealed class NpcService : IDisposable
         }
     }
 
-#if SCP_7019
     Player IPracticeNpcProvider.Spawn(Action<Player> initialize)
     {
         if (stopping || !sceneReady || order.Count != 0)
@@ -402,7 +383,6 @@ internal sealed class NpcService : IDisposable
     {
         if (Find(player.ReferenceHub) is { } actor) Remove(actor);
     }
-#endif
 
     private void Remove(Agent agent, bool destroy = true)
     {
@@ -567,9 +547,7 @@ internal sealed class NpcService : IDisposable
     public void Dispose()
     {
         stopping = true;
-#if SCP_7019
         if (VulpesPractice.Npcs == this) VulpesPractice.Npcs = null;
-#endif
         StaticUnityMethods.OnFixedUpdate -= Tick;
         ServerEvents.MapGenerated -= MapGenerated;
         ServerEvents.WaitingForPlayers -= Waiting;

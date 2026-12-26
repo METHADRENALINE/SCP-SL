@@ -1,4 +1,3 @@
-#if SCP_7019
 using Interactables.Interobjects;
 using InventorySystem;
 using InventorySystem.Items.ThrowableProjectiles;
@@ -194,4 +193,3 @@ internal static class VulpesMovement
             hit.normal.y >= (practice ? .92f : .65f);
     }
 }
-#endif

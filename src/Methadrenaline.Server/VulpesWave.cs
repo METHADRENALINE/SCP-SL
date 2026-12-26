@@ -1,4 +1,4 @@
-#if SCP_7019
+#if SCP_7019_AUTO_SPAWN
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.ServerEvents;
 using LabApi.Events.Handlers;
