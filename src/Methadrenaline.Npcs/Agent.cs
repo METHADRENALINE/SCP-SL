@@ -18,8 +18,11 @@ internal enum Intent { Wait, Explore, Search, Escape, Loot, Fight, Retreat, Esco
 internal sealed partial class Agent
 {
     internal readonly Player Player;
+    internal readonly int UnitNumber;
     internal readonly NpcService Service;
     private readonly MotionProfile profile;
+    internal readonly CryMemory Cries;
+    private Vector3 cryOrigin;
     private readonly bool prefersDetention;
     private readonly FacilityZone patrolZone;
     private float cuffAfter, cuffRefusedUntil;
@@ -47,18 +50,32 @@ internal sealed partial class Agent
     internal FpcMotor? Motor { get; private set; }
     internal Vector3 Input { get; private set; }
     internal float Yaw { get; private set; }
-    internal float Pitch { get; private set; }
+    private float pitch;
+    internal float Pitch
+    {
+        get
+        {
+            if (!Cries.Careful) return pitch;
+            float now = Time.realtimeSinceStartup;
+            if (!Cries.Fleeing(now) && (panelLook.HasValue ||
+                !Cries.Nearby(now) && (keepAim || visibleEnemy is { IsAlive: true } || grenadePrimed))) return pitch;
+            return Math.Min(pitch, Cries.PitchLimit);
+        }
+        private set => pitch = value;
+    }
     internal int Tickets = 10;
     internal float NextDecision;
     internal Intent Intent { get; private set; }
     internal Vector3? Goal { get; private set; }
 
-    internal Agent(NpcService service, Player player, System.Random random)
+    internal Agent(NpcService service, Player player, int unitNumber, System.Random random)
     {
         Service = service;
         Player = player;
+        UnitNumber = unitNumber;
         this.random = random;
         profile = new MotionProfile(random);
+        Cries = new CryMemory(random, profile.Intelligence, profile.SelfPreservation, profile.Boldness);
         prefersDetention = random.NextDouble() < .55;
         patrolZone = (player.PlayerId % 5) switch
         {
@@ -72,6 +89,7 @@ internal sealed partial class Agent
     internal void RoleChanged()
     {
         SoftReset();
+        Cries.ResetLife();
         Yaw = Player.LookRotation.y;
         Pitch = Player.LookRotation.x;
         NextDecision = Time.realtimeSinceStartup + profile.Range(.2f, .8f);
@@ -126,7 +144,7 @@ internal sealed partial class Agent
 
     private bool CanNotice(Player other, Vector3 eye, Vector3 forward, float range)
     {
-        if (other.GetEffect<Invisible>()?.IsEnabled == true || !MayAttack(other)) return false;
+        if (other.GetEffect<Invisible>()?.IsEnabled == true) return false;
         Vector3 point = AimPoint(other);
         Vector3 delta = point - eye;
         float square = delta.sqrMagnitude;
@@ -176,7 +194,12 @@ internal sealed partial class Agent
                 RoundParticipants.Mode is "plain" or "blackout") continue;
             float distance = (other.Position - eye.position).sqrMagnitude;
             float score = other == visibleEnemy ? distance * .68f : distance;
-            if (score >= bestScore || distance > range * range || !CanNotice(other, eye.position, eye.forward, range)) continue;
+            if (distance > range * range) continue;
+            bool recognize = Cries.Response != CryResponse.None && other.Role == RoleTypeId.Scp096;
+            bool candidate = score < bestScore && MayAttack(other);
+            if ((!candidate && !recognize) || !CanNotice(other, eye.position, eye.forward, range)) continue;
+            if (recognize) Cries.Confirm();
+            if (!candidate) continue;
             best = other;
             bestScore = score;
         }
@@ -199,9 +222,51 @@ internal sealed partial class Agent
         visibleEnemy = best;
     }
 
+    internal void HearCry(Vector3 point, float now)
+    {
+        float square = (Player.Position - point).sqrMagnitude;
+        if (square > CryMemory.Radius * CryMemory.Radius) return;
+        float distance = Mathf.Sqrt(square);
+        if (!Cries.Hear(now, distance)) return;
+        float spread = Mathf.Min(4f, distance * .12f);
+        cryOrigin = point + new Vector3(profile.Range(-spread, spread), 0, profile.Range(-spread, spread));
+        NextDecision = Mathf.Min(NextDecision, now);
+        if (visibleEnemy?.Role == RoleTypeId.Scp096) Cries.Confirm();
+        if (Cries.Response == CryResponse.Alert)
+        {
+            HearAt(cryOrigin);
+            if (visibleEnemy == null && now >= alertUntil)
+            {
+                shotBearing = cryOrigin;
+                alertUntil = now + profile.Range(.55f, 1.25f);
+            }
+            return;
+        }
+        if (visibleEnemy?.Role == RoleTypeId.Scp096) visibleEnemy = null;
+        if (visibleEnemy == null)
+        {
+            keepAim = false;
+            forgetAt = alertUntil = 0;
+        }
+    }
+
+    internal void WitnessKill(Vector3 victim, Player attacker)
+    {
+        var eye = Player.Camera;
+        var delta = victim - eye.position;
+        float range = SightRange();
+        if (delta.sqrMagnitude > range * range || Vector3.Dot(eye.forward, delta.normalized) < .41f ||
+            !ClearLine(eye.position, victim) || !CanNotice(attacker, eye.position, eye.forward, range)) return;
+        Cries.WitnessKill();
+    }
+
+    private bool Avoids096(Player other) =>
+        (Cries.Careful || Cries.Response == CryResponse.Panic && Cries.Fleeing(Time.realtimeSinceStartup)) &&
+        other.Role == RoleTypeId.Scp096;
+
     internal void Hear(Player source, Vector3 point, bool gunshot = false)
     {
-        if (source.Role == RoleTypeId.Scp079 || !Enemies(Player, source)) return;
+        if (source.Role == RoleTypeId.Scp079 || Avoids096(source) || !Enemies(Player, source)) return;
         HearAt(point);
         float now = Time.realtimeSinceStartup;
         if (!gunshot || !Soldier || visibleEnemy != null || now < nextShotCue) return;
@@ -223,7 +288,7 @@ internal sealed partial class Agent
     internal void LearnFromAlly(Player target, Vector3 position)
     {
         float now = Time.realtimeSinceStartup;
-        if (visibleEnemy != null || target.Role == RoleTypeId.Scp079 || !Enemies(Player, target) || forgetAt > now + 1.3f) return;
+        if (visibleEnemy != null || target.Role == RoleTypeId.Scp079 || Avoids096(target) || !Enemies(Player, target) || forgetAt > now + 1.3f) return;
         memory = position;
         forgetAt = now + profile.Range(3f, 5f);
     }
@@ -268,6 +333,7 @@ internal sealed partial class Agent
             return;
         }
         if (Player.RoleBase is not IFpcRole fpc || !fpc.FpcModule.ModuleReady) return;
+        if (Player.IsHuman) Cries.Update(now);
         if (Motor != fpc.FpcModule.Motor)
         {
             Motor = fpc.FpcModule.Motor;
@@ -355,8 +421,6 @@ internal sealed partial class Agent
         }
         if (area == null)
         {
-            // Moving elevator platforms and other mobile waypoints briefly
-            // have no RoomIdentifier. Keep the pending traversal alive.
             if (passage?.Lift != null) UpdateRoute(now);
             else { walking = false; Input = Vector3.zero; Goal = null; }
             return;
@@ -385,6 +449,14 @@ internal sealed partial class Agent
             UpdateRoute(now);
             return;
         }
+        if (Cries.Fleeing(now) && !Player.IsDisarmed && (Cries.Careful || visibleEnemy == null))
+        {
+            Flee(cryOrigin, now);
+            UpdateRoute(now);
+            return;
+        }
+        if (Cries.Response == CryResponse.Alert && now < alertUntil && !Player.IsDisarmed &&
+            Player.CurrentItem == null && FindGun() is { } gun) Equip(gun, now);
         if (TryReprisal(now)) { UpdateRoute(now); return; }
         if (mode == "hideandseek") ThinkHide(now);
         else if (mode == "paravoz") ThinkTrain(now);

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Threading;
 using CentralAuth;
 using HarmonyLib;
@@ -36,11 +37,11 @@ internal sealed class ActorConnection : NetworkConnectionToClient
         try
         {
             hub.nicknameSync.MyNick = $"[NPC] Unit {number:00}";
+            var id = $"local-npc-{number:00}";
+            hub.authManager.SyncedUserId = id;
             if (!NetworkServer.AddPlayerForConnection(new ActorConnection(), model))
                 throw new InvalidOperationException("The server could not spawn the NPC body.");
-            // Native role history uses a non-null key, including for server-only actors.
-            // Set the local field without moving the connection into ReadyClient.
-            ServerSideId(hub.authManager) = $"local-npc-{number:00}";
+            ServerSideId(hub.authManager) = id;
             var player = Player.Get(hub) ?? throw new InvalidOperationException("LabAPI did not create an NPC wrapper.");
             if (!RoundParticipants.Register(player))
                 throw new InvalidOperationException("NPC registration failed.");
@@ -86,6 +87,27 @@ internal static class LocalActorAuthentication
 
     private static bool Prefix(PlayerAuthenticationManager __instance) =>
         __instance.connectionToClient is not ActorConnection;
+}
+
+[HarmonyPatch(typeof(CharacterClassManager), "Init", MethodType.Enumerator)]
+internal static class ActorLobbyCount
+{
+    private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions)
+    {
+        var mode = typeof(ClientInstanceMode);
+        var count = AccessTools.Method(typeof(ReferenceHub), nameof(ReferenceHub.GetPlayerCount), new[] { mode, mode, mode });
+        int matches = 0;
+        foreach (var instruction in instructions)
+        {
+            yield return instruction;
+            if (!instruction.Calls(count)) continue;
+            matches++;
+            yield return new CodeInstruction(OpCodes.Call, AccessTools.Method(typeof(ActorLobbyCount), nameof(IncludeActors)));
+        }
+        if (matches != 1) throw new InvalidOperationException("Lobby player count changed.");
+    }
+
+    private static int IncludeActors(int count) => NpcPlugin.Instance?.Service.LobbyCount(count) ?? count;
 }
 
 [HarmonyPatch(typeof(RoleAssigner), nameof(RoleAssigner.CheckPlayer))]
@@ -174,7 +196,6 @@ internal static class ActorLiftPassenger
     {
         if (!NpcService.Motors.TryGetValue(__instance, out var agent) ||
             agent.MovingCabin(__instance.MainModule) is not { } cabin) return true;
-        // The waypoint supplies the vertical displacement. The native motor publishes the passenger's own step.
         var module = __instance.MainModule;
         Vector3 velocity = __instance.InputLocked || __instance.MovementLocked ? Vector3.zero :
             Vector3.ClampMagnitude(agent.Input, 1f) * Mathf.Min(3f, module.MaxMovementSpeed);
@@ -192,8 +213,6 @@ internal static class ActorFrameMove
     private static bool Prefix(FpcMotor __instance, ref Vector3 __result)
     {
         if (!NpcService.Motors.ContainsKey(__instance)) return true;
-        // The motor normally clips this step against the most recent client position.
-        // Local actors generate input here and still move through CharacterController.Move.
         __result = __instance.MainModule.Noclip.IsActive ? Vector3.zero :
             __instance.MoveDirection * Time.deltaTime;
         return false;
