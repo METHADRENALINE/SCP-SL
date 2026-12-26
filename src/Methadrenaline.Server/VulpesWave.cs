@@ -1,3 +1,4 @@
+#if SCP_7019
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Arguments.ServerEvents;
 using LabApi.Events.Handlers;
@@ -51,3 +52,4 @@ internal static class VulpesWave
         Reset();
     }
 }
+#endif

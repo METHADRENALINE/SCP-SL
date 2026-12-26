@@ -31,9 +31,13 @@ internal static class RoleHudLocalization
             _ => label
         };
         var language = localization.Language(Viewer ?? subject.ReferenceHub);
+#if SCP_7019
         string role = Viewer == subject.ReferenceHub && Vulpes.IsActive(subject.ReferenceHub)
             ? "SCP-7019"
             : localization.Catalog.Translate(label, language);
+#else
+        string role = localization.Catalog.Translate(label, language);
+#endif
         return modifiers?.Symptomatic(subject) == true
             ? role + " " + localization.Catalog.Translate("with the Shelley virus", language)
             : role;

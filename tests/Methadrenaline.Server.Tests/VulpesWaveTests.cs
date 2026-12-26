@@ -1,3 +1,4 @@
+#if SCP_7019
 using Methadrenaline.Server.Core;
 using Xunit;
 
@@ -89,3 +90,4 @@ public sealed class VulpesWaveTests
         Assert.Same(player, policy.Finish(() => 0));
     }
 }
+#endif

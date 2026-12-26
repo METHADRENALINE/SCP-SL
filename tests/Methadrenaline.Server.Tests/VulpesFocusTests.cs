@@ -1,3 +1,4 @@
+#if SCP_7019
 using Methadrenaline.Server.Core;
 using Xunit;
 
@@ -36,3 +37,4 @@ public sealed class VulpesFocusTests
         }
     }
 }
+#endif

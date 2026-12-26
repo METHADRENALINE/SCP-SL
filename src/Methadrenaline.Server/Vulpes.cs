@@ -1,3 +1,4 @@
+#if SCP_7019
 using LabApi.Events.Arguments.PlayerEvents;
 using LabApi.Events.Handlers;
 using LabApi.Features.Wrappers;
@@ -196,3 +197,4 @@ internal sealed partial class Vulpes
             if (clip != null && AudioClipStorage.AudioClips.ContainsKey(clip)) AudioClipStorage.DestroyClip(clip);
     }
 }
+#endif

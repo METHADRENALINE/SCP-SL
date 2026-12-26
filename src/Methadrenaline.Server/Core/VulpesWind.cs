@@ -1,3 +1,4 @@
+#if SCP_7019
 using System;
 
 namespace Methadrenaline.Server.Core;
@@ -97,3 +98,4 @@ internal static class VulpesWind
         return samples;
     }
 }
+#endif
