@@ -7,7 +7,9 @@ using ElevatorDoor = Interactables.Interobjects.ElevatorDoor;
 using Interactables.Interobjects.DoorUtils;
 using LabApi.Features.Wrappers;
 using MapGeneration;
+using Methadrenaline.Server;
 using PlayerRoles.FirstPersonControl;
+using SwiftArcadeMode.Features.Humans.Perks;
 using UnityEngine;
 using UnityEngine.AI;
 
@@ -295,13 +297,18 @@ internal sealed class FacilityMap : IDisposable
         b.Exits.Add(new Passage(b, a, doorB, lift, doorA as ElevatorDoor));
     }
 
-    internal void RefreshLoot(bool enabled)
+    internal void RefreshLoot()
     {
         foreach (var area in areas) area.Loot.Clear();
-        if (!enabled) return;
+        bool perks = RoundParticipants.HasPerks;
         foreach (var pickup in Pickup.List)
-            if (!pickup.IsDestroyed && pickup.IsSpawned && UsefulLoot.IsUseful(pickup.Type))
+        {
+            if (pickup.IsDestroyed || !pickup.IsSpawned) continue;
+            if (pickup.Type == ItemType.Coin
+                ? perks && PerkSpawner.PerkPickups.ContainsKey(pickup.Serial)
+                : UsefulLoot.IsUseful(pickup.Type))
                 At(pickup.Position)?.Loot.Add(pickup);
+        }
     }
 
     internal void UpdateBake()

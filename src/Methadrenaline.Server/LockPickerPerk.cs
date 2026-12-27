@@ -38,13 +38,14 @@ internal sealed class LockPickerPerk(PerkInventory inventory) : PerkBase(invento
         PlayerEvents.UnlockingGenerator -= UnlockingGenerator;
     }
 
+    internal static bool Allows(Door door) => door is not ElevatorDoor &&
+        door.DoorName is not (DoorName.Hcz079FirstGate or DoorName.Hcz079SecondGate) &&
+        (door.LockReason & ~ScpLocks) == 0;
+
     private void InteractingDoor(PlayerInteractingDoorEventArgs ev)
     {
-        var door = ev.Door;
-        if (ev.Player != Player || !ev.IsAllowed || ev.CanOpen || door.IsOpened || door is ElevatorDoor ||
-            door.DoorName is DoorName.Hcz079FirstGate or DoorName.Hcz079SecondGate) return;
-
-        if ((door.LockReason & ~ScpLocks) == 0) ev.CanOpen = true;
+        if (ev.Player == Player && ev.IsAllowed && !ev.CanOpen && !ev.Door.IsOpened && Allows(ev.Door))
+            ev.CanOpen = true;
     }
 
     private void InteractingLocker(PlayerInteractingLockerEventArgs ev)

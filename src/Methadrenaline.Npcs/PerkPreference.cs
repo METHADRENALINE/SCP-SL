@@ -1,0 +1,32 @@
+using System;
+using System.Collections.Generic;
+
+namespace Methadrenaline.Npcs;
+
+internal enum PerkTier { Common, Uncommon, Rare, Epic, Legendary, Mythic, Secret }
+
+internal sealed class PerkPreference
+{
+    private readonly Dictionary<ushort, double> interest = new();
+    private readonly Random random;
+    private readonly bool selective;
+    private readonly float curiosity;
+
+    internal PerkPreference(Random random, float intelligence, float curiosity)
+    {
+        this.random = random;
+        this.curiosity = curiosity;
+        selective = random.NextDouble() < .18 + .24 * intelligence;
+    }
+
+    internal float Score(ushort serial, PerkTier tier, int freeSlots, bool expands, bool useful)
+    {
+        if (freeSlots <= 0 && !expands || selective && tier < PerkTier.Epic) return 0;
+        if (!interest.TryGetValue(serial, out double roll))
+            interest[serial] = roll = random.NextDouble();
+        bool lastSlot = freeSlots == 1 && !expands && tier < PerkTier.Epic;
+        double chance = .31 + .15 * (int)tier + .18 * curiosity + (useful ? .2 : 0) - (lastSlot ? .27 : 0);
+        if (roll >= Math.Min(.98, chance)) return 0;
+        return 9f + 3f * (int)tier + (useful ? 6f : 0) - (float)roll * 2f;
+    }
+}

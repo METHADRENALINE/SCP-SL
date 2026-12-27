@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using Interactables.Interobjects;
+using Interactables.Interobjects.DoorUtils;
 using LabApi.Features.Wrappers;
 using Methadrenaline.Server.Core;
+using SwiftArcadeMode.Features;
 using UnityEngine;
 
 namespace Methadrenaline.Server;
@@ -20,6 +22,9 @@ public static class RoundParticipants
     public static bool IsRegistered(Player player) => Additional.Contains(player);
 
     public static event Action<Player, Vector3>? HeardInHunt;
+    public static event Action<Player, float>? Sneezed;
+
+    internal static void ReportSneeze(Player source, float radius) => Sneezed?.Invoke(source, radius);
 
     internal static void ReportHuntSound(Player hunter, Vector3 position) =>
         HeardInHunt?.Invoke(hunter, position);
@@ -38,6 +43,13 @@ public static class RoundParticipants
     public static bool IsSiteMap(ItemType type, ushort serial) => ServerPlugin.Instance?.SiteMaps?.IsMap(type, serial) == true;
 
     public static bool HasPerks => ServerPlugin.Instance?.PerkRounds?.Policy.HasPerks == true;
+    public static bool HasLockPicker(Player player) => HasPerks && !player.IsDisarmed &&
+        player.TryGetPerkInventory(out var inventory) && inventory.HasPerk(typeof(LockPickerPerk));
+    public static bool CanPickLock(Player player, DoorVariant door) =>
+        HasLockPicker(player) && Door.Get(door) is { } wrapper && LockPickerPerk.Allows(wrapper);
+    public static bool IsCouncilAgent(Player player) => ServerPlugin.Instance?.Modifiers.IsAgent(player) == true;
+    public static bool NextCarrierTrack(Player player) =>
+        IsRegistered(player) && IsCarrier(player) && ServerPlugin.Instance?.Paravoz?.Presentation.NextTrack(player) == true;
     public static bool BlackoutActive => ServerPlugin.Instance?.Blackout.Dark == true;
     public static bool HuntStarted => ServerPlugin.Instance?.HideAndSeek.Hunting == true;
     public static bool AllowsHuntElevator(ElevatorGroup group) => ServerPlugin.Instance?.HideAndSeek.AllowsElevator(group) == true;

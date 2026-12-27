@@ -27,7 +27,8 @@ internal sealed partial class Agent
         if (now < cuffRefusedUntil || Player.Team != Team.FoundationForces || !prefersDetention || Player.IsDisarmed ||
             RoundParticipants.Mode is "escort" or "hideandseek" or "paravoz" ||
             visibleEnemy is not { Role: RoleTypeId.ClassD, IsDisarmed: false } target ||
-            observationStart > now || ArmedPrisoner(target)) return false;
+            observationStart > now || RoundParticipants.IsCouncilAgent(Player) ||
+            RoundParticipants.IsCouncilAgent(target) || ArmedPrisoner(target)) return false;
         var tool = Player.CurrentItem?.Base is IDisarmingItem { AllowDisarming: true }
             ? Player.CurrentItem : Player.Items.FirstOrDefault(item => item.Base is IDisarmingItem { AllowDisarming: true });
         if (tool == null) return false;
