@@ -39,6 +39,7 @@ using PlayerRoles.Subroutines;
 using RelativePositioning;
 using SwiftArcadeMode.Features;
 using SwiftArcadeMode.Features.Humans.Perks;
+using SwiftArcadeMode.Features.Humans.Perks.Content;
 using UnityEngine;
 using Utils.Networking;
 using NativeUsable = InventorySystem.Items.Usables.UsableItem;
@@ -53,8 +54,8 @@ internal static class UsefulLoot
 
     internal static bool IsCard(ItemType type) => type == ItemType.SurfaceAccessPass || Category(type) == ItemCategory.Keycard;
 
-    internal static bool IsUseful(ItemType type) => IsCard(type) || type is ItemType.MicroHID or ItemType.Coin or ItemType.Medkit or ItemType.Painkillers
-        or ItemType.SCP500 or ItemType.Adrenaline or ItemType.SCP207 or ItemType.GrenadeFlash or ItemType.Flashlight ||
+    internal static bool IsUseful(ItemType type) => IsCard(type) || type is ItemType.MicroHID or ItemType.Medkit or ItemType.Painkillers
+        or ItemType.SCP500 or ItemType.Adrenaline or ItemType.SCP207 or ItemType.SCP268 or ItemType.GrenadeHE or ItemType.GrenadeFlash or ItemType.Flashlight ||
         UsefulLoot.Category(type) is ItemCategory.Firearm or ItemCategory.Armor or ItemCategory.Ammo;
 }
 
@@ -103,6 +104,11 @@ internal sealed partial class Agent
     private void ResetActions()
     {
         CancelSearch();
+        perkPreference = null;
+        turretAim = null;
+        nextAim = 0;
+        nextAid = aidUntil = splitUntil = 0;
+        patient = null;
         ignoredLoot.Clear();
         skippedChambers.Clear();
         equipped = 0;
@@ -232,16 +238,22 @@ internal sealed partial class Agent
     {
         if (permissions.RequiredPermissions == 0) return true;
         if (Player.IsSCP) return permissions.CheckPermissions(Player.ReferenceHub, requester, out _);
+        if (!Player.IsDisarmed && (requester is DoorVariant door
+                ? RoundParticipants.CanPickLock(Player, door)
+                : requester == null && RoundParticipants.HasLockPicker(Player))) return true;
         return CardFor(permissions, requester) != null;
     }
+
+    private bool HasBlockingLock(DoorVariant door) => door.ActiveLocks != 0 &&
+        (Player.IsDisarmed || !RoundParticipants.CanPickLock(Player, door));
 
     private bool TryOpen(DoorVariant door, float now)
     {
         if (door.TargetState || DoorIsBroken(door) || CanPhaseDoor(door)) return true;
-        if (door.ActiveLocks != 0) return false;
+        if (HasBlockingLock(door)) return false;
         door = Service.Map.ReaderFor(door);
         if (door is Interactables.Interobjects.CheckpointDoor panel && (panel.CurSequence != 0 || panel.TargetState)) return true;
-        if (door.ActiveLocks != 0) return false;
+        if (HasBlockingLock(door)) return false;
         byte id = 0;
         if (InteractableCollider.AllInstances.TryGetValue(door, out var controls) && controls.Count > 0)
         {
@@ -257,7 +269,8 @@ internal sealed partial class Agent
         else if ((door.transform.position - Player.Position).sqrMagnitude > 6.25f ||
             !ClearLine(Player.Camera.position, door.transform.position + Vector3.up)) return false;
         var permissions = door.PermissionsPolicy;
-        if (permissions.RequiredPermissions != 0 && Player.IsHuman)
+        if (permissions.RequiredPermissions != 0 && Player.IsHuman &&
+            (Player.IsDisarmed || !RoundParticipants.CanPickLock(Player, door)))
         {
             var card = CardFor(permissions, door);
             if (card == null || !Equip(card, now)) return false;
@@ -269,19 +282,31 @@ internal sealed partial class Agent
 
     private FirearmItem? FindGun()
     {
+        FirearmItem? fallback = null;
+        ushort special = ActivePerk<NaughtyHunter>(Player)?.CurrentGun ?? 0;
         foreach (var item in Player.Items)
             if (item is FirearmItem fire && (fire.ChamberedAmmo > 0 || fire.StoredAmmo > 0 || Player.GetAmmo(fire.AmmoType) > 0) &&
                 (fire.Base.TryGetModule<AutomaticActionModule>(out _) || fire.Base.TryGetModule<PumpActionModule>(out _)))
-                return fire;
-        return null;
+            {
+                if (special == 0 || special == fire.Serial) return fire;
+                fallback ??= fire;
+            }
+        return fallback;
     }
 
     private bool TryHeal(float now)
     {
         if (now < healUntil) { Set(Intent.Wait, null, quiet: true); return true; }
-        if (Player.IsDisarmed || Player.Health > Player.MaxHealth * .68f || threatenUntil > now) return false;
-        var aid = Player.Items.FirstOrDefault(i => i.Type is ItemType.Medkit or ItemType.Painkillers or ItemType.SCP500);
-        if (aid?.Base is not NativeUsable usable || !usable.CanStartUsing || usable.RemainingCooldown > 0) return false;
+        if (Player.IsDisarmed || threatenUntil > now) return false;
+        if (Player.Health <= Player.MaxHealth * .68f && TryUseAid(now)) return true;
+        return RoundParticipants.HasPerks && TryPerkAid(now);
+    }
+
+    private bool TryUseAid(float now)
+    {
+        if (ActivePerk<Vampire>(Player) != null) return false;
+        var aid = Player.Items.FirstOrDefault(i => i.Type is ItemType.Medkit or ItemType.Painkillers or ItemType.SCP500 or ItemType.Adrenaline);
+        if (aid?.Base is not NativeUsable usable || !usable.CanStartUsing || usable.RemainingCooldown > 0) return TryCandy(now);
         Set(Intent.Wait, null, quiet: true);
         if (Equip(aid, now))
         {
@@ -302,6 +327,8 @@ internal sealed partial class Agent
     private float LootScore(Pickup pickup, bool needAccess)
     {
         var type = pickup.Type;
+        if (RoundParticipants.Mode == "hideandseek")
+            return type == ItemType.SCP268 && !Player.Items.Any(item => item.Type == type) ? 18f : 0f;
         if (RoundParticipants.IsSiteMap(type, pickup.Serial))
         {
             if (carriedMap != null || Player.IsInventoryFull || !SeesPickup(pickup)) return 0;
@@ -324,13 +351,20 @@ internal sealed partial class Agent
         }
         if (type == ItemType.MicroHID)
             return seeksWeapon && !Player.Items.Any(item => item.Type == type) ? 35f : 0f;
+        if (type == ItemType.GrenadeHE)
+            return ActivePerk<Rocketeer>(Player) != null && !Player.Items.Any(item => item.Type == type) ? 15f : 0;
         if (UsefulLoot.Category(type) == ItemCategory.Firearm) return FindGun() == null ? seeksWeapon ? 24f : 10f : 0f;
         if (UsefulLoot.Category(type) == ItemCategory.Ammo) return FindGun() != null && Player.GetAmmo(type) < 30 ? 8f : 0;
-        if (type is ItemType.Medkit or ItemType.SCP500) return Player.Items.Any(i => i.Type == type) ? 0f : 8f;
+        if (type is ItemType.Medkit or ItemType.SCP500 or ItemType.Adrenaline or ItemType.Painkillers)
+        {
+            if (ActivePerk<Vampire>(Player) != null || Player.Items.Any(i => i.Type == type)) return 0f;
+            if (ActivePerk<Mitosis>(Player) != null) return 14f;
+            return type is ItemType.Medkit or ItemType.SCP500 ? 8f : 0f;
+        }
         if (type == ItemType.Flashlight && RoundParticipants.BlackoutActive)
             return Player.Items.Any(i => i.Type == type) ? 0f : 14f;
-        if (type == ItemType.Coin && RoundParticipants.HasPerks && PerkSpawner.PerkPickups.ContainsKey(pickup.Serial))
-            return Player.Items.Count() < 5 ? 7f : 0;
+        if (type == ItemType.Coin && RoundParticipants.HasPerks && PerkSpawner.PerkPickups.TryGetValue(pickup.Serial, out var perk))
+            return PerkScore(pickup.Serial, perk);
         return 0;
     }
 
@@ -357,9 +391,11 @@ internal sealed partial class Agent
                 bool accessCard = needAccess && UsefulLoot.IsCard(pickup.Type);
                 if (square > (accessCard ? 38f * 38f : 16f * 16f) ||
                     accessCard && Mathf.Abs(pickup.Position.y - Player.Position.y) > 4f) continue;
+                bool coin = pickup.Type == ItemType.Coin;
+                if (coin && !SeesPickup(pickup)) continue;
                 float value = LootScore(pickup, needAccess) - Mathf.Sqrt(square) * .63f;
                 if (value <= best) continue;
-                if (SeesPickup(pickup))
+                if (coin || SeesPickup(pickup))
                 {
                     best = value;
                     supplies = pickup;
@@ -386,6 +422,13 @@ internal sealed partial class Agent
         }
 
         Set(Intent.Loot, null, quiet: true, aim: position);
+        if (target.Type == ItemType.Coin && (!RoundParticipants.HasPerks ||
+            !PerkSpawner.PerkPickups.TryGetValue(target.Serial, out var offered) || PerkScore(target.Serial, offered) <= 0))
+        {
+            CancelSearch();
+            supplies = null;
+            return false;
+        }
         if (searching == null)
         {
             if (target.IsInUse) { supplies = null; return false; }
@@ -472,7 +515,8 @@ internal sealed partial class Agent
         if (now >= useAfter)
         {
             var card = CardFor(new DoorPermissionsPolicy(target.RequiredPermissions, true, false), null);
-            if (target.RequiredPermissions != 0 && (card == null || !Equip(card, now))) return true;
+            if (target.RequiredPermissions != 0 && !RoundParticipants.HasLockPicker(Player) &&
+                (card == null || !Equip(card, now))) return true;
             target.Locker.Base.ServerInteract(Player.ReferenceHub, target.Id);
             useAfter = now + .7f;
         }
@@ -522,7 +566,7 @@ internal sealed partial class Agent
     private void FireGun(float now, float range, Player? target)
     {
         var gun = FindGun();
-        if (now < attackAfter || gun == null || range > 45 || !Equip(gun, now)) return;
+        if (grenadePrimed || now < attackAfter || gun == null || range > 45 || !Equip(gun, now)) return;
         if (gun.IsReloadingOrUnloading || Player.ReferenceHub.interCoordinator.AnyBlocker(BlockedInteraction.ItemPrimaryAction)) return;
         if (!Service.TryAttackSlot()) return;
         if (gun.ChamberedAmmo == 0 && (!gun.OpenBolt || gun.StoredAmmo == 0))
@@ -651,8 +695,17 @@ internal sealed partial class Agent
     private void FinishFlash(float now)
     {
         if (!grenadePrimed || now < flashAfter) return;
-        if (Player.CurrentItem?.Base is NativeThrowable flash && flash.ItemTypeId == ItemType.GrenadeFlash)
-            Release(flash, false, Player.Camera.position, Player.Camera.rotation, Vector3.zero);
+        if (Player.CurrentItem?.Base is NativeThrowable flash)
+        {
+            if (flash.ItemTypeId == ItemType.GrenadeHE)
+            {
+                if (!ReadyToRelease(flash) && flash.ThrowStopwatch.IsRunning) return;
+                if (SafeGrenadeThrow()) Release(flash, true, Player.Camera.position, Player.Camera.rotation, Vector3.zero);
+                else CancelThrow(flash);
+            }
+            else if (flash.ItemTypeId == ItemType.GrenadeFlash)
+                Release(flash, false, Player.Camera.position, Player.Camera.rotation, Vector3.zero);
+        }
         grenadePrimed = false;
         flashAfter = now + 2.5f;
     }
@@ -724,7 +777,8 @@ internal sealed partial class Agent
                 UseAbility(zone, w => w.WriteByte((byte)area.Room.Zone));
                 return;
             }
-            if (role.SubroutineModule.TryGetSubroutine<Scp079BlackoutRoomAbility>(out var dark) && dark.IsReady &&
+            if (RoundParticipants.Mode != "blackout" &&
+                role.SubroutineModule.TryGetSubroutine<Scp079BlackoutRoomAbility>(out var dark) && dark.IsReady &&
                 priority >= 12f)
             {
                 UseAbility(dark);

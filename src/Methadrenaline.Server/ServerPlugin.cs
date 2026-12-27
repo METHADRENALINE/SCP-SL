@@ -288,12 +288,13 @@ public sealed class ServerPlugin : Plugin<Config>
     {
         Player player = ev.Player;
         int life = player.LifeId;
-        Timing.CallDelayed(0.2f, () =>
-        {
-            if (Instance != this || player.IsDestroyed || player.LifeId != life) return;
-            UltimateHUD.Hints.RefreshAll(player);
-            foreach (var target in EventDirector.Participants.Where(p => p.IsAlive)) UltimateHUD.Hints.RefreshSpectatorList(target);
-        });
+        if (!player.IsNpc && !player.IsDummy && !player.IsHost)
+            Timing.CallDelayed(0.2f, () =>
+            {
+                if (Instance != this || player.IsDestroyed || player.LifeId != life) return;
+                UltimateHUD.Hints.RefreshAll(player);
+                foreach (var target in RoundParticipants.ConnectedPlayers.Where(p => p.IsAlive)) UltimateHUD.Hints.RefreshSpectatorList(target);
+            });
         Timing.CallDelayed(0.25f, () =>
         {
             if (Instance != this || !player.GameObject || !player.IsHuman || player.IsTutorial || player.LifeId != life || player.IsHost) return;

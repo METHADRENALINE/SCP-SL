@@ -63,7 +63,7 @@ internal sealed class RoundModifiers
     {
         if (!RoundModifierPolicy.Enabled(mode)) return;
         int round = ++epoch;
-        var participants = RoundParticipants.ConnectedPlayers.ToArray();
+        var participants = RoundParticipants.All.ToArray();
         bool assign = RoundModifierPolicy.AssignAgent(participants.Length, Random.Range(0, 100));
         bool infect = RoundModifierPolicy.Infect(Random.Range(0, 100));
         if (!assign && !infect) return;
@@ -87,6 +87,7 @@ internal sealed class RoundModifiers
         clock = new AgentClock(Time.unscaledTime);
         sequenceStarted = false;
         refreshLabels = true;
+        if (!RoundParticipants.IsHumanClient(player)) return;
         ServerPlugin.Instance!.Bracelets!.UpdateHud();
         audio.Play(player, personal: true);
     }
@@ -133,7 +134,8 @@ internal sealed class RoundModifiers
                 Expose(player, now + Random.Range(0f, VirusClock.IncubationSeconds));
             }
         }
-        audio.Play(source, personal: false);
+        RoundParticipants.ReportSneeze(source, RoundModifierPolicy.Radius);
+        if (RoundParticipants.ConnectedPlayers.Any()) audio.Play(source, personal: false);
     }
 
     private void Tick()

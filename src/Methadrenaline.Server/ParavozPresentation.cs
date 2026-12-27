@@ -102,18 +102,24 @@ internal sealed class ParavozPresentation : IDisposable
 
     private void TrackSettingReceived(ReferenceHub hub, ServerSpecificSettingBase setting)
     {
-        if (setting.SettingId != TrackSettingId || setting is not SSKeybindSetting key || TrackCount < 2 ||
-            !emitters.TryGetValue(hub.netId, out var emitter) || emitter.Playback is not { } playback ||
-            !emitter.Player.IsAlive || emitter.Player.LifeId != emitter.Life) return;
+        if (setting.SettingId != TrackSettingId || setting is not SSKeybindSetting key ||
+            !emitters.TryGetValue(hub.netId, out var emitter)) return;
         if (emitter.TrackKeyPressed == key.SyncIsPressed) return;
         emitter.TrackKeyPressed = key.SyncIsPressed;
-        if (!key.SyncIsPressed) return;
+        if (key.SyncIsPressed) NextTrack(emitter.Player);
+    }
 
+    internal bool NextTrack(Player player)
+    {
+        if (TrackCount < 2 || !player.IsAlive || !emitters.TryGetValue(player.NetworkId, out var emitter) ||
+            emitter.Life != player.LifeId || emitter.Playback is not { } playback || playback.ClipsById.Count != 1)
+            return false;
         int next = (emitter.TrackIndex + 1) % TrackCount;
         int previous = playback.ClipsById.Keys.Single();
         playback.AddClip(clips[next], loop: true, destroyOnEnd: false);
         playback.RemoveClipById(previous);
         emitter.TrackIndex = next;
+        return true;
     }
 
     internal void Apply(Player player)
@@ -166,7 +172,7 @@ internal sealed class ParavozPresentation : IDisposable
             }
             emitters.Add(player.NetworkId, emitter);
             RefreshNow();
-            if (TrackCount > 1)
+            if (TrackCount > 1 && !RoundParticipants.IsRegistered(player))
                 RueDisplay.Get(player).Show(TrackTip, new DynamicElement(58, () =>
                     "<align=center><size=34><nobr>" + Localizer.Text(player.ReferenceHub, "Press {0} to play the next track.") + "</nobr></size></align>")
                 {
@@ -198,7 +204,7 @@ internal sealed class ParavozPresentation : IDisposable
             Animate(e, Time.realtimeSinceStartup);
             foreach (var toy in e.Toys) if (!toy.IsDestroyed) SyncTransform(toy);
         }
-        var viewers = Player.List.Where(p => !p.IsHost && !p.IsDestroyed).ToArray();
+        var viewers = Player.List.Where(p => !p.IsHost && !p.IsDestroyed && !RoundParticipants.IsRegistered(p)).ToArray();
         foreach (Player left in selected.Keys.Except(viewers).ToArray())
         {
             foreach (var e in emitters.Values) e.Personalization.ClearOverride(left);
@@ -255,7 +261,7 @@ internal sealed class ParavozPresentation : IDisposable
     {
         if (!emitters.TryGetValue(id, out var e)) return;
         emitters.Remove(id);
-        if (!e.Player.IsDestroyed) RueDisplay.Get(e.Player).Remove(TrackTip);
+        if (!e.Player.IsDestroyed && !RoundParticipants.IsRegistered(e.Player)) RueDisplay.Get(e.Player).Remove(TrackTip);
         Destroy(e);
         if (emitters.Count == 0)
         {

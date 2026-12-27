@@ -15,6 +15,7 @@ internal sealed partial class Agent
     private bool MayAttack(Player other)
     {
         if (Avoids096(other) || !Enemies(Player, other)) return false;
+        if (RoundParticipants.IsCouncilAgent(Player) || RoundParticipants.IsCouncilAgent(other)) return true;
         if (RoundParticipants.Mode is "plain" or "blackout" && Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist &&
             other.Role is RoleTypeId.ClassD or RoleTypeId.Scientist)
             return fightsRivalCivilians || threatenUntil > Time.realtimeSinceStartup;
@@ -37,6 +38,7 @@ internal sealed partial class Agent
     internal void ShotByAlly(Player attacker)
     {
         if (!Player.IsHuman || !Player.IsAlive || !attacker.IsHuman || Enemies(Player, attacker) || attacker == Player) return;
+        if (CanHealByShot(attacker, Player)) return;
         replies.TryGetValue(attacker, out int shots);
         replies[attacker] = shots + 1;
     }

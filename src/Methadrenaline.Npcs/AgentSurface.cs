@@ -49,7 +49,8 @@ internal sealed partial class Agent
         else
         {
             if (TryCombat(now, allowFlight: true) || TryHeal(now)) return;
-            if (Player.Role is PlayerRoles.RoleTypeId.ClassD or PlayerRoles.RoleTypeId.Scientist)
+            if (Player.Role is PlayerRoles.RoleTypeId.ClassD or PlayerRoles.RoleTypeId.Scientist &&
+                !Methadrenaline.Server.RoundParticipants.IsCouncilAgent(Player))
             {
                 WalkSurface(now, Intent.Escape, true);
                 return;
@@ -131,7 +132,7 @@ internal sealed partial class Agent
         }
         foreach (var door in area!.InternalDoors)
         {
-            if (!door || door.ActiveLocks != 0 || outdoorDoors.Contains(door) || !HasAccess(door.PermissionsPolicy, door)) continue;
+            if (!door || HasBlockingLock(door) || outdoorDoors.Contains(door) || !HasAccess(door.PermissionsPolicy, door)) continue;
             Vector3 threshold = door.transform.position;
             Vector3 approach = threshold - position;
             if (approach.sqrMagnitude > 18f * 18f || Mathf.Abs(approach.y) > 2.5f) continue;

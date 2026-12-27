@@ -405,7 +405,8 @@ internal sealed partial class Agent
 
     private static bool DoorIsBroken(DoorVariant door) => door is BreakableDoor { IsDestroyed: true };
 
-    private bool CanPhaseDoor(DoorVariant door) => Player.Role == RoleTypeId.Scp106 &&
+    private bool CanPhaseDoor(DoorVariant door) =>
+        (Player.Role == RoleTypeId.Scp106 || Player.HasEffect<CustomPlayerEffects.Ghostly>()) &&
         door is IScp106PassableDoor { IsScp106Passable: true } &&
         (door.ActiveLocks & (ushort)DoorLockReason.AdminCommand) == 0;
 

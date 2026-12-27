@@ -67,7 +67,7 @@ internal sealed partial class Agent
             {
                 if (!lab.TargetState && !DoorIsBroken(lab))
                 {
-                    if (lab.ActiveLocks != 0 || !HasAccess(lab.PermissionsPolicy, lab)) return FinishCandyVisit(now);
+                    if (HasBlockingLock(lab) || !HasAccess(lab.PermissionsPolicy, lab)) return FinishCandyVisit(now);
                     if (now >= useAfter)
                     {
                         useAfter = now + .28f;

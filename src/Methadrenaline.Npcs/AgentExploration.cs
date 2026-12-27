@@ -165,6 +165,7 @@ internal sealed partial class Agent
 
     private bool Carries(DoorPermissionFlags permission)
     {
+        if (RoundParticipants.HasLockPicker(Player)) return true;
         foreach (var card in cards)
         {
             if (card.Type == ItemType.SurfaceAccessPass && permission == DoorPermissionFlags.ExitGates) return true;
@@ -234,7 +235,7 @@ internal sealed partial class Agent
         float distance = 16f * 16f;
         foreach (var door in area.InternalDoors)
         {
-            if (!door || door.ActiveLocks != 0 || !door.TargetState && !HasAccess(door.PermissionsPolicy, door)) continue;
+            if (!door || HasBlockingLock(door) || !door.TargetState && !HasAccess(door.PermissionsPolicy, door)) continue;
             var doorPoint = door.transform.position + Vector3.up;
             float gap = (doorPoint - Player.Camera.position).sqrMagnitude;
             if (gap >= distance || !InView(doorPoint - Player.Camera.position)) continue;

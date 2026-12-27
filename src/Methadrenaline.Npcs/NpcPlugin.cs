@@ -202,6 +202,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         Scp939Events.MimickedEnvironment += Mimicked;
         PlayerEvents.ShotWeapon += WeaponHeard;
         RoundParticipants.HeardInHunt += HuntNoise;
+        RoundParticipants.Sneezed += SneezeHeard;
         DoorEvents.OnDoorAction += DoorHeard;
         AnimatedCharacterModel.OnFootstepPlayed += FootstepHeard;
         StaticUnityMethods.OnFixedUpdate += Tick;
@@ -307,7 +308,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         {
             nextTerritory = now + .5f;
             LightZoneClosing = IsLightZoneClosing();
-            Map.RefreshLoot(RoundParticipants.Mode != "hideandseek");
+            Map.RefreshLoot();
         }
         attackSlots = 4;
         if (stepCursor >= order.Count) stepCursor = 0;
@@ -496,12 +497,13 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
     internal void ShareContact(Agent source, Player hostile, Vector3 position)
     {
         string mode = RoundParticipants.Mode;
-        if (mode == "hideandseek" || source.Player.IsDisarmed) return;
+        if (mode == "hideandseek" || source.Player.IsDisarmed || RoundParticipants.IsCouncilAgent(source.Player)) return;
         Vector3 origin = source.Player.Position;
         foreach (var agent in order)
         {
             if (agent == source || !agent.Player.IsAlive || agent.Player.Team != source.Player.Team ||
                 (agent.Player.Position - origin).sqrMagnitude > 150f ||
+                RoundParticipants.IsCouncilAgent(agent.Player) ||
                 !Agent.ClearLine(source.Player.Camera.position, Agent.AimPoint(agent.Player))) continue;
             agent.LearnFromAlly(hostile, position);
         }
@@ -598,6 +600,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
             victim.ShotByAlly(shooter);
     }
     private void HuntNoise(Player player, Vector3 position) => Find(player.ReferenceHub)?.HearAt(position);
+    private void SneezeHeard(Player source, float radius) => Hear(source, source.Position, radius);
     private void Hurt(PlayerHurtEventArgs ev)
     {
         if (ev.Attacker is not { } shooter || Find(ev.Player.ReferenceHub) is not { } victim) return;
@@ -627,6 +630,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         Scp939Events.MimickedEnvironment -= Mimicked;
         PlayerEvents.ShotWeapon -= WeaponHeard;
         RoundParticipants.HeardInHunt -= HuntNoise;
+        RoundParticipants.Sneezed -= SneezeHeard;
         DoorEvents.OnDoorAction -= DoorHeard;
         AnimatedCharacterModel.OnFootstepPlayed -= FootstepHeard;
         while (order.Count != 0) Remove(order[order.Count - 1]);

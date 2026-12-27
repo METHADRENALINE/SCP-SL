@@ -378,6 +378,7 @@ internal sealed class BraceletController : IDisposable
             Player? player = Resolve(life);
             if (player != null) viewers.Add(player);
         }
+        viewers.RemoveWhere(RoundParticipants.IsRegistered);
         foreach (var player in hudPlayers.Where(p => !viewers.Contains(p)).ToArray())
         {
             hudPlayers.Remove(player);

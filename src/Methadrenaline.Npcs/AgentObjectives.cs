@@ -57,7 +57,7 @@ internal sealed partial class Agent
         if (!InteractableCollider.TryGetCollider(best.Base, id, out var control)) return false;
         var permissions = new DoorPermissionsPolicy(best.RequiredPermissions, false, false);
         var card = !defend && !best.IsUnlocked ? CardFor(permissions, best.Base) : null;
-        if (!defend && !best.IsUnlocked && card == null) return false;
+        if (!defend && !best.IsUnlocked && card == null && !RoundParticipants.HasLockPicker(Player)) return false;
         if (!CanReach(control))
         {
             if (FindControlStand(control, now) is not { } stand) return false;
@@ -218,7 +218,7 @@ internal sealed partial class Agent
     private bool TryUpgradeCard(float now)
     {
         if (area?.Room.Zone != FacilityZone.LightContainment || Player.IsDisarmed ||
-            RoundParticipants.BlackoutActive || Scp914Controller.Singleton is not { } machine) return false;
+            Scp914Controller.Singleton is not { } machine) return false;
         if (upgradeStarted)
         {
             Service.TryClaim914(this, now);

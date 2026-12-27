@@ -191,7 +191,8 @@ internal sealed partial class Agent
         {
             if (other == Player || !other.IsAlive || other.Role == RoleTypeId.Scp079) continue;
             if (Player.Team == Team.FoundationForces && other.Role == RoleTypeId.ClassD && other.IsDisarmed &&
-                RoundParticipants.Mode is "plain" or "blackout") continue;
+                RoundParticipants.Mode is "plain" or "blackout" &&
+                !RoundParticipants.IsCouncilAgent(Player) && !RoundParticipants.IsCouncilAgent(other)) continue;
             float distance = (other.Position - eye.position).sqrMagnitude;
             float score = other == visibleEnemy ? distance * .68f : distance;
             if (distance > range * range) continue;
@@ -321,6 +322,8 @@ internal sealed partial class Agent
     internal void Think(float now)
     {
         NextDecision = now + profile.Range(.12f, .215f);
+        if (turretAim != null && (now >= holdAimUntil || Intent != Intent.Fight || Goal.HasValue ||
+            visibleEnemy == null || Player.IsDisarmed || AlphaWarheadController.InProgress)) LowerSights();
         if (now >= nextPerk)
         {
             nextPerk = now + profile.Range(1.7f, 3.2f);
@@ -458,6 +461,7 @@ internal sealed partial class Agent
         if (Cries.Response == CryResponse.Alert && now < alertUntil && !Player.IsDisarmed &&
             Player.CurrentItem == null && FindGun() is { } gun) Equip(gun, now);
         if (TryReprisal(now)) { UpdateRoute(now); return; }
+        if (ThinkRoundActions(now, mode)) { UpdateRoute(now); return; }
         if (mode == "hideandseek") ThinkHide(now);
         else if (mode == "paravoz") ThinkTrain(now);
         else if (mode == "escort") ThinkEscort(now);
@@ -656,6 +660,11 @@ internal sealed partial class Agent
             FollowCaptor(guard, now);
             return;
         }
+        if (RoundParticipants.IsCouncilAgent(Player))
+        {
+            ThinkCouncilAgent(now);
+            return;
+        }
         if (area!.Room.Zone == FacilityZone.Surface && Player.Team is Team.FoundationForces or Team.ChaosInsurgency &&
             !returnToPanel && Intent != Intent.Escort && !AlphaWarheadController.Detonated)
         {
@@ -692,6 +701,32 @@ internal sealed partial class Agent
         var destination = RoamingDestination(now);
         if (area!.Room.Zone == destination && TryFollow(now)) return;
         if (!Advance(now, destination, Intent.Patrol, false)) Wander(now, Intent.Explore, false);
+    }
+
+    private void ThinkCouncilAgent(float now)
+    {
+        seeksWeapon = true;
+        bool armed = FindGun() != null;
+        if (armed || visibleEnemy is { } threat && (threat.IsSCP || threat.CurrentItem is FirearmItem))
+            if (TryCombat(now, allowFlight: false)) return;
+        if (TryHeal(now)) return;
+        if (RoundParticipants.BlackoutActive) UseFlashlight(now);
+        if (armed && forgetAt > now)
+        {
+            Pursue(now, swift: true);
+            return;
+        }
+        if (area!.Room.Zone == FacilityZone.Surface && !AlphaWarheadController.Detonated)
+        {
+            TryEnterFacility(now);
+            return;
+        }
+        if (TryGenerator(now)) return;
+        if (TryLoot(now, !armed) || TryLocker(now)) return;
+        if (!armed && (TryInspectCandyLab(now) || VisitKnownArmory(now) || TryUpgradeCard(now))) return;
+        if (SweepForSupplies(now)) return;
+        if (armed) Pursue(now, swift: true);
+        else Wander(now, Intent.Search, true);
     }
 
     private bool TryPatrol(float now)
@@ -731,7 +766,7 @@ internal sealed partial class Agent
             float best = 140;
             foreach (var other in Service.Scene)
             {
-                if (other == Player || !other.IsAlive || other.Team != Player.Team) continue;
+                if (other == Player || !other.IsAlive || other.Team != Player.Team || RoundParticipants.IsCouncilAgent(other)) continue;
                 if (other.IsNpc && (other.PlayerId >= Player.PlayerId ||
                     Service.Find(other.ReferenceHub) is not { Intent: Intent.Explore or Intent.Search or Intent.Escape }))
                     continue;
@@ -774,6 +809,7 @@ internal sealed partial class Agent
         if (visibleEnemy is not { } target || observationStart > now) return false;
         Vector3 delta = target.Position - Player.Position;
         bool frightened = target.IsSCP && allowFlight && profile.Boldness < (Soldier ? .34f : .72f);
+        if (TryPerkGrenade(target, now, delta)) return true;
         if (FindGun() == null || frightened || allowFlight && Player.Health < Player.MaxHealth * (.66f - profile.Boldness * .35f))
         {
             Flee(target.Position, now, target.Role == RoleTypeId.Scp173 ? AimPoint(target) : null);
@@ -781,6 +817,8 @@ internal sealed partial class Agent
         }
 
         float meters = delta.magnitude;
+        if (HoldFiringLine(target, meters, now)) return true;
+        if (turretAim != null) LowerSights();
         if (now >= nextStrafe)
         {
             nextStrafe = now + profile.Range(.65f, 1.35f);

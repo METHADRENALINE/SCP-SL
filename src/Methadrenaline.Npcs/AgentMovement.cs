@@ -132,7 +132,8 @@ internal sealed partial class Agent
         if (avoid.TryGetValue(edge, out float until) && until > Time.realtimeSinceStartup) return float.PositiveInfinity;
         if (blockedReaders.TryGetValue(edge, out var barrier))
         {
-            if (barrier && !barrier.TargetState && !DoorIsBroken(barrier) && (barrier.ActiveLocks != 0 || !HasAccess(barrier.PermissionsPolicy, barrier)))
+            if (barrier && !barrier.TargetState && !DoorIsBroken(barrier) &&
+                (HasBlockingLock(barrier) || !CanBreach(barrier) && !HasAccess(barrier.PermissionsPolicy, barrier)))
                 return float.PositiveInfinity;
             blockedReaders.Remove(edge);
         }
@@ -148,7 +149,7 @@ internal sealed partial class Agent
                     sawLever && AlphaWarheadNukesitePanel.Singleton is { Networkenabled: false })))
                 return float.PositiveInfinity;
             if (!evacuating && edge.From == area && edge.From.Room.Zone != edge.To.Room.Zone &&
-                Player.Role is (RoleTypeId.ClassD or RoleTypeId.Scientist) &&
+                Player.Role is (RoleTypeId.ClassD or RoleTypeId.Scientist) && !RoundParticipants.IsCarrier(Player) &&
                 (edge.From.Room.Zone == FacilityZone.LightContainment && !Carries(DoorPermissionFlags.Checkpoints) ||
                  edge.From.Room.Zone == FacilityZone.Entrance && edge.To.Room.Zone == FacilityZone.Surface && !Carries(DoorPermissionFlags.ExitGates)))
             {
@@ -168,8 +169,8 @@ internal sealed partial class Agent
         if (edge.Door is { } door && door && !door.TargetState && !DoorIsBroken(door))
         {
             var panel = Service.Map.ReaderFor(door);
-            if (!CanForceDoor(door) && !CanPhaseDoor(door) && (door.ActiveLocks != 0 || panel.ActiveLocks != 0 ||
-                !HasAccess(panel.PermissionsPolicy, panel))) return float.PositiveInfinity;
+            if (!CanForceDoor(door) && !CanPhaseDoor(door) && (HasBlockingLock(door) || HasBlockingLock(panel) ||
+                !CanBreach(door) && !HasAccess(panel.PermissionsPolicy, panel))) return float.PositiveInfinity;
         }
         float threatCost = 0;
         if (Intent is Intent.Retreat or Intent.Escape && forgetAt > Time.realtimeSinceStartup &&
@@ -305,7 +306,10 @@ internal sealed partial class Agent
             bool phasing = CanPhaseDoor(door);
             var reader = Service.Map.ReaderFor(door);
             bool checkpoint = reader is CheckpointDoor;
-            if (Flat(Player.Position - passage.Entrance).sqrMagnitude < (checkpoint ? 100f : 36f) &&
+            bool breach = !door.TargetState && !DoorIsBroken(door) && CanBreach(door);
+            if (breach && Flat(Player.Position - passage.Entrance).sqrMagnitude < 10f)
+                panelLook = passage.Entrance + Vector3.up;
+            if (!breach && Flat(Player.Position - passage.Entrance).sqrMagnitude < (checkpoint ? 100f : 36f) &&
                 Mathf.Abs(Player.Position.y - near.y) < 2.4f && now >= useAfter && !door.TargetState && !phasing)
             {
                 useAfter = now + .35f;
@@ -320,7 +324,7 @@ internal sealed partial class Agent
             crossing = openEnough && aligned && offset.sqrMagnitude < (checkpoint ? 13f : 8f) &&
                 Mathf.Abs(Player.Position.y - near.y) < 2.4f;
             target = crossing ? passage.Across(2.4f) : openEnough && depth > -1.25f ? passage.Entrance : near;
-            if (!openEnough && Flat(Player.Position - near).sqrMagnitude < (checkpoint ? 100f : 36f) &&
+            if (!openEnough && !breach && Flat(Player.Position - near).sqrMagnitude < (checkpoint ? 100f : 36f) &&
                 Mathf.Abs(Player.Position.y - near.y) < 2f && ReaderApproach(door, now) is { } stand) target = stand;
             if (crossing)
             {
@@ -360,7 +364,7 @@ internal sealed partial class Agent
         {
             if (!door || DoorIsBroken(door) || door.GetExactState() > .8f) continue;
             if (door.PermissionsPolicy.RequiredPermissions != 0) doors &= ~RampTunnelRoute.Shortcut;
-            else if (door.ActiveLocks != 0) doors &= ~RampTunnelRoute.LootDoor;
+            else if (HasBlockingLock(door)) doors &= ~RampTunnelRoute.LootDoor;
         }
         if (!rampRoute.Step(room.Room.transform, edge, position, target, doors, now, out var waypoint, out bool progressed)) return false;
         if (progressed && edge != null)
@@ -483,7 +487,6 @@ internal sealed partial class Agent
                 Vector3 offset = Flat(position - exit.transform.position);
                 float along = Vector3.Dot(offset, outward);
                 Vector3 lateral = offset - outward * along;
-                // A moving cabin has no baked floor path. Walk the open sill with the character controller.
                 steeringGoal = along < -.45f && lateral.sqrMagnitude > .25f
                     ? exit.transform.position - outward * .65f
                     : exit.transform.position + outward * 1.8f;
@@ -941,6 +944,9 @@ internal sealed partial class Agent
         return true;
     }
 
+    private bool CanBreach(DoorVariant door) => door is not ElevatorDoor && RoundParticipants.IsCarrier(Player) &&
+        !RoundParticipants.IsCarrierIsolated(Player) && !HasBlockingLock(door);
+
     private bool TryDoorInWay(Vector3 position, Vector3 target, float now)
     {
         if (now < useAfter || now < doorScanAt) return false;
@@ -965,8 +971,13 @@ internal sealed partial class Agent
             }
         if (!door || door is ElevatorDoor || door!.TargetState || DoorIsBroken(door) || CanPhaseDoor(door)) return false;
         var panel = Service.Map.ReaderFor(door);
+        if (CanBreach(door) && !HasBlockingLock(panel))
+        {
+            panelLook = door.transform.position + Vector3.up;
+            return true;
+        }
         if ((area?.Room.Name == RoomName.HczRampTunnel && area.InternalDoors.Contains(door) && door.PermissionsPolicy.RequiredPermissions != 0) ||
-            Player.IsHuman && (door.ActiveLocks != 0 || panel.ActiveLocks != 0 || !HasAccess(panel.PermissionsPolicy, panel)))
+            Player.IsHuman && (HasBlockingLock(door) || HasBlockingLock(panel) || !HasAccess(panel.PermissionsPolicy, panel)))
         {
             if (passage?.Door != door && area?.InternalDoors.Contains(door) == true)
             {
@@ -1062,10 +1073,10 @@ internal sealed partial class Agent
             float best = float.PositiveInfinity;
             foreach (var door in area.InternalDoors)
             {
-                if (!door || door.TargetState || door.ActiveLocks != 0 || DoorIsBroken(door) || CanPhaseDoor(door)) continue;
+                if (!door || door.TargetState || HasBlockingLock(door) || DoorIsBroken(door) || CanPhaseDoor(door) || CanBreach(door)) continue;
                 if (checkpointPassage && !CheckpointBlocksPath(door, destination)) continue;
                 var panel = Service.Map.ReaderFor(door);
-                if (panel.ActiveLocks != 0 || !HasAccess(panel.PermissionsPolicy, panel) ||
+                if (HasBlockingLock(panel) || !HasAccess(panel.PermissionsPolicy, panel) ||
                     !InteractableCollider.AllInstances.TryGetValue(panel, out var controls)) continue;
                 foreach (var reader in controls.Values)
                 {
@@ -1120,8 +1131,8 @@ internal sealed partial class Agent
             float depth = Vector3.Dot(position - center, normal);
             if (depth >= .9f) continue;
             bool open = leaf.GetExactState() >= .8f || DoorIsBroken(leaf);
-            if (!open && (leaf.ActiveLocks != 0 || panel.ActiveLocks != 0 ||
-                !HasAccess(panel.PermissionsPolicy, panel))) continue;
+            if (!open && (HasBlockingLock(leaf) || HasBlockingLock(panel) ||
+                !CanBreach(leaf) && !HasAccess(panel.PermissionsPolicy, panel))) continue;
             Vector3 before = center - normal * 1.55f;
             Vector3 after = center + normal * 1.55f;
             bool aligned = (Flat(position - center) - normal * depth).sqrMagnitude < .35f;
