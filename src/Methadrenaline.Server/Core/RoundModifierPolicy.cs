@@ -25,6 +25,7 @@ internal sealed class AgentClock(double now)
     private string label = "";
 
     internal bool Expired(double at) => at >= deadline;
+    internal int Remaining(double at) => (int)Math.Max(0, Math.Min(Duration, Math.Ceiling(deadline - at)));
 
     internal bool RegisterKill(double at)
     {
@@ -35,7 +36,7 @@ internal sealed class AgentClock(double now)
 
     internal string Hud(double at)
     {
-        int seconds = (int)Math.Max(0, Math.Min(Duration, Math.Ceiling(deadline - at)));
+        int seconds = Remaining(at);
         if (displayed == seconds) return label;
         displayed = seconds;
         int green = (int)Math.Round(255d * seconds / Duration);

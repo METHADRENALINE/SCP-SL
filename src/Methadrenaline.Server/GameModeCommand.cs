@@ -25,6 +25,8 @@ public sealed class GameModeCommand : ICommand
         if (plugin == null) { response = "METHADRENALINE is disabled."; return false; }
         if (Round.IsRoundStarted || RoundRestarting.RoundRestart.IsRoundRestarting)
         { response = "Choose a mode in the lobby, before the round starts."; return false; }
+        if (RoundParticipants.NpcsOnly && mode != CommunityRoundMode.Perks)
+        { response = "NPC-only rounds use Vanilla (almost) + perks."; return false; }
         if (mode is (CommunityRoundMode.Paravoz or CommunityRoundMode.HideAndSeek) && System.Linq.Enumerable.Count(EventDirector.Participants) < 2)
         { response = ModeVotePolicy.Label(mode) + " requires at least two players."; return false; }
         if (mode == CommunityRoundMode.Escort && System.Linq.Enumerable.Count(EventDirector.Participants) < ModeVotePolicy.EscortMinimum)

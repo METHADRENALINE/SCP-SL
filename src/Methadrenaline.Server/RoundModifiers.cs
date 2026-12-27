@@ -44,6 +44,8 @@ internal sealed class RoundModifiers
     internal Player? Agent => agent is { IsDestroyed: false, IsAlive: true } && agent.LifeId == agentLife ? agent : null;
     internal bool IsAgent(Player? player) => player != null && player == Agent;
     internal string Countdown => clock?.Hud(Time.unscaledTime) ?? "";
+    internal int? TimeLeft(Player player) => IsAgent(player) ? clock?.Remaining(Time.unscaledTime) : null;
+    internal bool Infected(Player player) => infections.TryGetValue(player, out var infection) && infection.Life == player.LifeId;
     internal bool Symptomatic(Player player) => infections.TryGetValue(player, out var infection) &&
         infection.Life == player.LifeId && infection.Clock.Active;
 

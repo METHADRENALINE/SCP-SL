@@ -8,6 +8,86 @@ namespace Methadrenaline.Server.Tests;
 public sealed class ModeVoteTests
 {
     [Theory]
+    [InlineData(2)]
+    [InlineData(20)]
+    [InlineData(128)]
+    public void NpcsRepeatVanillaWithPerksWithoutAnyBallotOrRandomChoice(int count)
+    {
+        var lobby = new ModeVotePolicy();
+        var round = new PerkRoundPolicy();
+        int NoRoll(int _) => throw new InvalidOperationException("NPC rounds cannot roll modes or perks.");
+        for (int i = 0; i < 100; i++)
+        {
+            lobby.Tick(count, true, i * 120, NoRoll, npcsOnly: true);
+            lobby.Tick(count, true, i * 120 + 70, NoRoll, npcsOnly: true);
+            Assert.False(lobby.Open);
+            Assert.Null(lobby.PollId);
+            Assert.Equal(CommunityRoundMode.Plain, Assert.Single(lobby.Available));
+            Assert.True(lobby.Perks);
+            Assert.False(lobby.AdminSelected);
+            Assert.Equal(CommunityRoundMode.Plain, round.BeginMode(() => lobby.Finish(NoRoll), () => lobby.Perks == true));
+            Assert.True(round.HasPerks);
+            lobby.Reset();
+            round.Reset();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LastHumanLeavingCancelsEitherBallotAndReturningStartsANewModeVote(bool second)
+    {
+        var lobby = Lobby(5);
+        if (second)
+        {
+            lobby.Vote(lobby.PollId, "1", CommunityRoundMode.Blackout, 101);
+            lobby.Tick(5, true, 130, _ => 0);
+            Assert.True(lobby.VotingPerks);
+        }
+        string previous = lobby.PollId!;
+        string choice = second ? ModeVotePolicy.PerksOff : "escort";
+        Assert.Equal("accepted", lobby.Vote(previous, "2", choice, second ? 131 : 111));
+        lobby.Tick(4, true, 132, _ => throw new Exception(), npcsOnly: true);
+        Assert.False(lobby.Open);
+        Assert.Null(lobby.PollId);
+        Assert.Equal(CommunityRoundMode.Plain, lobby.Selected);
+        Assert.True(lobby.Perks);
+        Assert.Equal("closed", lobby.Vote(previous, "3", choice, 133));
+        lobby.Tick(5, true, 136, _ => throw new Exception());
+        Assert.True(lobby.Open);
+        Assert.False(lobby.VotingPerks);
+        Assert.Null(lobby.Selected);
+        Assert.Null(lobby.Perks);
+        Assert.NotEqual(previous, lobby.PollId);
+        Assert.Equal(166, lobby.Deadline);
+        Assert.Contains(CommunityRoundMode.Escort, lobby.Available);
+        Assert.Equal("accepted", lobby.Vote(lobby.PollId, "2", "blackout", 137));
+    }
+
+    [Fact]
+    public void EmptyServerAndLiveRoundsDoNotChangeModeWhenHumansDisconnect()
+    {
+        var lobby = new ModeVotePolicy();
+        lobby.Tick(0, true, 0, _ => 0, npcsOnly: true);
+        Assert.False(lobby.NpcsOnly);
+        Assert.Empty(lobby.Available);
+        Assert.Null(lobby.Selected);
+        lobby.Override(CommunityRoundMode.Paravoz);
+        lobby.Tick(8, false, 1, _ => 0, npcsOnly: true);
+        Assert.Equal(CommunityRoundMode.Paravoz, lobby.Selected);
+        Assert.False(lobby.Perks);
+        lobby.Reset();
+        lobby.Override(CommunityRoundMode.Escort);
+        lobby.Tick(8, true, 2, _ => 0, npcsOnly: true);
+        Assert.Equal(CommunityRoundMode.Plain, lobby.Finish(_ => throw new Exception()));
+        Assert.True(lobby.Perks);
+        lobby.Tick(9, false, 3, _ => 0);
+        Assert.False(lobby.Open);
+        Assert.Equal(CommunityRoundMode.Plain, lobby.Selected);
+        Assert.True(lobby.Perks);
+    }
+
+    [Theory]
     [InlineData(CommunityRoundMode.Plain, true)]
     [InlineData(CommunityRoundMode.Blackout, true)]
     [InlineData(CommunityRoundMode.Blackout, false)]

@@ -33,6 +33,7 @@ public static class RoundParticipants
         !player.IsHost && !player.IsNpc && !player.IsDummy && player.IsReady;
 
     internal static IEnumerable<Player> ConnectedPlayers => Player.List.Where(IsHumanClient);
+    internal static bool NpcsOnly => Additional.Count != 0 && !ConnectedPlayers.Any() && All.Any();
 
     internal static IEnumerable<Player> All => Player.List.Where(player =>
         IsHumanClient(player) || Additional.Contains(player) && !player.IsDestroyed);
@@ -48,6 +49,9 @@ public static class RoundParticipants
     public static bool CanPickLock(Player player, DoorVariant door) =>
         HasLockPicker(player) && Door.Get(door) is { } wrapper && LockPickerPerk.Allows(wrapper);
     public static bool IsCouncilAgent(Player player) => ServerPlugin.Instance?.Modifiers.IsAgent(player) == true;
+    public static int? CouncilTimeLeft(Player player) => ServerPlugin.Instance?.Modifiers.TimeLeft(player);
+    public static bool HasShelleyVirus(Player player) => ServerPlugin.Instance?.Modifiers.Infected(player) == true;
+    public static bool HasSymptoms(Player player) => ServerPlugin.Instance?.Modifiers.Symptomatic(player) == true;
     public static bool NextCarrierTrack(Player player) =>
         IsRegistered(player) && IsCarrier(player) && ServerPlugin.Instance?.Paravoz?.Presentation.NextTrack(player) == true;
     public static bool BlackoutActive => ServerPlugin.Instance?.Blackout.Dark == true;

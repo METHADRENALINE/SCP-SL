@@ -9,19 +9,19 @@ internal sealed class PerkPreference
 {
     private readonly Dictionary<ushort, double> interest = new();
     private readonly Random random;
-    private readonly bool selective;
     private readonly float curiosity;
+    internal bool Selective { get; }
 
     internal PerkPreference(Random random, float intelligence, float curiosity)
     {
         this.random = random;
         this.curiosity = curiosity;
-        selective = random.NextDouble() < .18 + .24 * intelligence;
+        Selective = random.NextDouble() < .18 + .24 * intelligence;
     }
 
     internal float Score(ushort serial, PerkTier tier, int freeSlots, bool expands, bool useful)
     {
-        if (freeSlots <= 0 && !expands || selective && tier < PerkTier.Epic) return 0;
+        if (freeSlots <= 0 && !expands || Selective && tier < PerkTier.Epic) return 0;
         if (!interest.TryGetValue(serial, out double roll))
             interest[serial] = roll = random.NextDouble();
         bool lastSlot = freeSlots == 1 && !expands && tier < PerkTier.Epic;

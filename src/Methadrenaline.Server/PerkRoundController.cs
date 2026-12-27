@@ -66,7 +66,8 @@ internal sealed class PerkRoundController : IDisposable
         if (prepared is { } pending) return pending;
         var count = EventDirector.Participants.Count();
         var voting = ServerPlugin.Instance?.ModeVoting;
-        var mode = voting?.SelectedMode() ?? NextMode ?? ModeVotePolicy.RandomMode(count, random.Next);
+        var mode = voting?.SelectedMode() ?? (RoundParticipants.NpcsOnly
+            ? CommunityRoundMode.Perks : NextMode ?? ModeVotePolicy.RandomMode(count, random.Next));
         preparedPerks = voting?.SelectedPerks ?? (mode == CommunityRoundMode.Perks ||
             !NextMode.HasValue && ModeVotePolicy.AllowsPerks(mode) && random.Next(2) == 1);
         if (mode == CommunityRoundMode.Perks) mode = CommunityRoundMode.Plain;
