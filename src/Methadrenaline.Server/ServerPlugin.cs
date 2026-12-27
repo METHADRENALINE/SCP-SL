@@ -473,6 +473,8 @@ public sealed class CommunityCommand : ICommand
                     Enum.TryParse<Methadrenaline.Server.Core.CommunityRoundMode>(arguments.Array[arguments.Offset + 2], true, out var nextMode) && Enum.IsDefined(typeof(Methadrenaline.Server.Core.CommunityRoundMode), nextMode))
                 {
                     int players = EventDirector.Participants.Count();
+                    if (RoundParticipants.NpcsOnly && nextMode != CommunityRoundMode.Perks)
+                    { response = "NPC-only rounds use Vanilla (almost) + perks."; return false; }
                     if (nextMode == Methadrenaline.Server.Core.CommunityRoundMode.Escort && players < Methadrenaline.Server.Core.ModeVotePolicy.EscortMinimum)
                     { response = "Escort requires at least three players."; return false; }
                     if (nextMode == Methadrenaline.Server.Core.CommunityRoundMode.HideAndSeek && players < Methadrenaline.Server.Core.ModeVotePolicy.MinimumPlayers)

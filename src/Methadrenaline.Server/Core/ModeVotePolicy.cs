@@ -21,6 +21,7 @@ public sealed class ModeVotePolicy
     public int Players { get; private set; }
     public bool InLobby { get; private set; }
     public bool AdminSelected { get; private set; }
+    public bool NpcsOnly { get; private set; }
     public bool VotingPerks => Selected.HasValue && !Perks.HasValue;
     public bool Open => InLobby && Players >= MinimumPlayers && PollId != null && !Perks.HasValue;
     public static bool AllowsPerks(CommunityRoundMode mode) => mode is CommunityRoundMode.Plain or CommunityRoundMode.Blackout;
@@ -37,13 +38,27 @@ public sealed class ModeVotePolicy
         return modes[random(modes.Length)];
     }
 
-    public CommunityRoundMode[] Available => Players < MinimumPlayers || VotingPerks ? Array.Empty<CommunityRoundMode>() : Eligible(Players);
+    public CommunityRoundMode[] Available => NpcsOnly ? new[] { CommunityRoundMode.Plain } :
+        Players < MinimumPlayers || VotingPerks ? Array.Empty<CommunityRoundMode>() : Eligible(Players);
 
-    public void Tick(int players, bool inLobby, double now, Func<int, int> random)
+    public void Tick(int players, bool inLobby, double now, Func<int, int> random, bool npcsOnly = false)
     {
         Players = Math.Max(0, players);
         InLobby = inLobby;
+        bool wasNpcsOnly = NpcsOnly;
+        NpcsOnly = npcsOnly && Players > 0;
         if (!inLobby) return;
+        if (NpcsOnly)
+        {
+            if (!wasNpcsOnly || Selected != CommunityRoundMode.Plain || Perks != true)
+            {
+                ResetBallots();
+                Selected = CommunityRoundMode.Plain;
+                Perks = true;
+            }
+            return;
+        }
+        if (wasNpcsOnly) ResetBallots();
         if (Players < EscortMinimum && !Selected.HasValue && votes.ContainsValue("escort"))
             foreach (var voter in votes.Where(v => v.Value == "escort").Select(v => v.Key).ToArray())
                 votes.Remove(voter);
@@ -152,6 +167,7 @@ public sealed class ModeVotePolicy
     public void Reset()
     {
         ResetBallots();
+        NpcsOnly = false;
         Players = 0;
         InLobby = false;
     }

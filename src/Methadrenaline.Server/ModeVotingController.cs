@@ -84,10 +84,10 @@ internal sealed class ModeVotingController : IDisposable
     {
         if (disposed) return;
         double now = clock.Elapsed.TotalSeconds;
-        Player[] players = RoundParticipants.ConnectedPlayers.ToArray();
         var participants = RoundParticipants.All.ToArray();
+        var players = participants.Where(RoundParticipants.IsHumanClient).ToArray();
         int matchSize = participants.Length;
-        policy.Tick(matchSize, waiting, now, random.Next);
+        policy.Tick(matchSize, waiting, now, random.Next, npcsOnly: players.Length == 0);
         if (policy.Open)
         {
             if (!Round.IsLobbyLocked) { ownsLock = true; Round.IsLobbyLocked = true; }
@@ -124,7 +124,7 @@ internal sealed class ModeVotingController : IDisposable
     };
 
     internal bool SelectedPerks => policy.Perks == true;
-    private string RussianName(CommunityRoundMode mode) => localization.Catalog.Translate(ModeVotePolicy.Label(mode), ServerLanguage.Russian);
+    private string RussianName(CommunityRoundMode mode) => localization.Catalog.Translate(ModeVotePolicy.Label(mode, policy.NpcsOnly), ServerLanguage.Russian);
 
     internal CommunityRoundMode SelectedMode()
     {

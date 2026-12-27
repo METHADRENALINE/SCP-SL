@@ -67,6 +67,7 @@ internal sealed partial class Agent
     internal float NextDecision;
     internal Intent Intent { get; private set; }
     internal Vector3? Goal { get; private set; }
+    private string decision = "";
 
     internal Agent(NpcService service, Player player, int unitNumber, System.Random random)
     {
@@ -126,6 +127,7 @@ internal sealed partial class Agent
         ResetActions();
         profile.Reset();
         Intent = Intent.Wait;
+        decision = "";
         sprint = stealth = keepAim = false;
     }
 
@@ -955,11 +957,13 @@ internal sealed partial class Agent
         return best;
     }
 
-    private void Set(Intent intent, Vector3? goal, bool run = false, bool quiet = false, Vector3? aim = null)
+    private void Set(Intent intent, Vector3? goal, bool run = false, bool quiet = false, Vector3? aim = null,
+        [System.Runtime.CompilerServices.CallerMemberName] string source = "")
     {
         if (intent != Intent.Loot) CancelSearch();
         Goal = goal;
         Intent = intent;
+        decision = source;
         sprint = run;
         stealth = quiet;
         keepAim = aim.HasValue;
