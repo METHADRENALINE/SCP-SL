@@ -229,6 +229,8 @@ internal sealed class PerkRoundController : IDisposable
             ScpRoleUpgrades.Enable();
             ArcadeContentPolicy.Apply();
             PlayerEvents.Death += ScpKilled;
+            PlayerEvents.Death += TrailblazerItemPatch.PlayerDied;
+            PlayerEvents.InspectedKeycard += TrailblazerItemPatch.KeycardInspected;
             WarheadEvents.Detonated += WarheadDetonated;
             ServerEvents.LczDecontaminationStarted += LightContainmentClosed;
             foreach (Player player in Player.List.Where(p => !p.IsHost && (!p.IsNpc || RoundParticipants.IsRegistered(p))))
@@ -247,6 +249,8 @@ internal sealed class PerkRoundController : IDisposable
         ScpPerkProgression.Disable();
         ScpRoleUpgrades.Disable();
         PlayerEvents.Death -= ScpKilled;
+        PlayerEvents.Death -= TrailblazerItemPatch.PlayerDied;
+        PlayerEvents.InspectedKeycard -= TrailblazerItemPatch.KeycardInspected;
         WarheadEvents.Detonated -= WarheadDetonated;
         ServerEvents.LczDecontaminationStarted -= LightContainmentClosed;
         Active = false;
