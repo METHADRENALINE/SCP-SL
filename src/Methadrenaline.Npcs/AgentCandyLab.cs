@@ -13,7 +13,7 @@ internal sealed partial class Agent
     private bool TryInspectCandyLab(float now)
     {
         if (area?.Room.Zone != FacilityZone.LightContainment || Player.IsDisarmed || evacuating ||
-            now < nextCandyVisit || upgradeStarted || upgradeDeadline > now || collectUntil > now) return false;
+            now < nextCandyVisit || Service.Refinement.Find(this) is { Done: false }) return false;
 
         if (candyRoom == null)
         {
