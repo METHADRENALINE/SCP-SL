@@ -90,7 +90,8 @@ internal sealed partial class Agent
                 nameof(TryTuneGun) => "Modifying a weapon",
                 nameof(TryGenerator) => Player.IsSCP ? "Disabling a generator" : "Activating a generator",
                 nameof(TryBreakRecontainmentGlass) => "Breaking the containment glass",
-                nameof(TryUpgradeCard) => now < collectUntil ? "Collecting the upgraded card" : "Upgrading a card in SCP 914",
+                nameof(TryUpgradeCard) or nameof(WaitForRefinement) or nameof(OperateRefiner) or nameof(WorkWithRefinementGroup) =>
+                    Service.Refinement.Collecting(this) ? "Collecting the upgraded card" : "Upgrading a card in SCP 914",
                 nameof(TryWarhead) or nameof(FollowPassage) or nameof(WalkSurface) => "Attempting to start the warhead",
                 _ => ""
             };
@@ -144,6 +145,7 @@ internal sealed partial class Agent
         var facts = new List<string>();
         if (knownEvacuation.HasValue) facts.Add("Evacuation point located");
         if (observed914 != null) facts.Add("SCP 914 located");
+        foreach (var thief in knownCardThieves) facts.Add($"Saw NPC {thief.UnitNumber:00} steal a card at SCP 914");
         if (sawComputer) facts.Add("Active camera spotted");
         if (sawLever) facts.Add("Warhead lever located");
         if (sawPanel) facts.Add("Warhead panel located");
@@ -165,6 +167,7 @@ internal sealed partial class Agent
                 _ => "Seeks checkpoint access"
             });
             if (likesRefining) preferences.Add("Favors SCP 914");
+        if (StealsRefinedCards) preferences.Add("Steals upgraded cards");
             if (fightsRivalCivilians) preferences.Add("Attacks rival civilians");
         }
         if (Player.Team == Team.FoundationForces && prefersDetention) preferences.Add("Prefers arrests");

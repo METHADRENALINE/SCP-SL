@@ -22,6 +22,7 @@ using PlayerRoles.FirstPersonControl.Thirdperson;
 using PlayerRoles.PlayableScps.Scp096;
 using PlayerRoles.PlayableScps.Scp939;
 using PlayerRoles.PlayableScps.Scp939.Mimicry;
+using Scp914;
 using UnityEngine;
 using Logger = LabApi.Features.Console.Logger;
 
@@ -136,10 +137,11 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
     private readonly bool auto;
     private readonly int budget;
     private float averageMs, peakMs;
-    private Agent? warheadActor, refiningActor;
-    private float warheadLease, refiningLease;
+    private Agent? warheadActor;
+    private float warheadLease;
 
     internal readonly FacilityMap Map = new();
+    internal readonly CardRefinementGroup Refinement = new();
     internal readonly int DefaultCount;
     internal IReadOnlyList<Player> Scene => scene;
     internal IReadOnlyList<Agent> Actors => order;
@@ -198,6 +200,8 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         PlayerEvents.Left += Left;
         PlayerEvents.Hurt += Hurt;
         PlayerEvents.Death += Death;
+        PlayerEvents.PickedUpItem += PickedUpItem;
+        Scp914Upgrader.OnUpgraded += Refinement.Upgraded;
         Scp096TargetsTracker.OnTargetRemoved += RageEnded;
         Scp939Events.MimickedEnvironment += Mimicked;
         PlayerEvents.ShotWeapon += WeaponHeard;
@@ -237,13 +241,15 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         Map.Dispose();
         liftCalls.Clear();
         bulletHits.Clear();
-        warheadActor = refiningActor = null;
-        warheadLease = refiningLease = 0;
+        warheadActor = null;
+        warheadLease = 0;
+        Refinement.Reset();
         mapDirty = true;
         Refresh();
         foreach (var actor in order)
         {
             actor.SoftReset();
+            actor.ClearCardTheftMemory();
             actor.Cries.ResetRound();
             actor.NextDecision = 0;
         }
@@ -264,6 +270,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
     {
         ClearFireHistory(ev.Player);
         if (Find(ev.Player.ReferenceHub) is not { } agent) return;
+        if (Refinement.Find(agent) is { Done: false } member) Refinement.Finish(member, Time.realtimeSinceStartup, retry: false);
         RoleChanges++;
         agent.RoleChanged();
     }
@@ -298,6 +305,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
             Map.UpdateBake();
         }
         if (!Round.IsRoundInProgress) return;
+        if (Scp914Controller.Singleton is { } refiner) Refinement.Tick(refiner, now);
         if (scanning)
             foreach (var player in scene)
                 if (player.RoleBase is Scp096Role shy && shy.StateController.RageState == Scp096RageState.Docile &&
@@ -420,6 +428,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
 
     private void Remove(Agent agent, bool destroy = true)
     {
+        if (Refinement.Find(agent) is { Done: false } member) Refinement.Finish(member, Time.realtimeSinceStartup, retry: false);
         agent.SoftReset();
         order.Remove(agent);
         actors.Remove(agent.Player.ReferenceHub);
@@ -478,7 +487,6 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
     internal void HoldLift(ElevatorChamber lift, float now) => liftCalls[lift] = now + 5f;
 
     internal bool TryClaimWarhead(Agent actor, float now) => Claim(ref warheadActor, ref warheadLease, actor, now);
-    internal bool TryClaim914(Agent actor, float now) => Claim(ref refiningActor, ref refiningLease, actor, now);
 
     private static bool Claim(ref Agent? current, ref float expires, Agent actor, float now)
     {
@@ -551,6 +559,12 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         foreach (var agent in order)
             if (agent.Player != ev.Player && agent.Player.IsHuman && agent.Player.IsAlive && agent.Player.Team == team)
                 agent.WitnessKill(ev.OldPosition, attacker);
+    }
+
+    private void PickedUpItem(PlayerPickedUpItemEventArgs ev)
+    {
+        if (ev.Item is KeycardItem card)
+            Refinement.PickedUp(Find(ev.Player.ReferenceHub), card.Serial, Time.realtimeSinceStartup);
     }
 
     private void Hear(Player? player, Vector3 position, float radius, bool gunshot = false)
@@ -626,6 +640,8 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         PlayerEvents.Left -= Left;
         PlayerEvents.Hurt -= Hurt;
         PlayerEvents.Death -= Death;
+        PlayerEvents.PickedUpItem -= PickedUpItem;
+        Scp914Upgrader.OnUpgraded -= Refinement.Upgraded;
         Scp096TargetsTracker.OnTargetRemoved -= RageEnded;
         Scp939Events.MimickedEnvironment -= Mimicked;
         PlayerEvents.ShotWeapon -= WeaponHeard;
@@ -634,6 +650,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         DoorEvents.OnDoorAction -= DoorHeard;
         AnimatedCharacterModel.OnFootstepPlayed -= FootstepHeard;
         while (order.Count != 0) Remove(order[order.Count - 1]);
+        Refinement.Reset();
         Map.Dispose();
         Motors.Clear();
     }

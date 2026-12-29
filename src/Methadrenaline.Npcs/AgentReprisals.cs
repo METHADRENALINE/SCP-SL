@@ -14,6 +14,7 @@ internal sealed partial class Agent
 
     private bool MayAttack(Player other)
     {
+        if (WantsCardRevenge(other)) return true;
         if (Avoids096(other) || !Enemies(Player, other)) return false;
         if (RoundParticipants.IsCouncilAgent(Player) || RoundParticipants.IsCouncilAgent(other)) return true;
         if (RoundParticipants.Mode is "plain" or "blackout" && Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist &&

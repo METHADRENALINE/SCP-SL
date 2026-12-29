@@ -116,9 +116,9 @@ internal sealed partial class Agent
         equipUntil = attackAfter = flashAfter = healUntil = lootUntil = 0;
         lockerUntil = nextLootScan = nextLockerScan = 0;
         nextAbility = nextObjectiveUse = finishCloud = finishDance = 0;
-        collectUntil = upgradeDeadline = panelRetryAt = refineAgainAt = 0;
+        panelRetryAt = refineAgainAt = 0;
         refinementCycles = 0;
-        upgradeStarted = sawLever = sawPanel = returnToPanel = false;
+        sawLever = sawPanel = returnToPanel = false;
         plannedControl = null;
         controlStand = null;
         scannedZone = null;
@@ -368,10 +368,11 @@ internal sealed partial class Agent
         return 0;
     }
 
-    private bool TryLoot(float now, bool needAccess)
+    private bool TryLoot(float now, bool needAccess, bool allowAlternative = true)
     {
         if (Player.IsDisarmed) { CancelSearch(); return false; }
-        if (supplies != null && (supplies.IsDestroyed || !supplies.IsSpawned || now > lootUntil))
+        if (supplies != null && (supplies.IsDestroyed || !supplies.IsSpawned ||
+            now > lootUntil || !Service.Refinement.AllowsLoot(this, supplies)))
         {
             if (!supplies.IsDestroyed && now > lootUntil) ignoredLoot[supplies.Serial] = now + 15f;
             CancelSearch();
@@ -379,13 +380,13 @@ internal sealed partial class Agent
         }
         if (supplies == null)
         {
-            if (now < nextLootScan) return false;
+            if (!allowAlternative || now < nextLootScan) return false;
             nextLootScan = now + profile.Range(.32f, .52f);
             float best = 1.5f;
 
             foreach (var pickup in area!.Loot)
             {
-                if (pickup.IsDestroyed || pickup.IsInUse || pickup.IsLocked ||
+                if (pickup.IsDestroyed || pickup.IsInUse || pickup.IsLocked || !Service.Refinement.AllowsLoot(this, pickup) ||
                     ignoredLoot.TryGetValue(pickup.Serial, out float retry) && retry > now) continue;
                 float square = (pickup.Position - Player.Position).sqrMagnitude;
                 bool accessCard = needAccess && UsefulLoot.IsCard(pickup.Type);
@@ -579,14 +580,15 @@ internal sealed partial class Agent
         var shooting = new PlayerShootingWeaponEventArgs(Player.ReferenceHub, gun.Base);
         PlayerEvents.OnShootingWeapon(shooting);
         if (!shooting.IsAllowed) { attackAfter = now + .4f; return; }
-        ReturningFire = target != null && OwesReply(target);
+        bool reprisal = target != null && OwesReply(target);
+        ReturningFire = reprisal || target != null && WantsCardRevenge(target);
         try
         {
             if (gun.Base.TryGetModule<AutomaticActionModule>(out var automatic)) AutomaticShot(automatic, Player.ReferenceHub);
             else if (gun.Base.TryGetModule<PumpActionModule>(out var pump)) PumpShot(pump, Player.ReferenceHub);
             else return;
             PlayerEvents.OnShotWeapon(new PlayerShotWeaponEventArgs(Player.ReferenceHub, gun.Base));
-            if (ReturningFire) SpendReply(target!);
+            if (reprisal) SpendReply(target!);
         }
         finally { ReturningFire = false; }
         Service.RecordFight();

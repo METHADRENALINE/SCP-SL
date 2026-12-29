@@ -78,6 +78,7 @@ internal sealed partial class Agent
         profile = new MotionProfile(random);
         Cries = new CryMemory(random, profile.Intelligence, profile.SelfPreservation, profile.Boldness);
         prefersDetention = random.NextDouble() < .55;
+        StealsRefinedCards = random.NextDouble() < .18;
         patrolZone = (player.PlayerId % 5) switch
         {
             0 or 1 => FacilityZone.LightContainment,
@@ -192,11 +193,13 @@ internal sealed partial class Agent
         foreach (var other in Service.Scene)
         {
             if (other == Player || !other.IsAlive || other.Role == RoleTypeId.Scp079) continue;
-            if (Player.Team == Team.FoundationForces && other.Role == RoleTypeId.ClassD && other.IsDisarmed &&
+            bool cardRevengeTarget = WantsCardRevenge(other);
+            if (!cardRevengeTarget && Player.Team == Team.FoundationForces && other.Role == RoleTypeId.ClassD && other.IsDisarmed &&
                 RoundParticipants.Mode is "plain" or "blackout" &&
                 !RoundParticipants.IsCouncilAgent(Player) && !RoundParticipants.IsCouncilAgent(other)) continue;
             float distance = (other.Position - eye.position).sqrMagnitude;
             float score = other == visibleEnemy ? distance * .68f : distance;
+            if (cardRevengeTarget) score *= .5f;
             if (distance > range * range) continue;
             bool recognize = Cries.Response != CryResponse.None && other.Role == RoleTypeId.Scp096;
             bool candidate = score < bestScore && MayAttack(other);
@@ -462,7 +465,7 @@ internal sealed partial class Agent
         }
         if (Cries.Response == CryResponse.Alert && now < alertUntil && !Player.IsDisarmed &&
             Player.CurrentItem == null && FindGun() is { } gun) Equip(gun, now);
-        if (TryReprisal(now)) { UpdateRoute(now); return; }
+        if (TryCardRevenge(now) || TryReprisal(now)) { UpdateRoute(now); return; }
         if (ThinkRoundActions(now, mode)) { UpdateRoute(now); return; }
         if (mode == "hideandseek") ThinkHide(now);
         else if (mode == "paravoz") ThinkTrain(now);
@@ -681,6 +684,7 @@ internal sealed partial class Agent
         if (TryDetain(now) || TryCombat(now, allowFlight: !armedPrisoner)) return;
         if (TryHeal(now)) return;
         if (RoundParticipants.BlackoutActive) UseFlashlight(now);
+        if (Service.Refinement.Find(this) is { Done: false } && TryUpgradeCard(now)) return;
         if (Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist)
         {
             if (TryWarhead(now) || TryGenerator(now)) return;
