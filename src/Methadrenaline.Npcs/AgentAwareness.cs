@@ -13,7 +13,10 @@ namespace Methadrenaline.Npcs;
 
 internal sealed partial class Agent
 {
-    private float scanUntil, nextMarker, waveUntil, watchUntil;
+    private float scanUntil, nextGlance, nextMarker, waveUntil, watchUntil;
+    private Vector3 glanceDirection, glanceOrigin, glanceAnchor;
+    private Vector3? glanceStep;
+    private int glanceCount;
     private float closeSince, bestGap, disengageUntil, nextWindowCheck;
     private Player? blockedTarget;
     private FacilityMap.Passage? relief;
@@ -25,12 +28,12 @@ internal sealed partial class Agent
 
     private bool WarheadWarning => AlphaWarheadController.InProgress &&
         (!RoundParticipants.BlackoutActive || knowsCountdown);
-    private bool DecontaminationWarning => Service.LightZoneClosing &&
-        (!RoundParticipants.BlackoutActive || knowsDecontamination);
+    private bool DecontaminationWarning => TransitRules.LeaveLight(Service.LightZoneRemaining,
+        !RoundParticipants.BlackoutActive || knowsDecontamination, profile.SelfPreservation, profile.Intelligence);
 
     private void ResetAwareness()
     {
-        scanUntil = nextMarker = waveUntil = watchUntil = 0;
+        scanUntil = nextGlance = nextMarker = waveUntil = watchUntil = 0;
         closeSince = bestGap = disengageUntil = nextWindowCheck = nextDisplay = 0;
         blockedTarget = null;
         relief = null;
@@ -111,10 +114,49 @@ internal sealed partial class Agent
 
     private void LookAround(float now)
     {
-        float angle = profile.Bias < 0 ? -62f : 62f;
-        Vector3 direction = Quaternion.Euler(0, angle, 0) * Flat(Player.Camera.forward).normalized;
-        Set(Intent.Search, null, aim: Player.Camera.position + direction * .3f);
-        NextDecision = Mathf.Min(NextDecision, now + .16f);
+        if (now >= nextGlance)
+        {
+            bool descending = now < descendingUntil;
+            if (nextGlance == 0 || now > nextGlance + .55f && (Player.Position - glanceAnchor).sqrMagnitude > 2.25f)
+            {
+                glanceOrigin = descending ? stairHeading : Flat(Player.Camera.forward).normalized;
+                glanceAnchor = Player.Position;
+                glanceCount = 0;
+            }
+            float side = profile.Bias * (glanceCount < 3 ? 1f : -1f);
+            float angle = (glanceCount % 3 == 1 ? profile.Range(135f, 152f) : profile.Range(52f, 73f)) * side;
+            if (descending) angle = (glanceCount % 3) switch
+            {
+                0 => profile.Range(70f, 87f),
+                1 => profile.Range(-72f, -53f),
+                _ => profile.Range(-12f, 16f)
+            };
+            glanceCount = (glanceCount + 1) % 6;
+            glanceDirection = Quaternion.Euler(0, angle, 0) * glanceOrigin;
+            glanceStep = null;
+            if (area != null && area.Room.Name != RoomName.Pocket && !Player.IsDisarmed && SightRange() > 0f)
+            {
+                var forward = Flat(Player.Camera.forward).normalized;
+                var step = Vector3.RotateTowards(forward, glanceDirection, .6f, 0f);
+                for (int i = 0; i < 2; i++)
+                {
+                    var ahead = Player.Position + (i == 0 ? step : forward) * 1.6f;
+                    if (descending)
+                    {
+                        if (!FacilityMap.Floor(ahead, out var floor, 2.65f)) continue;
+                        ahead = floor + Vector3.up * .95f;
+                        if (!ContinuesDescent(Player.Position, ahead)) continue;
+                    }
+                    else if (!CanWalkDirect(Player.Position, ahead, false, null)) continue;
+                    if (!CanInspect(ahead, 2.5f) || Service.Map.At(ahead) != area) continue;
+                    glanceStep = ahead;
+                    break;
+                }
+            }
+            nextGlance = now + Vector3.Angle(Player.Camera.forward, glanceDirection) / profile.TurnSpeed + profile.Range(.2f, .4f);
+        }
+        Set(Intent.Search, glanceStep, aim: Player.Camera.position + glanceDirection * .24f);
+        NextDecision = Mathf.Min(NextDecision, now + .22f);
     }
 
     private void CheckGoggles(float now)
@@ -136,6 +178,7 @@ internal sealed partial class Agent
             limit = square;
         }
         if (float.IsPositiveInfinity(limit)) return;
+        stepMemory = false;
         memory = point;
         forgetAt = now + 1.1f;
     }
@@ -178,7 +221,7 @@ internal sealed partial class Agent
     {
         if (now >= forgetAt || area == null) return false;
         Vector3 offset = memory - Player.Position;
-        if (offset.sqrMagnitude < 2f || RecentlyFailed(memory, now))
+        if (offset.sqrMagnitude < 2f || RecentlyFailed(memory, now) || stepMemory && DistractingSteps(offset, now))
         {
             forgetAt = 0;
             return false;
@@ -194,19 +237,40 @@ internal sealed partial class Agent
         FacilityMap.Passage? selected = null;
         float best = .17f;
         Vector3 direction = Flat(offset).normalized;
+        float confidenceRange = 12f + 6f * profile.Curiosity;
+        bool distantCue = memory != lastObservation && offset.sqrMagnitude > confidenceRange * confidenceRange;
         foreach (var edge in area.Exits)
         {
             if (edge.Lift != null || !KnowsEntrance(edge)) continue;
             float alignment = Vector3.Dot(direction, Flat(edge.Entrance - Player.Position).normalized);
+            if (distantCue && (IsRecentReverse(edge, now) || recentDoors.RepeatCost(edge, now) > 14f)) continue;
             if (alignment <= best || float.IsPositiveInfinity(Passable(edge))) continue;
             best = alignment;
             selected = edge;
         }
         if (selected != null) return FollowPassage(selected, now, Intent.Search, run);
+        if (stepMemory || distantCue)
+        {
+            forgetAt = 0;
+            return false;
+        }
         var glance = Player.Camera.position + direction * .5f;
         Set(Intent.Search, null, quiet: true, aim: glance);
         forgetAt = Mathf.Min(forgetAt, now + .75f);
         return true;
+    }
+
+    private bool DistractingSteps(Vector3 offset, float now)
+    {
+        if (checkpointDestination.HasValue || area?.Room.Name == RoomName.LczAirlock) return true;
+        if (now - lastPassageAt < 5f && lastPassage is { } entry && entry.To == area &&
+            Vector3.Dot(Flat(offset), Flat(entry.Entrance - Player.Position)) > 0) return true;
+        float distance = Flat(offset).magnitude;
+        if (distance < 4f && Mathf.Abs(offset.y) < 2.5f) return false;
+        if (learnedPath != null && learnedArea == area && pathDirection > 0 ||
+            Mathf.Abs(offset.y) > 4f || distance > (Player.IsSCP ? 23f : 13f) + profile.Curiosity * 8f) return true;
+        return travel != null && travel.From == area &&
+            Vector3.Dot(Flat(offset).normalized, Flat(travel.Entrance - Player.Position).normalized) < -.15f;
     }
 
     private bool BreakStalemate(Player enemy, float now)

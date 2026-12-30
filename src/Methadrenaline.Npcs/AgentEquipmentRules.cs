@@ -30,4 +30,21 @@ internal static class AgentEquipmentRules
     internal static float GrenadeChance(float boldness, float selfPreservation, bool close, bool trained, bool dangerous) =>
         Math.Min(.95f, .09f + .33f * boldness + (trained ? .3f : 0f) + (dangerous ? .17f : 0f)) *
         (close ? 1f - .8f * selfPreservation : 1f);
+
+    internal static float BladeChance(float meters, bool outnumbered, bool ready, bool loaded, bool held,
+        float health, float boldness, float caution, float intelligence, float preference)
+    {
+        if (outnumbered || meters > (held ? 4.3f : 3.6f)) return 0f;
+        float chance = .29f + .25f * boldness + .22f * preference - .18f * caution;
+        if (ready) chance += .15f + .17f * intelligence;
+        if (!loaded) chance += .19f;
+        if (held) chance += .16f;
+        if (meters > 2.45f) chance -= .13f;
+        if (health < .45f) chance -= .19f * caution;
+        return Math.Min(.95f, Math.Max(.04f, chance));
+    }
+
+    internal static float HatChance(float health, bool outnumbered, bool exposed, float caution, float preference) =>
+        Math.Min(.96f, .15f + .35f * caution + .18f * preference + (health < .4f ? .3f : 0f)
+            + (outnumbered ? .16f : 0f) + (exposed ? .11f : 0f));
 }

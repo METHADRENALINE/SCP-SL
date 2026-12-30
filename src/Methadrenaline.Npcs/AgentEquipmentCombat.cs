@@ -26,24 +26,76 @@ internal sealed partial class Agent
     private MeleeAutoSync? swing;
     private bool chargingClub;
     private float finishSwing;
+    private Player? bladeTarget;
+    private float bladeRoll, bladeDecisionUntil;
 
-    private bool SafeToFire(Player? intended, float distance, bool piercing = false)
+    private bool ProtectFromCrossfire(Player other) => !Enemies(Player, other) ||
+        Player.Team == Team.FoundationForces && other.Role == RoleTypeId.ClassD && other.IsDisarmed &&
+        RoundParticipants.Mode is "plain" or "blackout" && !RoundParticipants.IsCouncilAgent(Player);
+
+    private bool SafeToFire(Player? intended, float distance, ItemType firearm = ItemType.None)
     {
         var eye = Player.Camera;
         var origin = eye.position;
         var forward = eye.forward;
+        bool piercing = firearm == ItemType.ParticleDisruptor;
+        bool shotgun = firearm == ItemType.GunShotgun;
+        if (firearm != ItemType.None && !piercing)
+            distance = Mathf.Min(SightRange(), distance + (shotgun ? 18f : 12f));
         float reach = distance + (piercing ? 12f : 1f);
         foreach (var other in Service.Scene)
         {
             if (other == intended || other == Player || other.IsDestroyed || !other.IsAlive || other.Role == RoleTypeId.Scp079) continue;
             var delta = other.Position - origin;
             if (delta.sqrMagnitude > reach * reach) continue;
-            delta = AimPoint(other) - origin;
             float along = Vector3.Dot(delta, forward);
-            if (!AgentEquipmentRules.SafeLine(distance, along, delta.sqrMagnitude - along * along, profile.SelfPreservation, piercing)
-                && !Enemies(Player, other) && CanSeeTarget(other)) return false;
+            if (along < -1f || delta.sqrMagnitude - along * along > 16f) continue;
+            if (firearm == ItemType.None) delta = AimPoint(other) - origin;
+            else
+            {
+                float height = other.Scale.y;
+                delta.y = Mathf.Clamp(along * forward.y, delta.y - .45f * height, delta.y + .65f * height);
+            }
+            along = Vector3.Dot(delta, forward);
+            float lateral = delta.sqrMagnitude - along * along;
+            if (shotgun && along > 0f)
+            {
+                float edge = Mathf.Max(0f, Mathf.Sqrt(Mathf.Max(0f, lateral)) - along * .055f);
+                lateral = edge * edge;
+            }
+            if (!AgentEquipmentRules.SafeLine(distance, along, lateral, profile.SelfPreservation, piercing)
+                && CanSeeTarget(other) && ProtectFromCrossfire(other)) return false;
         }
         return true;
+    }
+
+    private bool SeesAnotherEnemy(Player target)
+    {
+        float range = SightRange();
+        foreach (var other in Service.Scene)
+        {
+            if (other == target || other == Player || other.IsDestroyed || !other.IsAlive ||
+                (other.Position - Player.Position).sqrMagnitude > range * range || !MayAttack(other)) continue;
+            if (other.IsDisarmed && Player.Team == Team.FoundationForces && other.Role == RoleTypeId.ClassD &&
+                RoundParticipants.Mode is "plain" or "blackout" && !RoundParticipants.IsCouncilAgent(Player)) continue;
+            if (CanSeeTarget(other)) return true;
+        }
+        return false;
+    }
+
+    private bool ChoosesBlade(Player target, float now, float distance, bool outnumbered, bool ready, bool loaded,
+        bool held, float health)
+    {
+        float chance = AgentEquipmentRules.BladeChance(distance, outnumbered, ready, loaded, held, health,
+            profile.Boldness, profile.SelfPreservation, profile.Intelligence, Preference(ItemType.SCP1509));
+        if (chance == 0f) return false;
+        if (bladeTarget != target || now >= bladeDecisionUntil)
+        {
+            bladeTarget = target;
+            bladeRoll = profile.Range(0f, 1f);
+            bladeDecisionUntil = now + profile.Range(2f, 3.5f);
+        }
+        return bladeRoll < chance && (distance <= 2.45f || CanWalkDirect(Player.Position, target.Position, false, null));
     }
 
     private bool TrySpecialCombat(Player target, float now, Vector3 delta, bool frightened)
@@ -57,10 +109,25 @@ internal sealed partial class Agent
         }
         float distance = delta.magnitude;
         bool anomaly = LooksLikeScp(target);
-        bool armed = FindGun(distance, anomaly) != null;
-        if (frightened || !armed || Player.Health < Player.MaxHealth * .4f)
+        var gun = FindGun(distance, anomaly);
+        bool armed = gun != null;
+        float health = Player.Health / Player.MaxHealth;
+        bool? outnumbered = null;
+        bool exposed = frightened || gun == null || !RoundReady(gun);
+        bool danger = frightened || !armed || health < .4f || anomaly && distance < 6f && health < .7f ||
+            now < threatenUntil && (health < .6f || exposed);
+        if (now < threatenUntil && now >= nextModeItem && now >= equipUntil && health < .8f)
         {
-            if (TryDefensiveItem(now, target, distance)) return true;
+            foreach (var item in Player.Items)
+            {
+                if (item.Type is not (ItemType.Adrenaline or ItemType.SCP268 or ItemType.SCP244a or ItemType.SCP244b)) continue;
+                outnumbered = SeesAnotherEnemy(target);
+                break;
+            }
+        }
+        if (danger || outnumbered == true)
+        {
+            if (TryDefensiveItem(now, target, distance, health, outnumbered == true, exposed)) return true;
             if (frightened && (armed || profile.SelfPreservation > .55f)) return false;
         }
         Item? best = null;
@@ -82,12 +149,18 @@ internal sealed partial class Agent
                 bool club = item.Base is Club;
                 if (club && JailbirdDeteriorationTracker.ReceivedStates.TryGetValue(item.Serial, out var wear) &&
                     wear == JailbirdWearState.Broken) continue;
-                float reach = armed ? club ? 5.2f : 2.45f : 6f + profile.Boldness * 7f;
+                float reach = armed ? club ? 5.2f : 4.3f : 6f + profile.Boldness * 7f;
                 if (distance > reach || anomaly && (armed || profile.Boldness < .56f)) continue;
                 score = (club ? 2f : 1.65f) + Preference(item.Type) + profile.Boldness;
-                if (item.Base is Blade && Blade.ResurrectStatuses.TryGetValue(item.Serial, out bool ready) && ready)
-                    score += 1.3f * profile.Intelligence;
-                if (armed && score < 2.8f + profile.SelfPreservation * .7f) continue;
+                bool ready = !club && Blade.ResurrectStatuses.TryGetValue(item.Serial, out bool canRevive) && canRevive;
+                if (ready) score += 1.3f * profile.Intelligence;
+                if (gun != null)
+                {
+                    outnumbered ??= SeesAnotherEnemy(target);
+                    if (club ? outnumbered.Value || score < 2.8f + profile.SelfPreservation * .7f :
+                        !ChoosesBlade(target, now, distance, outnumbered.Value, ready, !exposed, Player.CurrentItem == item, health)) continue;
+                    if (ready) score += 1f;
+                }
             }
             else continue;
             if (score > bestScore) (best, bestScore) = (item, score);
@@ -220,6 +293,7 @@ internal sealed partial class Agent
     private void UpdateEquipment(float now)
     {
         if (!Player.IsHuman) return;
+        if (defensiveItem != 0 && preparing == defensiveItem) FinishDefensiveEquip(now);
         if (swing != null) FinishMelee(now);
         if (Player.CurrentItem?.Base is Micro micro && (micro.InputSync.Primary || micro.InputSync.Secondary))
         {

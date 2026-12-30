@@ -39,6 +39,7 @@ internal sealed partial class Agent
     private bool Soldier => Player.Team is Team.FoundationForces or Team.ChaosInsurgency;
     internal int RoomsCrossed { get; private set; }
     private Vector3 memory, lastObservation;
+    private bool stepMemory;
     private Vector3? hideout;
     private float forgetAt, observationStart, nextHear, threatenUntil, wanderAt, nextSupport, lastProgress, nextPerk;
     private Vector3? towerStart;
@@ -120,6 +121,7 @@ internal sealed partial class Agent
         triedClimbing = false;
         climbUntil = nextPerk = 0;
         memory = lastObservation = default;
+        stepMemory = false;
         forgetAt = observationStart = nextHear = threatenUntil = wanderAt = nextSupport = lastProgress = 0;
         ResetRoute();
         evacuating = false;
@@ -202,6 +204,7 @@ internal sealed partial class Agent
         {
             if (visibleEnemy != best) observationStart = now + (Soldier || LooksLikeScp(best) ? profile.Reaction * .35f : profile.Reaction);
             lastObservation = memory = best.Position;
+            stepMemory = false;
             forgetAt = now + profile.Range(4.5f, 8.5f);
         }
         else if (visibleEnemy != null)
@@ -280,6 +283,8 @@ internal sealed partial class Agent
         if (!gunshot)
         {
             if (now < forgetAt || now < alertUntil || (point - Player.Position).sqrMagnitude < 2.25f) return;
+            if (cue is "door" or "step" && (now < descendingUntil ||
+                Mathf.Abs(point.y - Player.Position.y) > 3.5f && !ClearLine(Player.Camera.position, point + Vector3.up))) return;
             if (random.NextDouble() > .21f + .43f * profile.Curiosity)
             {
                 nextHear = now + .28f;
@@ -306,12 +311,13 @@ internal sealed partial class Agent
     {
         float now = Time.realtimeSinceStartup;
         if (now < nextHear || visibleEnemy != null || now < forgetAt - 3) return;
-        RememberSound(EstimateBearing(point), now);
+        RememberSound(EstimateBearing(point), now, cue == "step");
         Journal?.Emit("npc.sound", new { cue, remembered = true, duration = forgetAt - now }, memory);
     }
 
-    private void RememberSound(Vector3 bearing, float now)
+    private void RememberSound(Vector3 bearing, float now, bool step = false)
     {
+        stepMemory = step;
         nextHear = now + profile.Range(.38f, .7f);
         memory = bearing;
         forgetAt = now + profile.Range(2.5f, 4.5f);
@@ -349,6 +355,7 @@ internal sealed partial class Agent
 
     internal void Think(float now)
     {
+        panelLook = null;
         NextDecision = now + profile.Range(.12f, .215f);
         if (turretAim != null && (now >= holdAimUntil || Intent != Intent.Fight || Goal.HasValue ||
             visibleEnemy == null || Player.IsDisarmed || WarheadWarning)) LowerSights();
@@ -377,7 +384,6 @@ internal sealed partial class Agent
             ObserveCabin(now);
             return;
         }
-        CheckDoorBehind(now);
         var current = Service.Map.At(Player);
         if (current != area && area != null && current != null && !ridingLift)
         {
@@ -388,10 +394,12 @@ internal sealed partial class Agent
             {
                 float depth = Vector3.Dot(Flat(Player.Position - doorway.Entrance),
                     (doorway.Across(1f) - doorway.Entrance).normalized);
-                if (depth < 1.65f && !(avoid.TryGetValue(doorway, out float retry) && now < retry))
+                if (!TransitRules.ClearedDoor(depth, crossing && passage == doorway, crossUntil - now) &&
+                    !(avoid.TryGetValue(doorway, out float retry) && now < retry))
                 {
                     current = area;
-                    if (!crossing && (passage == doorway || passage == null && depth >= 0f))
+                    if (!crossing && !CombatStep && (passage == doorway || passage == null && depth >= 0f &&
+                        Goal is { } aim && Vector3.Dot(Flat(aim - doorway.Entrance), doorway.Across(1f) - doorway.Entrance) > .25f))
                     {
                         passage = doorway;
                         CommitCrossing(now);
@@ -470,7 +478,8 @@ internal sealed partial class Agent
         Observe(now);
         if (TryLandingChoice(now)) return;
         if (mode == "plain" && !emergency) TuneRadio(now);
-        if (canEvacuate && warhead && onSurface && !(Player.IsDisarmed && Player.DisarmedBy is { IsAlive: true }))
+        if (canEvacuate && (warhead || AlphaWarheadController.Detonated) && onSurface &&
+            !(Player.IsDisarmed && Player.DisarmedBy is { IsAlive: true }))
         {
             ThinkSurfaceSurvivor(now);
             UpdateRoute(now);
@@ -700,8 +709,15 @@ internal sealed partial class Agent
         bool armedPrisoner = Player.Team == Team.FoundationForces &&
             visibleEnemy is { Role: RoleTypeId.ClassD, IsDisarmed: false } prisoner && ArmedPrisoner(prisoner);
         if (TryDetain(now) || TryCombat(now, allowFlight: !armedPrisoner)) return;
+        if (visibleEnemy != null && observationStart > now)
+        {
+            Set(Intent.Search, walking && !crossing ? steeringGoal : null, sprint, aim: AimPoint(visibleEnemy));
+            NextDecision = Mathf.Min(NextDecision, observationStart);
+            return;
+        }
         if (TryHeal(now)) return;
         if (RoundParticipants.BlackoutActive) UseFlashlight(now);
+        if (TryLeaveDeploymentGate(now)) return;
         if (Service.Refinement.Find(this) is { Done: false } && TryUpgradeCard(now)) return;
         if (CheckReinforcementGate(now) || TryWaitForRefiningPartner(now) || TryRecallSupply(now)) return;
         if (Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist)
@@ -719,7 +735,8 @@ internal sealed partial class Agent
             (area.Room.Name == RoomName.HczCheckpointToEntranceZone || area.Exits.Exists(e =>
                 KnowsPassage(e) && e.To.Room.Zone != area.Room.Zone && e.To.Room.Zone != FacilityZone.Surface)) && TryPatrol(now)) return;
         if (now >= threatenUntil && now >= dodgeUntil && TryTuneGun(now)) return;
-        if (TryInspectCandyLab(now) || TryLoot(now, false) || TryLocker(now) || SweepForSupplies(now)) return;
+        if (now >= threatenUntil && now >= alertUntil &&
+            (TryInspectCandyLab(now) || TryLoot(now, false) || TryLocker(now) || SweepForSupplies(now))) return;
         if (Investigate(now, false)) return;
         if (Player.Role == RoleTypeId.FacilityGuard && TryPatrol(now)) return;
         if (Player.Room?.Zone == FacilityZone.Surface && TryEnterFacility(now)) return;
@@ -751,7 +768,7 @@ internal sealed partial class Agent
         if (!armed && (TryInspectCandyLab(now) || VisitKnownArmory(now) || TryUpgradeCard(now))) return;
         if (SweepForSupplies(now)) return;
         if (armed) Pursue(now, swift: true);
-        else Wander(now, Intent.Search, true);
+        else Advance(now, RoamingDestination(now), Intent.Search, true);
     }
 
     private bool TryPatrol(float now)
@@ -767,6 +784,7 @@ internal sealed partial class Agent
 
     private void Evacuate(float now)
     {
+        if (TryFindGateLift(now, Intent.Escape)) return;
         var zone = area!.Room.Zone;
         var next = zone == FacilityZone.LightContainment ? FacilityZone.HeavyContainment :
             zone == FacilityZone.HeavyContainment ? FacilityZone.Entrance : FacilityZone.Surface;
@@ -835,7 +853,7 @@ internal sealed partial class Agent
         if (visibleEnemy != null && observationStart <= now)
         {
             Vector3 target = visibleEnemy.Position;
-            if (Player.IsSCP && BreakStalemate(visibleEnemy, now)) return;
+            if (Player.IsSCP && !ObservedStatue && BreakStalemate(visibleEnemy, now)) return;
             if (Player.Role == RoleTypeId.Scp096 && !CanSwing096())
             {
                 if ((target - Player.Position).sqrMagnitude < 16)
@@ -890,7 +908,11 @@ internal sealed partial class Agent
             if (retreat && preferred == position && CanWalkDirect(position, position + away * 2, false, null))
                 preferred = position + away * 2;
         }
-        else preferred = target.Position + away * 4f;
+        else
+        {
+            Vector3 step = position - away * 2.2f;
+            if (CanWalkDirect(position, step, false, null)) preferred = step;
+        }
         if (!retreat && meters > 9f && now < threatenUntil && profile.Boldness < .56f &&
             TryCover(target, out Vector3 cover))
             preferred = cover;
@@ -928,7 +950,7 @@ internal sealed partial class Agent
         {
             if (!KnowsEntrance(edge) || Passable(edge) >= 70) continue;
             float score = Vector3.Distance(edge.Across(2), threat);
-            if (KnowsPassage(edge)) score += Vector3.Distance(edge.To.Center, threat) * .35f;
+            if (KnowsPassage(edge) && edge.Lift == null) score += Vector3.Distance(edge.To.Center, threat) * .35f;
             if (KnowsPassage(edge) && visited.TryGetValue(edge.To, out float at) && now - at < 2f) score -= 4;
             if (score + profile.Range(-1, 1) > bestScore) { best = edge; bestScore = score; }
         }
@@ -939,7 +961,18 @@ internal sealed partial class Agent
             if (watch.HasValue) { keepAim = true; lookGoal = watch.Value; }
             return;
         }
-        Set(Intent.Retreat, Player.Position + away * 4f, true, aim: watch);
+        Vector3 position = Player.Position;
+        Vector3 side = Vector3.Cross(Vector3.up, away) * (profile.Bias >= 0 ? 1f : -1f);
+        for (int i = 0; i < 5; i++)
+        {
+            Vector3 step = i == 0 ? away : i < 3 ? (away + (i == 1 ? side : -side)).normalized :
+                i == 3 ? side : -side;
+            Vector3 point = position + step * 2.4f;
+            if (RecentlyFailed(point, now) || Service.Map.At(point) != area || !CanWalkDirect(position, point, false, null)) continue;
+            Set(Intent.Retreat, point, true, aim: watch);
+            return;
+        }
+        SurveyRoom(now, Intent.Retreat, true);
     }
 
     private void EscapeOrLoot(float now, bool urgent, Intent intent = Intent.Escape)
@@ -949,24 +982,32 @@ internal sealed partial class Agent
             WalkSurface(now, intent, evacuating: true);
             return;
         }
-        if (intent == Intent.Escape && TryInspectCandyLab(now)) return;
-        if (intent != Intent.Escort && TryUpgradeCard(now)) return;
-        if (intent == Intent.Escape && !urgent && VisitKnownArmory(now)) return;
-        bool hasAccess = Carries(area!.Room.Zone == FacilityZone.LightContainment
-            ? DoorPermissionFlags.Checkpoints : DoorPermissionFlags.ExitGates);
-        bool atExit = area.Exits.Exists(edge => KnowsEntrance(edge) &&
-            (KnowsPassage(edge) ? edge.To.Room.Zone != area.Room.Zone : edge.Lift != null &&
-                area.Room.Name is RoomName.LczCheckpointA or RoomName.LczCheckpointB or RoomName.EzGateA or RoomName.EzGateB) &&
-            !float.IsPositiveInfinity(Passable(edge)));
-        bool followingEscapeRoute = hasAccess && travel?.From == area && travelZone != area.Room.Zone && now < travelUntil;
-        if (!followingEscapeRoute && !(hasAccess && atExit) &&
-            (TryLoot(now, !hasAccess) || TryLocker(now) || SweepForSupplies(now))) return;
+        if (TryFindGateLift(now, intent)) return;
         FacilityZone desired = area!.Room.Zone switch
         {
             FacilityZone.LightContainment => FacilityZone.HeavyContainment,
             FacilityZone.HeavyContainment => FacilityZone.Entrance,
             _ => FacilityZone.Surface
         };
+        bool hasAccess = Carries(desired == FacilityZone.Surface ? DoorPermissionFlags.ExitGates : DoorPermissionFlags.Checkpoints);
+        bool atExit = false;
+        foreach (var edge in area.Exits)
+        {
+            if (!KnowsEntrance(edge) || !(KnowsPassage(edge) ? edge.To.Room.Zone == desired :
+                LeadsToZone(area.Room.Name, desired) && (edge.Lift != null || area.Room.Name == RoomName.HczCheckpointToEntranceZone)) ||
+                float.IsPositiveInfinity(Passable(edge))) continue;
+            if (!hasAccess && edge.Door != null && !SeesDoorway(edge.Door, edge.Entrance)) continue;
+            atExit = true;
+            break;
+        }
+        if (!atExit)
+        {
+            if (intent == Intent.Escape && TryInspectCandyLab(now)) return;
+            if (intent != Intent.Escort && TryUpgradeCard(now)) return;
+            if (intent == Intent.Escape && !urgent && VisitKnownArmory(now)) return;
+            bool followingEscapeRoute = hasAccess && travel?.From == area && travelZone == desired && now < travelUntil;
+            if (!followingEscapeRoute && (TryLoot(now, !hasAccess) || TryLocker(now) || SweepForSupplies(now))) return;
+        }
         if (!Advance(now, desired, intent, urgent || profile.Boldness > .5f))
             Wander(now, Intent.Explore, urgent);
     }
@@ -990,6 +1031,12 @@ internal sealed partial class Agent
             if (edge.Lift != null && Player.IsSCP) score -= 1f;
             if (IsRecentReverse(edge, now)) score -= 7f;
             if (score > best) { best = score; next = edge; }
+        }
+        if (next != null && !crossing && !approachLocked && !ridingLift &&
+            SurveyBeforeReturning(next, now, area.Room.Zone))
+        {
+            SurveyRoom(now, intent, run);
+            return;
         }
         if (next != null && profile.Range(0, 1) >= .24f * profile.Curiosity)
         {

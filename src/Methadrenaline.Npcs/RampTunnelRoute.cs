@@ -5,7 +5,6 @@ namespace Methadrenaline.Npcs;
 
 internal sealed class RampTunnelRoute
 {
-    // Local floor positions on the three landings, the connecting stairs and the loot room.
     private static readonly Vector3[] Nodes =
     {
         new(-6.2f, 0, 0), new(-4.65f, 0, -.75f), new(-3.5f, 0, 0),
@@ -23,6 +22,9 @@ internal sealed class RampTunnelRoute
     };
 
     internal const int LootDoor = 1, Shortcut = 2;
+    internal static Vector3 StairFoot => Nodes[5];
+    internal static Vector3 StairLanding => Nodes[4];
+    internal static Vector3 RampTop => Nodes[3];
     private static readonly int[,,] Next = BuildRoutes();
     private Vector3 plannedTarget;
     private FacilityMap.Passage? exit;

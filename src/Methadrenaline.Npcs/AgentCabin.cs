@@ -201,7 +201,7 @@ internal sealed partial class Agent
         foreach (var other in Service.Scene)
             if (other != Player && other.IsAlive && (lift.WorldspaceBounds.Contains(other.Position) ||
                 (other.Position - exit.transform.position).sqrMagnitude < 9f && CanSeeTarget(other))) return false;
-        exit.ServerInteract(Player.ReferenceHub, panel.ColliderId);
+        if (!PressControl(panel)) return false;
         Journal?.Emit("npc.lift", new { action = "send_away", area = arrived.To.Index, moving = !lift.IsReadyForUserInput }, panelLook);
         if (!lift.IsReadyForUserInput)
         {

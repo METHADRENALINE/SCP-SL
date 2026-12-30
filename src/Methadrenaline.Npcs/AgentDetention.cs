@@ -99,7 +99,7 @@ internal sealed partial class Agent
         if (!door || !door.TargetState || now > closeBefore || Player.IsDisarmed) { openedBehind = null; return; }
         if (Vector3.Dot(Player.Position - door.transform.position, openedNormal) < 1.25f) return;
         CloseBehind(door, openedNormal, area?.Room.Name == MapGeneration.RoomName.EzGateB, now);
-        openedBehind = null;
+        if (!door.TargetState || !panelLook.HasValue) openedBehind = null;
     }
 
     private void FollowCaptor(Player guard, float now)
@@ -158,8 +158,13 @@ internal sealed partial class Agent
     private void MaybeCloseBehind(FacilityMap.Passage edge, float now)
     {
         if (edge.Door == null) return;
-        CloseBehind(edge.Door, (edge.Across(1f) - edge.Entrance).normalized,
-            edge.From.Room.Name == MapGeneration.RoomName.EzGateB || edge.To.Room.Name == MapGeneration.RoomName.EzGateB, now);
+        bool gate = edge.From.Room.Name == MapGeneration.RoomName.EzGateB || edge.To.Room.Name == MapGeneration.RoomName.EzGateB;
+        var outward = (edge.Across(1f) - edge.Entrance).normalized;
+        CloseBehind(edge.Door, outward, gate, now);
+        if (!edge.Door.TargetState || !panelLook.HasValue) return;
+        openedBehind = edge.Door;
+        openedNormal = outward;
+        closeBefore = now + .55f;
     }
 
     private void CloseBehind(DoorVariant door, Vector3 outward, bool gate, float now)
@@ -173,8 +178,7 @@ internal sealed partial class Agent
         if (!InteractableCollider.AllInstances.TryGetValue(door, out var buttons)) return;
         foreach (var button in buttons)
         {
-            if (!CanReach(button.Value)) continue;
-            door.ServerInteract(Player.ReferenceHub, button.Key);
+            if (!PressControl(button.Value)) continue;
             if (!door.TargetState && trailing)
             {
                 guardFlightUntil = now + 9f;

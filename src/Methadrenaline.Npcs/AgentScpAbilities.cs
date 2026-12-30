@@ -36,7 +36,10 @@ internal sealed partial class Agent
     private float nextAbility;
     private float finishCloud;
     private float finishDance;
+    private float revealAt;
     private bool focusRequested;
+    private Ragdoll? rejectedBody;
+    private float rejectedBodyUntil;
 
     private void UseAbility(SubroutineBase ability, Action<NetworkWriter>? payload = null)
     {
@@ -110,6 +113,7 @@ internal sealed partial class Agent
             {
                 nextRageRoute = now + profile.Range(.55f, .98f);
                 memory = target.Position;
+                stepMemory = false;
                 forgetAt = now + 2.2f;
                 rageGoal = Service.Map.At(memory);
                 rageExit = null;
@@ -187,8 +191,17 @@ internal sealed partial class Agent
                     if (teammate.RoleBase is not Scp049Role caller ||
                         !caller.SubroutineModule.TryGetSubroutine<Scp049CallAbility>(out var signal) ||
                         !signal.IsMarkerShown || (teammate.Position - Player.Position).sqrMagnitude > 1600f) continue;
-                    Set(Intent.Support, teammate.Position, true);
-                    return true;
+                    var rally = teammate.Position;
+                    if (area == null || RecentlyFailed(rally, now)) continue;
+                    var destination = Service.Map.At(rally);
+                    if (destination == area || CanSeeTarget(teammate))
+                    {
+                        Set(Intent.Support, rally, true);
+                        return true;
+                    }
+                    if (destination != null && KnowsRoom(destination) &&
+                        Service.Map.Route(area, destination, RememberedCost) is { } path)
+                        return FollowPassage(path, now, Intent.Support, true);
                 }
                 break;
             case Scp106Role oldMan:
@@ -210,11 +223,16 @@ internal sealed partial class Agent
             case Scp939Role dog:
                 return PlanDog(dog, enemy, range, now);
             case Scp3114Role skeleton:
-                if (enemy != null && skeleton.Disguised && now < threatenUntil && range > 3.1f &&
-                    skeleton.SubroutineModule.TryGetSubroutine<Scp3114Reveal>(out var reveal))
+                if (!skeleton.Disguised || now - revealAt > 2f) revealAt = 0;
+                if (skeleton.Disguised && revealAt == 0 && enemy != null &&
+                    (range < 2.4f + profile.Boldness * 1.6f || now < threatenUntil) && CanSeeTarget(enemy))
+                    revealAt = now + .65f;
+                if (revealAt > 0 && now >= revealAt && skeleton.SubroutineModule.TryGetSubroutine<Scp3114Reveal>(out var reveal))
                 {
                     UseAbility(reveal);
-                    nextAbility = now + .9f;
+                    revealAt = 0;
+                    nextAbility = now + .15f;
+                    return false;
                 }
                 if (skeleton.SubroutineModule.TryGetSubroutine<Scp3114Dance>(out var dance) && dance.IsDancing)
                 {
@@ -371,6 +389,9 @@ internal sealed partial class Agent
     private bool Aligned(Player enemy, float dot) =>
         Vector3.Dot((AimPoint(enemy) - Player.Camera.position).normalized, Player.Camera.forward) >= dot;
 
+    private bool ObservedStatue => Player.RoleBase is Scp173Role statue &&
+        statue.SubroutineModule.TryGetSubroutine<Scp173ObserversTracker>(out var tracker) && tracker.IsObserved;
+
     private bool TryCombatAbility(Player enemy, float range, float now)
     {
         if (now < nextAbility) return false;
@@ -381,22 +402,29 @@ internal sealed partial class Agent
                 UseAbility(charge);
                 nextAbility = now + 1.2f;
                 return true;
-            case Scp173Role statue when range is > .85f and < Scp173TeleportAbility.BlinkDistance &&
+            case Scp173Role statue when statue.FpcModule is Scp173MovementModule movement &&
                 statue.SubroutineModule.TryGetSubroutine<Scp173ObserversTracker>(out var observers) && observers.IsObserved &&
                 statue.SubroutineModule.TryGetSubroutine<Scp173BlinkTimer>(out var timer) && timer.AbilityReady &&
                 statue.SubroutineModule.TryGetSubroutine<Scp173TeleportAbility>(out var blink):
+                float limit = Scp173TeleportAbility.BlinkDistance;
+                if (statue.SubroutineModule.TryGetSubroutine<Scp173BreakneckSpeedsAbility>(out var speed) && speed.IsActive)
+                    limit *= 1.8f;
+                float distance = Mathf.Clamp(Flat(enemy.Position - Player.Position).magnitude - .8f, .05f, limit);
+                nextAbility = now + .25f;
+                if (!movement.TryGetTeleportPos(distance, out var landing, out var used)) return false;
                 UseAbility(blink, writer =>
                 {
                     writer.WriteByte(2);
                     writer.WriteQuaternion(Player.Camera.rotation);
-                    writer.WriteFloat(Mathf.Clamp(Flat(enemy.Position - Player.Position).magnitude - .8f, .05f, Scp173TeleportAbility.BlinkDistance));
+                    writer.WriteFloat(used + .1f);
                     writer.WriteReferenceHub(enemy.ReferenceHub);
                 });
+                Journal?.Emit("npc.blink", new { range, used }, landing, enemy);
                 nextAbility = now + .75f;
                 return true;
             case Scp3114Role skeleton when range < 1.9f &&
                 skeleton.SubroutineModule.TryGetSubroutine<Scp3114Strangle>(out var strangle) && strangle.Cooldown.IsReady &&
-                !strangle.SyncTarget.HasValue:
+                !strangle.StrangleTimer.IsReady:
                 UseAbility(strangle, writer =>
                 {
                     writer.WriteReferenceHub(enemy.ReferenceHub);
@@ -451,22 +479,48 @@ internal sealed partial class Agent
             return true;
         }
         Ragdoll? nearest = null;
-        float range = 64f;
+        Vector3 target = default;
+        Vector3 position = Player.Position;
+        float rangeSqr = 64f;
         foreach (var corpse in Ragdoll.List)
         {
-            if (corpse.Base is not DynamicRagdoll { } body || body.Info.RoleType.GetTeam() == Team.SCPs ||
-                Service.Map.At(corpse.Position) != area || RecentlyFailed(corpse.Position, now)) continue;
-            float square = (corpse.Position - Player.Position).sqrMagnitude;
-            if (square >= range || !CanInspect(corpse.Position + Vector3.up * .32f, 15f)) continue;
-            (nearest, range) = (corpse, square);
+            if (corpse.Base is not DynamicRagdoll { } body || corpse == rejectedBody && now < rejectedBodyUntil) continue;
+            if (body.LinkedRigidbodiesTransforms is not { Length: > 0 } parts || !parts[0] ||
+                (parts[0].position - position).sqrMagnitude > 100f) continue;
+            float square = rangeSqr;
+            Vector3 point = default;
+            foreach (var part in parts)
+            {
+                if (!part) continue;
+                var location = part.position;
+                float gap = (location - position).sqrMagnitude;
+                if (gap < square) (square, point) = (gap, location);
+            }
+            if (square >= rangeSqr || Service.Map.At(point) != area || RecentlyFailed(point, now) ||
+                !CanInspect(point + Vector3.up * .18f, 15f)) continue;
+            if (ability is Scp049ResurrectAbility revive)
+            {
+                if (!revive.CheckRagdoll(body)) continue;
+            }
+            else if (!body.Info.RoleType.IsHuman() ||
+                ability is ZombieConsumeAbility && ZombieConsumeAbility.ConsumedRagdolls.Contains(body) ||
+                ability is Scp3114Disguise && body.Info.Handler is Scp3114DamageHandler { Subtype: Scp3114DamageHandler.HandlerType.SkinSteal }) continue;
+            (nearest, rangeSqr, target) = (corpse, square, point);
         }
         if (nearest == null) return false;
-        Set(Intent.Support, range > 2.8f ? nearest.Position : null, quiet: true, aim: nearest.Position);
-        if (range > 2.8f || now < nextAbility) return true;
+        var aim = target + Vector3.up * .18f;
+        Set(Intent.Support, rangeSqr > 2.8f ? target : null, quiet: true, aim: aim);
+        if (rangeSqr > 2.8f || now < nextAbility ||
+            Vector3.Dot(Player.Camera.forward, (aim - Player.Camera.position).normalized) < .9f) return true;
         UseAbility(ability, writer => writer.WriteNetworkBehaviour(nearest.Base));
-        nextAbility = now + 2.5f;
-        if (!ability.IsInProgress) ForgetGoal(nearest.Position, now, "ability_failed");
-        return ability.IsInProgress;
+        if (ability.IsInProgress) return true;
+        rejectedBody = nearest;
+        rejectedBodyUntil = now + 7f;
+        Journal?.Emit("npc.abandoned", new
+        {
+            reason = "ability_failed", intent = Intent.ToString(), area = area?.Index, ability = ability.GetType().Name, avoidSeconds = 7
+        }, target);
+        return false;
     }
 }
 

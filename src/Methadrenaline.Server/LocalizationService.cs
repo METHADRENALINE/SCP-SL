@@ -54,7 +54,7 @@ internal sealed class LocalizationService : IDisposable
     internal ServerLanguage Language(ReferenceHub? hub) => hub != null && languages.TryGetValue(hub, out var language) ? language : ServerLanguage.English;
     internal string Text(ReferenceHub? hub, string text)
     {
-        if (string.IsNullOrEmpty(text)) return text;
+        if (string.IsNullOrEmpty(text) || hub != null && Player.Get(hub) is { IsNpc: true }) return text;
         return Catalog.Translate(text, Language(hub), Player.List.SelectMany(p => new[] { p.Nickname, p.DisplayName }));
     }
 

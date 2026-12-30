@@ -12,6 +12,9 @@ namespace Methadrenaline.Npcs;
 
 internal sealed partial class Agent
 {
+    private ushort defensiveItem;
+    private float defendUntil;
+
     private bool ReadyToUse(Item item) =>
         item.Base is NativeUsable usable && !usable.IsUsing && usable.RemainingCooldown <= 0f &&
         usable.CanStartUsing && UsableItemsController.GetCooldown(item.Serial, usable,
@@ -97,18 +100,22 @@ internal sealed partial class Agent
         if (now < nextPreparation || grenadePrimed || visibleEnemy != null || now < alertUntil ||
             crossing || approachLocked || WarheadWarning || DecontaminationWarning ||
             RoundParticipants.Mode is "paravoz" or "hideandseek" || Player.Items.Count() == 0) return false;
-        nextPreparation = now + profile.Range(6f, 13f);
+        nextPreparation = now + profile.Range(4.5f, 10f);
         bool stimulants = Player.GetEffect<CustomPlayerEffects.Scp207>()?.IsEnabled == true ||
             Player.GetEffect<CustomPlayerEffects.AntiScp207>()?.IsEnabled == true;
         bool enhanced = Player.GetEffect<CustomPlayerEffects.Scp1853>()?.IsEnabled == true;
+        bool continuing = preparing != 0 && Player.CurrentItem?.Serial == preparing;
         foreach (var item in Player.Items)
         {
+            if (continuing && preparing != item.Serial) continue;
             float chance = item.Type switch
             {
-                ItemType.SCP1853 when !stimulants && !enhanced && FindGun() != null => .32f + profile.Boldness * .5f,
-                ItemType.AntiSCP207 when !stimulants && !enhanced && Player.Health < Player.MaxHealth => .18f + profile.SelfPreservation * .5f,
+                ItemType.SCP1853 when !stimulants && !enhanced && FindGun() != null =>
+                    .32f + profile.Boldness * .5f + (now < forgetAt ? .14f : 0f),
+                ItemType.AntiSCP207 when !stimulants && !enhanced && Player.Health < Player.MaxHealth =>
+                    .18f + profile.SelfPreservation * .5f + .3f * (1f - Player.Health / Player.MaxHealth),
                 ItemType.SCP207 when !stimulants && !enhanced && Player.Health > Player.MaxHealth * .7f =>
-                    .1f + profile.Boldness * .28f + (Player.StaminaRemaining < .25f ? .3f : 0f),
+                    .1f + profile.Boldness * .28f + (Player.StaminaRemaining < .35f ? .36f : 0f) + (now < forgetAt ? .15f : 0f),
                 ItemType.SCP1344 when Player.GetEffect<CustomPlayerEffects.Scp1344>()?.IsEnabled != true =>
                     .08f + profile.Curiosity * .24f + (RoundParticipants.BlackoutActive ? .34f : 0f),
                 ItemType.Scp021J => .25f + profile.Curiosity * .46f,
@@ -128,34 +135,70 @@ internal sealed partial class Agent
         return false;
     }
 
-    private bool TryDefensiveItem(float now, Player target, float meters)
+    private void FinishDefensiveEquip(float now)
+    {
+        if (now < equipUntil) return;
+        var item = Player.CurrentItem;
+        if (now >= defendUntil || Player.IsDisarmed || grenadePrimed || item == null ||
+            item.Serial != defensiveItem || !UseSupply(item, now, false))
+        {
+            defensiveItem = preparing = 0;
+            return;
+        }
+        if (preparing == 0)
+            defendUntil = healUntil + (item.Type == ItemType.SCP268 ? 2f + 3f * profile.SelfPreservation : 0f);
+    }
+
+    private bool ContinueDefense(float now)
+    {
+        if (defensiveItem == 0) return false;
+        var item = Player.CurrentItem;
+        if (now >= defendUntil || item == null || item.Serial != defensiveItem || grenadePrimed ||
+            preparing != defensiveItem && item.Base is not NativeUsable { IsUsing: true } &&
+            item.Base is not InventorySystem.Items.Usables.Scp268 { IsWorn: true })
+        {
+            if (preparing == defensiveItem) preparing = 0;
+            defensiveItem = 0;
+            return false;
+        }
+        Flee(lastObservation, now, visibleEnemy is { Role: PlayerRoles.RoleTypeId.Scp173 } statue ? AimPoint(statue) : null);
+        return true;
+    }
+
+    private bool TryDefensiveItem(float now, Player target, float meters, float health, bool outnumbered, bool exposed)
     {
         if (ridingLift || crossing || grenadePrimed || !Player.IsHuman || RoundParticipants.IsCarrier(Player)) return false;
-        bool hidden = Player.GetEffect<Invisible>()?.IsEnabled == true;
-        if (!hidden && now >= nextModeItem)
+        if (Player.GetEffect<Invisible>()?.IsEnabled == true || Player.CurrentItem?.Base is NativeUsable { IsUsing: true })
         {
-            foreach (var item in Player.Items)
-            {
-                float chance = item.Type switch
-                {
-                    ItemType.SCP268 when target.Role != PlayerRoles.RoleTypeId.Scp939 => .35f + .46f * profile.SelfPreservation,
-                    ItemType.SCP244a or ItemType.SCP244b when meters is > 5f and < 13f && !ridingLift &&
-                        !Service.Scene.Any(p => p != Player && !p.IsDestroyed && p.IsAlive &&
-                            (p.Position - Player.Position).sqrMagnitude < 49f && !Enemies(Player, p) && CanSeeTarget(p))
-                        => .12f + .32f * profile.Curiosity,
-                    ItemType.Adrenaline when Player.ArtificialHealth <= 0f && ActivePerk<Vampire>(Player) == null => .15f + .4f * profile.SelfPreservation,
-                    _ => 0f
-                };
-                if (chance <= 0f || !ReadyToUse(item) || item.Serial != preparing && random.NextDouble() > chance) continue;
-                if (!UseSupply(item, now, false)) continue;
-                if (preparing == 0) nextModeItem = now + profile.Range(3f, 6f);
-                Flee(target.Position, now);
-                return true;
-            }
-            nextModeItem = now + profile.Range(1.7f, 3f);
+            Flee(target.Position, now);
+            return true;
         }
-        if (!hidden && Player.CurrentItem?.Base is not NativeUsable { IsUsing: true }) return false;
-        Flee(target.Position, now);
-        return true;
+        if (now < nextModeItem || now < equipUntil) return false;
+        Item? choice = null;
+        foreach (var item in Player.Items)
+        {
+            float chance = item.Type switch
+            {
+                ItemType.SCP268 when ApparentRole(Player, target) != PlayerRoles.RoleTypeId.Scp939 =>
+                    AgentEquipmentRules.HatChance(health, outnumbered, exposed, profile.SelfPreservation, Preference(item.Type)),
+                ItemType.SCP244a or ItemType.SCP244b when meters is > 5f and < 13f &&
+                    !Service.Scene.Any(p => p != Player && !p.IsDestroyed && p.IsAlive &&
+                        (p.Position - Player.Position).sqrMagnitude < 49f && !Enemies(Player, p) && CanSeeTarget(p))
+                    => .12f + .32f * profile.Curiosity + (outnumbered ? .15f : 0f),
+                ItemType.Adrenaline when Player.ArtificialHealth <= 0f && ActivePerk<Vampire>(Player) == null =>
+                    .15f + .4f * profile.SelfPreservation + (health < .4f ? .25f : 0f),
+                _ => 0f
+            };
+            if (chance <= 0f || !ReadyToUse(item) || random.NextDouble() >= chance) continue;
+            if (choice == null || item.Type is ItemType.SCP268 or ItemType.Adrenaline) choice = item;
+            if (item.Type == ItemType.SCP268) break;
+        }
+        nextModeItem = now + profile.Range(1.7f, 3f);
+        if (choice == null) return false;
+        if (!Equip(choice, now) && Player.CurrentItem != choice) return false;
+        defensiveItem = preparing = choice.Serial;
+        defendUntil = now + 1.5f;
+        Journal?.Emit("npc.defense", new { item = choice.Type.ToString(), choice.Serial, health, outnumbered, exposed }, target.Position, target);
+        return ContinueDefense(now);
     }
 }

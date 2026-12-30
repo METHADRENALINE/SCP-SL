@@ -5,6 +5,7 @@ using System.Reflection.Emit;
 using System.Threading;
 using CentralAuth;
 using HarmonyLib;
+using InventorySystem.Items.Firearms.Attachments;
 using LabApi.Features.Wrappers;
 using Interactables.Interobjects;
 using Methadrenaline.Server;
@@ -23,6 +24,9 @@ internal sealed class ActorConnection : NetworkConnectionToClient
     private static int nextConnection = -10000;
     private static readonly AccessTools.FieldRef<PlayerAuthenticationManager, string> ServerSideId =
         AccessTools.FieldRefAccess<PlayerAuthenticationManager, string>("_privUserId");
+    private static readonly Action<NetworkConnection, AttachmentsSetupPreference> SendPreference =
+        AccessTools.MethodDelegate<Action<NetworkConnection, AttachmentsSetupPreference>>(
+            AccessTools.Method(typeof(AttachmentsServerHandler), "ServerReceivePreference"));
 
     internal ActorConnection() : base(Interlocked.Decrement(ref nextConnection)) { }
     public override string address => "server-npc";
@@ -46,20 +50,23 @@ internal sealed class ActorConnection : NetworkConnectionToClient
             if (!RoundParticipants.Register(player))
                 throw new InvalidOperationException("NPC registration failed.");
             player.SetRole(RoleTypeId.Spectator, RoleChangeReason.RemoteAdmin, RoleSpawnFlags.None);
+            SendPreference(hub.connectionToClient, new AttachmentsSetupPreference { Weapon = ItemType.GunRevolver });
             return player;
         }
         catch
         {
+            AttachmentsServerHandler.PlayerPreferences.Remove(hub);
             if (Player.Get(hub) is { } player) RoundParticipants.Unregister(player);
             NetworkServer.Destroy(model);
             throw;
         }
     }
 
-    internal static void Remove(Player player)
+    internal static void Remove(Player player, bool destroy = true)
     {
+        AttachmentsServerHandler.PlayerPreferences.Remove(player.ReferenceHub);
         RoundParticipants.Unregister(player);
-        if (!player.IsDestroyed) NetworkServer.Destroy(player.GameObject);
+        if (destroy && !player.IsDestroyed) NetworkServer.Destroy(player.GameObject);
     }
 }
 

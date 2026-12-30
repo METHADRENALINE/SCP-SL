@@ -78,6 +78,8 @@ internal sealed partial class Agent
 
     private void ResetRoute()
     {
+        cellExit = null;
+        approachDeadline = landmarkUntil = 0;
         learnedPath = null;
         failedPath = null;
         airbornePath = null;
@@ -148,7 +150,7 @@ internal sealed partial class Agent
     private static void NoteDoorUse(DoorVariant door, float now)
     {
         if (AirlockRoom(door) is { } room)
-            AirlockCycles.GetValue(room, _ => new AirlockCycle()).Until = now + 1.65f;
+            AirlockCycles.GetValue(room, _ => new AirlockCycle()).Until = now + 2.45f;
     }
 
     private float DoorLoopCost(FacilityMap.Passage edge, float now, Intent intent)
@@ -161,7 +163,8 @@ internal sealed partial class Agent
     private float Passable(FacilityMap.Passage edge)
     {
         if (!evacuating && Time.realtimeSinceStartup < inspectLandingUntil && edge.From == inspectLanding &&
-            !returnToPanel && edge.Lift != null && lastPassage is { Lift: not null } arrived && edge.To == arrived.From)
+            !returnToPanel && edge.Lift != null && lastPassage is { Lift: not null } arrived && edge.To == arrived.From &&
+            Intent is not (Intent.Fight or Intent.Escort) && !(Intent == Intent.Retreat && visibleEnemy != null))
             return float.PositiveInfinity;
         if (avoid.TryGetValue(edge, out float until) && until > Time.realtimeSinceStartup) return float.PositiveInfinity;
         string mode = RoundParticipants.Mode;
@@ -172,6 +175,12 @@ internal sealed partial class Agent
             (WarheadWarning || AlphaWarheadController.Detonated)) return float.PositiveInfinity;
         if (edge.Lift != null)
         {
+            if (edge.From == area && area.Room.Name is RoomName.HczCheckpointA or RoomName.HczCheckpointB &&
+                Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist && !Player.IsDisarmed &&
+                !RoundParticipants.IsCarrier(Player) && Intent != Intent.Retreat &&
+                (known && edge.To.Room.Zone == FacilityZone.LightContainment ||
+                 lastPassage is { Lift: not null } inbound && inbound.To == area &&
+                 inbound.From.Room.Zone == FacilityZone.LightContainment)) return float.PositiveInfinity;
             if (known && edge.To.Room.Name == RoomName.HczWarhead && edge.To.Exits.TrueForAll(link => link.Lift != null) &&
                 (evacuating || returnToPanel || edge.To == inspectedSilo && !(Intent == Intent.Objective && willArmWarhead &&
                     sawLever && !lastLeverArmed)))
@@ -210,14 +219,25 @@ internal sealed partial class Agent
         return (known ? Mathf.Clamp(Vector3.Distance(edge.From.Center, edge.To.Center) * .35f, 4f, 20f) : 10f) + threatCost;
     }
 
+    private bool CombatStep => decision == nameof(TryCombat) && Intent == Intent.Fight &&
+        Goal is { } step && (step - Player.Position).sqrMagnitude <= 6.25f;
+
     private void UpdateRoute(float now)
     {
         ObserveLiftSignal(now);
         walking = false;
         waitingForGlass = false;
-        panelLook = null;
+        if (visibleEnemy == null && !crossing && !ridingLift) CheckDoorBehind(now);
         approachingCabinPanel = false;
         steeringOrigin = Player.Position;
+        if (Intent == Intent.Fight && !ridingLift && visibleEnemy != null && ObservedStatue)
+        {
+            if (crossing) crossUntil = now + 5f;
+            passageProgressAt = now;
+            stuckSince = waypointProgressAt = 0;
+            return;
+        }
+        if (!crossing && !ridingLift && LeaveCell(now)) return;
         if (openThreshold is ElevatorDoor && (passage?.Lift is not { IsReadyForUserInput: true } currentLift ||
             currentLift.DestinationDoor != openThreshold || openThreshold.GetExactState() <= .75f))
             SetThreshold(null);
@@ -233,10 +253,10 @@ internal sealed partial class Agent
             Vector3 far = step.Across(2.25f);
             Vector3 across = (far - step.Entrance).normalized;
             float depth = Vector3.Dot(Flat(Player.Position - step.Entrance), across);
-            if (area == step.To && depth >= 1.65f)
+            if (area == step.To && TransitRules.ClearedDoor(depth, crossing, crossUntil - now))
             {
                 SetThreshold(null);
-                MaybeCloseBehind(step, now);
+                if (depth >= 1.65f) MaybeCloseBehind(step, now);
                 RememberPassage(step, now);
                 if (travel == step) travel = null;
                 if (departure == step) departure = null;
@@ -272,12 +292,40 @@ internal sealed partial class Agent
                     }
                 }
                 Vector3 aim = depth < -.55f ? step.Entrance + across * .65f : far;
+                if (depth is >= -.55f and < .75f && open && open!.TargetState && open.GetExactState() >= .96f &&
+                    Mathf.Abs(Vector3.Dot(Player.Position - step.Entrance, side)) < .55f)
+                {
+                    Vector3 clear = step.Entrance + across * 1.15f + side * crossingLane;
+                    if (CanWalkDirect(Player.Position, clear, false, open))
+                    {
+                        steeringGoal = clear;
+                        walking = true;
+                        return;
+                    }
+                }
+                if (open && !open!.TargetState && CanPhaseDoor(open) &&
+                    Mathf.Abs(depth) < 1.1f && Flat(Player.Position - step.Entrance - across * depth).sqrMagnitude < .58f)
+                {
+                    steeringGoal = step.Entrance + across * 1.6f;
+                    walking = true;
+                    return;
+                }
                 WalkToward(aim + side * crossingLane, now, ignoredDoor: depth < .55f ? open : null);
                 return;
             }
         }
         if (Goal is not { } target) { stuckSince = 0; return; }
         if (area == null) return;
+        if (CombatStep)
+        {
+            if (passage != null) RefreshRoute();
+            rescanRoute = 0;
+            steeringGoal = target;
+            walking = (target - Player.Position).sqrMagnitude > .21f &&
+                CanWalkDirect(Player.Position, target, false, null);
+            stuckSince = 0;
+            return;
+        }
 
         if (now >= rescanRoute || (plannedGoal - target).sqrMagnitude > 9)
         {
@@ -289,15 +337,22 @@ internal sealed partial class Agent
             {
                 if (found == goalArea && passage?.From == area && !float.IsPositiveInfinity(Passable(passage)))
                     next = passage;
-                else if (CanInspect(target + Vector3.up * .25f, SightRange()))
+                else if (CanInspect(target + Vector3.up * .25f, SightRange()) ||
+                    visibleEnemy != null && (visibleEnemy.Position - target).sqrMagnitude < 1f && CanSeeTarget(visibleEnemy))
                 {
+                    var ray = Flat(target - Player.Position);
+                    float nearest = ray.magnitude;
+                    var heading = ray.normalized;
                     foreach (var edge in area.Exits)
                     {
-                        if (edge.Lift != null || !KnowsEntrance(edge) || edge.To != found ||
-                            !CanInspect(edge.Across(-.38f) + Vector3.up, SightRange()) ||
-                            float.IsPositiveInfinity(Passable(edge))) continue;
+                        if (edge.Lift != null || !KnowsEntrance(edge)) continue;
+                        var delta = Flat(edge.Entrance - Player.Position);
+                        float ahead = Vector3.Dot(delta, heading);
+                        if (!TransitRules.OnSightline(ahead, nearest, (delta - heading * ahead).sqrMagnitude,
+                                edge.Entrance.y - Player.Position.y) ||
+                            !SeesDoorway(edge.Door, edge.Entrance) || float.IsPositiveInfinity(Passable(edge))) continue;
+                        nearest = ahead;
                         next = edge;
-                        break;
                     }
                 }
                 next ??= Service.Map.Route(area, found, RoutingCost);
@@ -328,6 +383,21 @@ internal sealed partial class Agent
         if (area.Room.Name == RoomName.HczRampTunnel && (passage?.From == area || passage == null && goalArea == area) &&
             FollowRamp(area, passage, target, now)) return;
 
+        if (area.InternalDoors.Count > 0 && (area.Room.Name == RoomName.LczAirlock && passage != null ||
+            area.Room.Name == RoomName.HczCheckpointToEntranceZone &&
+            (passage?.Door != null || Intent is Intent.Patrol or Intent.Explore or Intent.Escape or Intent.Search)))
+        {
+            var destination = passage?.Across(-1.25f) ?? target;
+            var approach = destination;
+            if (HandleInternalReader(destination, now, ref approach, true)) return;
+            if (approach != destination)
+            {
+                WalkToward(approach, now);
+                return;
+            }
+            if (ApproachInternalLane(destination, now)) return;
+        }
+
         if (passage?.Door is { } door && door)
         {
             float gapToDoor = Vector3.Distance(Player.Position, passage.Entrance);
@@ -343,17 +413,6 @@ internal sealed partial class Agent
                 return;
             }
             Vector3 near = passage.Across(-1.25f);
-            if (area.Room.Name == RoomName.HczCheckpointToEntranceZone && area.InternalDoors.Count > 0)
-            {
-                var approach = near;
-                if (HandleInternalReader(near, now, ref approach, true)) return;
-                if (approach != near)
-                {
-                    WalkToward(approach, now);
-                    return;
-                }
-                if (ApproachCheckpointLane(near, now)) return;
-            }
             bool phasing = CanPhaseDoor(door);
             var reader = Service.Map.ReaderFor(door);
             bool checkpoint = reader is CheckpointDoor;
@@ -361,10 +420,9 @@ internal sealed partial class Agent
             if (!door.TargetState && !phasing && !DoorIsBroken(door) && (breach || visibleEnemy == null) &&
                 gapToDoor < 3.2f)
                 panelLook = passage.Entrance + Vector3.up;
-            if (!breach && Flat(Player.Position - passage.Entrance).sqrMagnitude < (checkpoint ? 100f : 36f) &&
+            if (!breach && Player.Role != RoleTypeId.Scp106 && Flat(Player.Position - passage.Entrance).sqrMagnitude < (checkpoint ? 100f : 36f) &&
                 Mathf.Abs(Player.Position.y - near.y) < 2.4f && now >= useAfter && !door.TargetState && !phasing)
             {
-                useAfter = now + .35f;
                 if (!TryOpen(door, now) && !IsAirlockDoor(door)) TryScpDoor(door, now);
             }
             bool openEnough = door.TargetState && door.GetExactState() >= .78f || DoorIsBroken(door) || phasing;
@@ -530,7 +588,8 @@ internal sealed partial class Agent
                     ridingLift = approachLocked = false;
                     travel = departure = null;
                     leaveAfter = now + 10f;
-                    if (Player.IsHuman && edge.Lift != null && edge.From.Room.Zone == edge.To.Room.Zone && !evacuating)
+                    if (!evacuating && edge.To.Room.Zone != FacilityZone.Surface && (edge.From.Room.Zone == edge.To.Room.Zone ||
+                        edge.To.Room.Name is RoomName.LczCheckpointA or RoomName.LczCheckpointB or RoomName.HczCheckpointA or RoomName.HczCheckpointB))
                     {
                         inspectLanding = edge.To;
                         inspectLandingUntil = now + (edge.To.Room.Name == RoomName.HczWarhead && edge.To.Exits.TrueForAll(link => link.Lift != null)
@@ -543,7 +602,7 @@ internal sealed partial class Agent
                     }
                     Goal = null;
                     passage = null;
-                    rescanRoute = repath = stuckSince = 0;
+                    ResetPathProgress();
                     return;
                 }
                 SetThreshold(exit);
@@ -578,15 +637,15 @@ internal sealed partial class Agent
                 WalkToward(panelStand, now, liftThreshold: true, ignoredDoor: door);
                 return;
             }
-            bool urgent = now < threatenUntil || visibleEnemy != null || WarheadWarning &&
-                AlphaWarheadController.TimeUntilDetonation < 13f;
+            bool urgent = now < threatenUntil || visibleEnemy != null ||
+                WarheadWarning && AlphaWarheadController.TimeUntilDetonation < 13f ||
+                edge.From.Room.Zone == FacilityZone.LightContainment && DecontaminationWarning && Service.LightZoneRemaining < 25;
             if (now >= useAfter && now >= (urgent ? boardedAt + .16f : waitForBoarding) && CanSafelyDepart(lift))
             {
-                if (FaceLiftPanel(inside))
+                if (FaceLiftPanel(inside) && PressControl(inside))
                 {
                     useAfter = now + .85f;
                     if (watchedPanel != null && watchedPanel.AssignedChamber == lift) watchedPanel = null;
-                    lift.ServerInteract(Player.ReferenceHub, inside.ColliderId);
                     Journal?.Emit("npc.lift", new { action = "depart", from = edge.From.Index, to = edge.To.Index, urgent, moving = !lift.IsReadyForUserInput }, panelLook);
                     Service.RecordInteraction();
                 }
@@ -600,11 +659,10 @@ internal sealed partial class Agent
             var panel = LiftButton(lift, door);
             bool reachable = CanReachLiftPanel(panel);
             if (reachable && now >= useAfter && lift.IsReadyForUserInput &&
-                Service.CanCallLift(lift, now) && FaceLiftPanel(panel))
+                Service.CanCallLift(lift, now) && FaceLiftPanel(panel) && PressControl(panel!))
             {
                 useAfter = now + .8f;
                 if (watchedPanel != null && watchedPanel.AssignedChamber == lift) watchedPanel = null;
-                door.ServerInteract(Player.ReferenceHub, panel!.ColliderId);
                 Journal?.Emit("npc.lift", new { action = "call", from = edge.From.Index, to = edge.To.Index, moving = !lift.IsReadyForUserInput }, panelLook);
                 if (!lift.IsReadyForUserInput)
                 {
@@ -713,17 +771,11 @@ internal sealed partial class Agent
         return nearest;
     }
 
-    private bool CanReach(InteractableCollider? control)
-    {
-        if (control == null) return false;
-        Vector3 eye = Player.Camera.position;
-        Vector3 delta = control.transform.position - eye;
-        return delta.sqrMagnitude <= 8f && ClearLine(eye, control.transform.position - delta.normalized * .30f);
-    }
+    private bool CanReach(InteractableCollider? control) => control != null && AimAtControl(control, out _);
 
     private bool CanReachLiftPanel(ElevatorPanel? panel)
     {
-        return CanReach(panel);
+        return panel != null && AimAtControl(panel, out _);
     }
 
     private bool FaceLiftPanel(ElevatorPanel? panel)
@@ -733,6 +785,15 @@ internal sealed partial class Agent
         return Vector3.Dot(Player.Camera.forward, (panelLook.Value - Player.Camera.position).normalized) >= .97f;
     }
 
+    private void ResetPathProgress()
+    {
+        footpath.Reset();
+        corner = cornerCount = 0;
+        stalledPassage = null;
+        detour = null;
+        rescanRoute = repath = stuckSince = wanderAt = waypointProgressAt = localRouteUntil = 0;
+    }
+
     private void RejectPassage(FacilityMap.Passage edge, float now, string reason)
     {
         Journal?.Emit("npc.rejected", new
@@ -740,18 +801,15 @@ internal sealed partial class Agent
             from = edge.From.Index, to = edge.To.Index, reason, crossing, ridingLift, completePath, approachLocked,
             stalled = stuckSince > 0 ? now - stuckSince : 0, avoidSeconds = 14
         }, edge.Entrance);
-        footpath.Reset();
-        detour = null;
+        ResetPathProgress();
         SetThreshold(null);
         boardingFloor = null;
-        stalledPassage = null;
         avoid[edge] = now + 14f;
         Goal = null;
         if (travel == edge) travel = null;
         if (departure == edge) departure = null;
         passage = null;
         approachLocked = false;
-        rescanRoute = repath = stuckSince = wanderAt = 0;
         crossing = ridingLift = false;
         walking = false;
     }
@@ -907,7 +965,7 @@ internal sealed partial class Agent
         return true;
     }
 
-    private bool MaySidestep(Vector3 position) => !ridingLift && openThreshold == null &&
+    private bool MaySidestep(Vector3 position) => cellExit == null && !ridingLift && openThreshold == null &&
         (passage == null || Flat(passage.Entrance - position).sqrMagnitude > 9f);
 
     internal bool UsingLift(ElevatorChamber lift) =>
@@ -945,7 +1003,7 @@ internal sealed partial class Agent
             }
             spacing = away.normalized;
         }
-        if (spacing == Vector3.zero) return;
+        if (spacing == Vector3.zero || cellExit != null) return;
         float stride = margin * .95f;
         if (CanWalkDirect(position, position + spacing * stride, false, null)) return;
         Vector3 side = Quaternion.Euler(0, 60f * profile.Bias, 0) * spacing;
@@ -970,7 +1028,8 @@ internal sealed partial class Agent
         failedGoal = target;
         skipGoalUntil = now + 7f;
         Goal = null;
-        wanderAt = repath = stuckSince = rescanRoute = 0;
+        ResetPathProgress();
+        walking = false;
     }
 
     private bool RecentlyFailed(Vector3 target, float now) =>
@@ -1062,8 +1121,8 @@ internal sealed partial class Agent
 
     private bool TryDoorInWay(Vector3 position, Vector3 target, float now)
     {
-        if (now < useAfter || now < doorScanAt) return false;
-        doorScanAt = now + .15f;
+        if (now < doorScanAt) return false;
+        doorScanAt = now + .08f;
         Vector3 offset = Flat(target - position);
         if (offset.sqrMagnitude < .05f) return false;
         Vector3 direction = offset.normalized;
@@ -1083,6 +1142,8 @@ internal sealed partial class Agent
                 break;
             }
         if (!door || door is ElevatorDoor || door!.TargetState || DoorIsBroken(door) || CanPhaseDoor(door)) return false;
+        if (Player.Role == RoleTypeId.Scp106) return false;
+        if (now < useAfter) return true;
         var panel = Service.Map.ReaderFor(door);
         if (CanBreach(door) && !HasBlockingLock(panel))
         {
@@ -1118,7 +1179,6 @@ internal sealed partial class Agent
             }
             return true;
         }
-        useAfter = now + .36f;
         if (TryOpen(door, now) || !IsAirlockDoor(door) && TryScpDoor(door, now))
         {
             obstructingDoor = null;
@@ -1177,10 +1237,12 @@ internal sealed partial class Agent
         return true;
     }
 
-    private bool HandleInternalReader(Vector3 destination, float now, ref Vector3 waypoint, bool checkpointPassage = false)
+    private bool HandleInternalReader(Vector3 destination, float now, ref Vector3 waypoint, bool alongPath = false)
     {
+        if (Player.Role == RoleTypeId.Scp106) return false;
+        alongPath |= area?.Room.Name == RoomName.LczAirlock;
         if (innerBarrier == null || innerBarrier.TargetState || innerReader == null || now >= readerUntil ||
-            checkpointPassage && !CheckpointBlocksPath(innerBarrier, destination))
+            alongPath && !BarrierBlocksPath(innerBarrier, destination))
         {
             innerBarrier = null;
             innerReader = null;
@@ -1190,7 +1252,7 @@ internal sealed partial class Agent
             foreach (var door in area.InternalDoors)
             {
                 if (!door || door.TargetState || HasBlockingLock(door) || DoorIsBroken(door) || CanPhaseDoor(door) || CanBreach(door)) continue;
-                if (checkpointPassage && !CheckpointBlocksPath(door, destination)) continue;
+                if (alongPath && !BarrierBlocksPath(door, destination)) continue;
                 var panel = Service.Map.ReaderFor(door);
                 if (HasBlockingLock(panel) || !HasAccess(panel.PermissionsPolicy, panel) ||
                     !InteractableCollider.AllInstances.TryGetValue(panel, out var controls)) continue;
@@ -1209,11 +1271,10 @@ internal sealed partial class Agent
             if (innerBarrier == null) return false;
             readerUntil = now + 7f;
         }
-        if (CanReach(innerReader))
+        if (innerReader != null && AimAtControl(innerReader, out _))
         {
             if (now >= useAfter)
             {
-                useAfter = now + .4f;
                 TryOpen(innerBarrier, now);
             }
             return true;
@@ -1222,10 +1283,10 @@ internal sealed partial class Agent
         return false;
     }
 
-    private bool CheckpointBlocksPath(DoorVariant door, Vector3 destination)
+    private bool BarrierBlocksPath(DoorVariant door, Vector3 destination)
     {
-        if (Service.Map.ReaderFor(door) is not CheckpointDoor panel ||
-            panel.TargetState || panel.CurSequence != CheckpointDoor.SequenceState.Idle)
+        if (!IsAirlockDoor(door) && (Service.Map.ReaderFor(door) is not CheckpointDoor panel ||
+            panel.TargetState || panel.CurSequence != CheckpointDoor.SequenceState.Idle))
             return false;
         var plane = door.transform;
         float side = Vector3.Dot(Player.Position - plane.position, plane.forward);
@@ -1233,20 +1294,22 @@ internal sealed partial class Agent
         return Mathf.Abs(side) < .35f || side * targetSide < 0f;
     }
 
-    private bool ApproachCheckpointLane(Vector3 destination, float now)
+    private bool ApproachInternalLane(Vector3 destination, float now)
     {
         Vector3 position = Player.Position;
         Vector3? waypoint = null;
         float best = float.PositiveInfinity;
         foreach (var leaf in area!.InternalDoors)
         {
-            if (!leaf || Service.Map.ReaderFor(leaf) is not CheckpointDoor panel) continue;
+            if (!leaf) continue;
+            var panel = Service.Map.ReaderFor(leaf);
+            if (panel is not CheckpointDoor && !IsAirlockDoor(leaf)) continue;
             Vector3 center = leaf.transform.position;
             Vector3 normal = Flat(leaf.transform.forward).normalized;
             if (Vector3.Dot(destination - center, normal) < 0f) normal = -normal;
             float depth = Vector3.Dot(position - center, normal);
             if (depth >= .9f) continue;
-            bool open = leaf.GetExactState() >= .8f || DoorIsBroken(leaf);
+            bool open = leaf.GetExactState() >= .8f || DoorIsBroken(leaf) || CanPhaseDoor(leaf);
             if (!open && (HasBlockingLock(leaf) || HasBlockingLock(panel) ||
                 !CanBreach(leaf) && !HasAccess(panel.PermissionsPolicy, panel))) continue;
             Vector3 before = center - normal * 1.55f;
@@ -1265,10 +1328,11 @@ internal sealed partial class Agent
 
     private Vector3? ReaderApproach(DoorVariant door, float now)
     {
+        if (Player.Role == RoleTypeId.Scp106) return null;
         door = Service.Map.ReaderFor(door);
         if (!InteractableCollider.AllInstances.TryGetValue(door, out var controls)) return null;
         foreach (var control in controls.Values)
-            if (CanReach(control)) return null;
+            if (AimAtControl(control, out _)) return null;
         if (standDoor == door && now < readerStandUntil) return readerStand;
         standDoor = door;
         readerStandUntil = now + 1f;
@@ -1417,13 +1481,13 @@ internal sealed partial class Agent
             targetDir = Vector3.zero;
         Vector3 forward = targetDir.sqrMagnitude > .065f ? targetDir.normalized : Vector3.zero;
         bool combat = visibleEnemy is { IsAlive: true } && (inCabin && !panelLook.HasValue ||
-            Intent == Intent.Fight && !ridingLift && !approachLocked && !crossing);
+            Intent == Intent.Fight && !ridingLift && (!approachLocked && !crossing || ObservedStatue));
         bool chasing = Player.Role == RoleTypeId.Scp096 && CanSwing096() && Intent is Intent.Fight or Intent.Search;
         bool rushing = sprint || chasing || now < rushTeslaUntil;
         Gait gait = profile.Sample(now, combat, rushing, stealth);
         float dt = Mathf.Clamp(Time.fixedDeltaTime, .01f, .04f);
         Vector3 dir = forward;
-        if (walking && forward != Vector3.zero && passage == null && goalArea == area &&
+        if (walking && forward != Vector3.zero && cellExit == null && passage == null && goalArea == area &&
             !(Intent == Intent.Escape && area?.Room.Zone == FacilityZone.Surface) &&
             (steeringGoal - Player.Position).sqrMagnitude > 2.5f)
         {
@@ -1440,8 +1504,44 @@ internal sealed partial class Agent
             if (ClearLine(Player.Position, Player.Position + tangent * .75f))
                 dir = (dir * .65f + tangent * .85f).normalized;
         }
-        if (!waitingForGlass && !chasing && spacing != Vector3.zero && openThreshold == null && !crossing && !ridingLift)
-            dir = dir == Vector3.zero ? spacing * .55f : (dir + spacing * .9f).normalized;
+        if (!waitingForGlass && !chasing && spacing != Vector3.zero && openThreshold == null && !crossing && !ridingLift &&
+            !panelLook.HasValue)
+        {
+            var away = spacing;
+            if (lastPassage is { Lift: null } from && from.To == area && now - lastPassageAt < 3f &&
+                Flat(Player.Position - from.Entrance).sqrMagnitude < 10f)
+            {
+                var inward = Flat(from.Across(1f) - from.Entrance).normalized;
+                away -= inward * Mathf.Min(0, Vector3.Dot(inward, away));
+            }
+            dir = dir == Vector3.zero ? away * .55f : (dir + away * .75f).normalized;
+        }
+        if (dir != Vector3.zero && area != null && passage?.Lift == null && !ridingLift && !combat)
+        {
+            foreach (var edge in area.Exits)
+            {
+                if (edge.Lift == null || edge.Door == null || edge.Lift.DestinationDoor != edge.Door) continue;
+                var gap = Player.Position - edge.Entrance;
+                if (gap.sqrMagnitude > 12f || Mathf.Abs(gap.y) > 2.2f) continue;
+                var inward = Flat(edge.Lift.WorldspaceBounds.Bounds.center - edge.Entrance).normalized;
+                float depth = Vector3.Dot(gap, inward);
+                float toward = Vector3.Dot(dir, inward);
+                if (!TransitRules.DriftingIntoLift(depth, Flat(gap).sqrMagnitude - depth * depth, toward)) continue;
+                dir -= inward * (toward + .25f);
+                if (Flat(dir).sqrMagnitude < .16f && steeringGoal != Vector3.zero)
+                {
+                    Vector3 along = Vector3.Cross(Vector3.up, inward);
+                    float side = Vector3.Dot(along, steeringGoal - edge.Entrance);
+                    if (Mathf.Abs(side) > 1.25f)
+                    {
+                        Vector3 bypass = along * Mathf.Sign(side);
+                        if (CanWalkDirect(Player.Position, Player.Position + bypass * .85f, false, null)) dir += bypass;
+                    }
+                }
+                Input -= inward * Mathf.Max(0, Vector3.Dot(Input, inward));
+                break;
+            }
+        }
         Input = dir == Vector3.zero ? Vector3.zero : Vector3.Lerp(Input, dir, dt * 13f);
         module.CurrentMovementState = walking && (chasing || (rushing || gait == Gait.Run) && Player.StaminaRemaining > .11f)
             ? PlayerMovementState.Sprinting : stealth && gait == Gait.Crouch ? PlayerMovementState.Crouching
@@ -1459,6 +1559,7 @@ internal sealed partial class Agent
         Vector3 look = keepAim && Intent != Intent.Fight && (visibleEnemy == null || CanSeeTarget(visibleEnemy)) &&
             ClearLine(Player.Camera.position, lookGoal) ? lookGoal - Player.Camera.position : forward;
         if (panelLook.HasValue) look = panelLook.Value - Player.Camera.position;
+        else if (decision == nameof(LookAround)) look = glanceDirection;
         else if (now < alertUntil && !combat && !ridingLift && !crossing && !approachLocked &&
             ClearLine(Player.Camera.position, shotBearing))
             look = shotBearing - Player.Camera.position;
