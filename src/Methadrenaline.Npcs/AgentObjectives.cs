@@ -164,6 +164,7 @@ internal sealed partial class Agent
             if (!returnToPanel) return false;
             if (surfaceSearchUntil == 0) surfaceSearchUntil = now + profile.Range(16f, 35f);
             if (now > surfaceSearchUntil) return PauseWarheadSearch(now);
+            if (TryScoutRoom(RoomTrails.Surface, now)) return true;
             WalkSurface(now, Intent.Objective, false);
             return true;
         }

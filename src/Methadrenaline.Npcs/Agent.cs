@@ -170,6 +170,7 @@ internal sealed partial class Agent
     {
         var eye = Player.Camera;
         float range = SightRange();
+        if (Player.IsHuman && area != null && !ridingLift) ObserveStorage(now);
         if (!sawComputer && Player.IsHuman && Service.Computer?.RoleBase is PlayerRoles.PlayableScps.Scp079.Scp079Role computer &&
             computer.SubroutineModule.TryGetSubroutine<PlayerRoles.PlayableScps.Scp079.Cameras.Scp079CurrentCameraSync>(out var sync) &&
             sync.CurrentCamera is { } camera)
@@ -1006,6 +1007,8 @@ internal sealed partial class Agent
             if (intent != Intent.Escort && TryUpgradeCard(now)) return;
             if (intent == Intent.Escape && !urgent && VisitKnownArmory(now)) return;
             bool followingEscapeRoute = hasAccess && travel?.From == area && travelZone == desired && now < travelUntil;
+            if (followingEscapeRoute && !urgent && !evacuating && intent == Intent.Escape &&
+                ((openedShelf.HasValue || supplies != null) && TryLoot(now, false) || TryLocker(now, passing: true))) return;
             if (!followingEscapeRoute && (TryLoot(now, !hasAccess) || TryLocker(now) || SweepForSupplies(now))) return;
         }
         if (!Advance(now, desired, intent, urgent || profile.Boldness > .5f))

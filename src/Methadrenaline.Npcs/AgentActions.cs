@@ -88,6 +88,8 @@ internal sealed partial class Agent
     private Vector3? openedShelf;
     private float inspectShelfUntil;
     private readonly Dictionary<LockerChamber, float> skippedChambers = new();
+    private readonly List<(LockerChamber Chamber, Vector3 Point, float Until, bool Open)> spottedStorage = new();
+    private readonly Dictionary<Locker, float> passedCabinets = new();
     private ISearchCompletor? search;
     private float finishSearch;
     private ushort equipped;
@@ -115,6 +117,8 @@ internal sealed partial class Agent
         patient = null;
         ignoredLoot.Clear();
         skippedChambers.Clear();
+        spottedStorage.Clear();
+        passedCabinets.Clear();
         openedShelf = null;
         inspectShelfUntil = 0f;
         equipped = 0;
@@ -244,13 +248,13 @@ internal sealed partial class Agent
         return null;
     }
 
-    private bool HasAccess(DoorPermissionsPolicy permissions, IDoorPermissionRequester? requester = null)
+    private bool HasAccess(DoorPermissionsPolicy permissions, IDoorPermissionRequester requester)
     {
         if (permissions.RequiredPermissions == 0) return true;
         if (Player.IsSCP) return permissions.CheckPermissions(Player.ReferenceHub, requester, out _);
         if (!Player.IsDisarmed && (requester is DoorVariant door
                 ? RoundParticipants.CanPickLock(Player, door)
-                : requester == null && RoundParticipants.HasLockPicker(Player))) return true;
+                : requester is MapGeneration.Distributors.LockerChamber && RoundParticipants.HasLockPicker(Player))) return true;
         return CardFor(permissions, requester) != null;
     }
 
@@ -479,9 +483,47 @@ internal sealed partial class Agent
         search = null;
     }
 
-    private bool TryLocker(float now)
+    private bool SeesCabinet(LockerChamber chamber, Vector3 point)
     {
-        if (Player.IsDisarmed || !Player.IsHuman || now < threatenUntil && Intent == Intent.Retreat) return false;
+        var eye = Player.Camera.position;
+        return InView(point - eye) && (!Physics.Linecast(eye, point, out var hit, FpcStateProcessor.Mask,
+            QueryTriggerInteraction.Ignore) || hit.collider.transform.IsChildOf(chamber.Locker.Base.transform));
+    }
+
+    private void ObserveStorage(float now)
+    {
+        if (now < nextLockerScan) return;
+        nextLockerScan = now + profile.Range(.25f, .42f);
+        for (int i = spottedStorage.Count - 1; i >= 0; i--)
+            if (now >= spottedStorage[i].Until) spottedStorage.RemoveAt(i);
+        if (SightRange() <= 0 || area == null) return;
+        Look(area);
+        foreach (var edge in area.Exits)
+            if (edge.Lift == null && edge.To.Storage.Count != 0 &&
+                (edge.Entrance - Player.Position).sqrMagnitude <= 400f) Look(edge.To);
+
+        void Look(FacilityMap.Area room)
+        {
+            foreach (var chamber in room.Storage)
+            {
+                if (!chamber.Base || (chamber.Base.transform.position - Player.Position).sqrMagnitude > 400f ||
+                    !InteractableCollider.TryGetCollider(chamber.Locker.Base, chamber.Id, out var handle)) continue;
+                var point = ControlCenter(handle);
+                if (!SeesCabinet(chamber, point) && (!chamber.Base.Spawnpoint ||
+                    !SeesCabinet(chamber, chamber.Base.Spawnpoint.position))) continue;
+                for (int i = spottedStorage.Count - 1; i >= 0; i--)
+                    if (spottedStorage[i].Chamber == chamber) { spottedStorage.RemoveAt(i); break; }
+                spottedStorage.Add((chamber, point, now + 2.5f, chamber.IsOpen));
+            }
+        }
+    }
+
+    private bool CanOpenCabinet(LockerChamber chamber) => HasAccess(chamber.Base.PermissionsPolicy, chamber.Base);
+
+    private bool TryLocker(float now, bool passing = false)
+    {
+        if (Player.IsDisarmed || !Player.IsHuman || SightRange() <= 0 ||
+            now < threatenUntil && Intent == Intent.Retreat) return false;
         if (openedShelf is { } shelf && now < inspectShelfUntil && (shelf - Player.Position).sqrMagnitude < 12f)
         {
             Set(Intent.Loot, null, quiet: true, aim: shelf);
@@ -490,39 +532,54 @@ internal sealed partial class Agent
         openedShelf = null;
         if (storage == null || !storage.Base || now > lockerUntil)
         {
-            if (storage != null && storage.Base && !storage.IsOpen && now > lockerUntil)
+            if (storage != null && storage.Base && now > lockerUntil)
                 skippedChambers[storage] = now + 30f;
             storage = null;
-            if (now < nextLockerScan) return false;
-            nextLockerScan = now + profile.Range(.55f, .85f);
-            float nearest = 14f * 14f;
-            foreach (var chamber in area!.Storage)
+            float nearest = passing ? 8f * 8f : 20f * 20f;
+            for (int i = spottedStorage.Count - 1; i >= 0; i--)
             {
-                if (!chamber.Base || skippedChambers.TryGetValue(chamber, out var until) && now < until) continue;
-                if (!InteractableCollider.TryGetCollider(chamber.Locker.Base, chamber.Id, out var handle)) continue;
-                Vector3 point = handle.transform.position;
+                var (chamber, point, expires, open) = spottedStorage[i];
+                if (now >= expires || !chamber.Base || skippedChambers.TryGetValue(chamber, out var until) && now < until ||
+                    passedCabinets.TryGetValue(chamber.Locker, out var skip) && now < skip) continue;
                 float square = (point - Player.Position).sqrMagnitude;
-                if (square >= nearest || RecentlyFailed(point, now) || !InView(point - Player.Camera.position)) continue;
-                if (Physics.Linecast(Player.Camera.position, point, out var hit, FpcStateProcessor.Mask,
-                    QueryTriggerInteraction.Ignore) && !hit.collider.transform.IsChildOf(chamber.Locker.Base.transform)) continue;
-                if (chamber.IsOpen || !chamber.Base.CanInteract || !HasAccess(chamber.Base.PermissionsPolicy)) continue;
-                bool display = chamber.Locker.Base is MapGeneration.Distributors.PedestalScpLocker or
-                    MapGeneration.Distributors.ExperimentalWeaponLocker or InventorySystem.Items.MicroHID.MicroHIDPedestal;
-                float chance = .47f + .38f * profile.Curiosity + (display && seeksWeapon ? .2f : 0f);
-                if (random.NextDouble() > chance)
-                {
-                    skippedChambers[chamber] = now + profile.Range(8f, 22f);
-                    continue;
-                }
+                if (square >= nearest || RecentlyFailed(point, now) || !open && !CanOpenCabinet(chamber)) continue;
                 nearest = square;
                 storage = chamber;
             }
-            lockerUntil = now + 6f;
+            spottedStorage.Clear();
+            if (storage != null)
+            {
+                bool armament = storage.Locker is RifleRackLocker or LargeLocker or ExperimentalWeaponLocker ||
+                    storage.Locker.Base is InventorySystem.Items.MicroHID.MicroHIDPedestal;
+                var gun = armament ? FindGun() : null;
+                bool lowAmmo = gun != null && gun.Type != ItemType.GunSCP127 && !AmmoAvailable(gun) && gun.StoredAmmo < 8;
+                float chance = AgentEquipmentRules.CabinetInterest(profile.Curiosity, profile.Boldness, armament,
+                    gun == null && (seeksWeapon || Soldier), lowAmmo, Player.IsInventoryFull, passing);
+                bool inspect = random.NextDouble() < chance;
+                Journal?.Emit("npc.cabinet", new { cabinet = storage.Locker.Base.netId, slot = storage.Id,
+                    armament, passing, inspect, chance }, Player.Position);
+                if (!inspect)
+                {
+                    passedCabinets[storage.Locker] = now + profile.Range(8f, 22f);
+                    storage = null;
+                }
+                else
+                {
+                    lockerUntil = now + (passing ? 3f : 6f);
+                    leaveAfter = Mathf.Max(leaveAfter, lockerUntil);
+                }
+            }
         }
-        if (storage is not { } target) return TryCandyBowl(now);
+        if (storage is not { } target) return !passing && TryCandyBowl(now);
         if (!InteractableCollider.TryGetCollider(target.Locker.Base, target.Id, out var latch))
         { storage = null; return false; }
-        Vector3 position = latch.transform.position;
+        Vector3 position = ControlCenter(latch);
+        if (SeesCabinet(target, position))
+        {
+            if (target.IsOpen && (position - Player.Camera.position).sqrMagnitude <= 8f)
+                return InspectShelf(target, now);
+            if (!target.IsOpen && !CanOpenCabinet(target)) { storage = null; return false; }
+        }
         if (!CanReach(latch))
         {
             if (FindControlStand(latch, now) is not { } stand)
@@ -545,14 +602,20 @@ internal sealed partial class Agent
                 if (!PressControl(latch)) return true;
                 useAfter = now + .7f;
             }
-            if (target.IsOpen)
-            {
-                openedShelf = target.Base.Spawnpoint ? target.Base.Spawnpoint.position : target.Base.transform.position;
-                inspectShelfUntil = now + profile.Range(.86f, 1.32f);
-                nextLootScan = now + .26f;
-                storage = null;
-            }
+            if (target.IsOpen) return InspectShelf(target, now);
         }
+        return true;
+    }
+
+    private bool InspectShelf(LockerChamber target, float now)
+    {
+        openedShelf = target.Base.Spawnpoint ? target.Base.Spawnpoint.position : target.Base.transform.position;
+        inspectShelfUntil = now + profile.Range(.86f, 1.32f);
+        nextLootScan = now + .26f;
+        skippedChambers[target] = now + 25f;
+        if (target.Locker is RifleRackLocker) passedCabinets[target.Locker] = now + 12f;
+        storage = null;
+        Set(Intent.Loot, null, quiet: true, aim: openedShelf);
         return true;
     }
 

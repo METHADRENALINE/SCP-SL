@@ -4,6 +4,14 @@ namespace Methadrenaline.Npcs;
 
 internal static class AgentEquipmentRules
 {
+    internal static float CabinetInterest(float curiosity, float boldness, bool armament, bool needsGun,
+        bool lowAmmo, bool full, bool passing)
+    {
+        float chance = .33f + .46f * curiosity - (full ? .21f : 0f) - (passing ? .26f : 0f);
+        if (armament) chance += .15f * boldness + (needsGun ? .39f : lowAmmo ? .23f : -.22f);
+        return Math.Min(.96f, Math.Max(.04f, chance));
+    }
+
     internal static float GunScore(float strength, bool loaded, bool spare, bool regenerates, bool held,
         bool perk, bool close, bool prefersClose, float preference)
     {

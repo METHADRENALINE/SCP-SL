@@ -50,6 +50,7 @@ internal sealed partial class Agent
 
     private void StartExploring()
     {
+        ResetTrail();
         carriedMap = null;
         InterruptMapReading();
         nextMapEquip = 0;
@@ -63,7 +64,7 @@ internal sealed partial class Agent
         double ambition = random.NextDouble() + .2f * (profile.Curiosity + profile.Intelligence - 1.1f);
         cardGoal = ambition < .48 ? CardGoal.Checkpoint : ambition < .85 ? CardGoal.Gate : CardGoal.O5;
         candyRoom = null;
-        nextCandyVisit = inspectCandyUntil = 0;
+        nextCandyVisit = 0;
         inspectLanding = null;
         inspectLandingUntil = 0;
         searchCorner = null;
@@ -86,12 +87,14 @@ internal sealed partial class Agent
         travelClosest = float.PositiveInfinity;
         seeksWeapon = random.NextDouble() < .12f + .39f * profile.Boldness + .18f * profile.SelfPreservation;
         likesRefining = random.NextDouble() < .22f + .4f * profile.Curiosity + .18f * profile.Intelligence;
-        willArmWarhead = random.NextDouble() < .07f + .24f * profile.Boldness + .1f * profile.Curiosity;
+        willArmWarhead = RoundParticipants.Mode is not ("hideandseek" or "paravoz" or "escort") &&
+            random.NextDouble() < .07f + .24f * profile.Boldness + .1f * profile.Curiosity;
         fightsRivalCivilians = random.NextDouble() < .15f + .52f * profile.Boldness - .18f * profile.SelfPreservation;
     }
 
     private void EnterRoom(FacilityMap.Area? previous, FacilityMap.Area here, float now)
     {
+        if (previous?.Room != here.Room || ridingLift) ResetTrail();
         Journal?.Enter(here, previous);
         visited[here] = now;
         scanUntil = now + (here.Room.Name switch
@@ -262,6 +265,7 @@ internal sealed partial class Agent
     {
         if (area == null || Player.IsDisarmed ||
             area.Room.Name is RoomName.LczClassDSpawn or RoomName.HczCheckpointToEntranceZone or RoomName.LczAirlock) return false;
+        if (LocalTrail() is { } map) return TryScoutRoom(map, now);
         if (searchCorner is { } cornerGoal)
         {
             if (now < searchDeadline && !RecentlyFailed(cornerGoal, now) && (cornerGoal - Player.Position).sqrMagnitude > 2.6f)
@@ -274,9 +278,7 @@ internal sealed partial class Agent
         bool interested = landing || area.Room.Name switch
         {
             RoomName.Hcz096 => !Carries(DoorPermissionFlags.ExitGates),
-            RoomName.Hcz127 or RoomName.HczMicroHID => seeksWeapon,
-            RoomName.HczArmory or RoomName.LczArmory => seeksWeapon && FindGun() == null,
-            RoomName.HczWarhead => willArmWarhead && !sawLever,
+            RoomName.LczArmory => seeksWeapon && FindGun() == null,
             RoomName.Lcz914 => !Carries(DoorPermissionFlags.Checkpoints),
             _ => preferences.TryGetValue(area, out float interest) && interest < profile.Curiosity * .31f
         };
@@ -810,6 +812,9 @@ internal sealed partial class Agent
                 if (exit.Lift != null && room.Room.Name is RoomName.HczWarhead or RoomName.Hcz049 &&
                     !evacuating && intent == Intent.Patrol && (room.Room.Name != RoomName.HczWarhead || !willArmWarhead || sawLever))
                     score -= 10f;
+                if (room == start && exit.Lift != null && room.Room.Name == RoomName.HczWarhead &&
+                    !evacuating && willArmWarhead && !sawLever && !returnToPanel && LocalTrail() == RoomTrails.SiloEntrance)
+                    score += 12f + 9f * profile.Curiosity;
                 if (intent == Intent.Patrol && room == start && room.Room.Zone == FacilityZone.Surface && exit.Lift != null &&
                     IsAssignedGate(exit)) score += 42f;
                 if (IsRecentReverse(first, now)) score -= 25f;
