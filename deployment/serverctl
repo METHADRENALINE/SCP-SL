@@ -13,6 +13,7 @@ case "${1:-status}" in
             exit 0
         fi
         mkdir -p -- "$root/logs" "$root/state"
+        mkdir -p -m 700 -- "$HOME/.local/state/scpsl/roundlog/$port"
         tmux new-session -d -s "$session" -c "$root/game" \
             env "XDG_CONFIG_HOME=$root/state" "$root/game/LocalAdmin" "$port" --logs "$root/logs"
         sleep 0.5

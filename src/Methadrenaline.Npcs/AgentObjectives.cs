@@ -81,6 +81,7 @@ internal sealed partial class Agent
         if (now >= nextObjectiveUse && FacingControl(control) && (card == null || Equip(card, now)))
         {
             best.Base.ServerInteract(Player.ReferenceHub, id);
+            Journal?.Emit("npc.generator", new { defend, button = id, best.IsUnlocked, best.IsOpen, best.Activating, best.Engaged }, lookGoal);
             if (!best.Engaged && best.Activating == defend && best.IsUnlocked == (state != 0) && best.IsOpen == (id != 0))
                 generatorAttempts.Failed(control, state, now);
             else generatorAttempts = default;
@@ -206,6 +207,7 @@ internal sealed partial class Agent
             returnToPanel = lastLeverArmed = lever.Networkenabled;
             if (!lastLeverArmed) panelAttempts.Failed(control, id, now);
         }
+        Journal?.Emit("npc.warhead", new { atSurface, button = id, lastLeverArmed, sawPanelUnlocked, knowsCountdown }, lookGoal);
         nextObjectiveUse = now + .95f;
         Service.RecordInteraction();
         return true;
@@ -241,6 +243,7 @@ internal sealed partial class Agent
         if (!FacingControl(cancel) || now < nextObjectiveUse) return true;
         shutdownUntil = -1;
         panel.ServerInteract(Player.ReferenceHub, 1);
+        Journal?.Emit("npc.warhead", new { cancel = true, active = AlphaWarheadController.InProgress }, lookGoal);
         Service.RecordInteraction();
         return true;
     }

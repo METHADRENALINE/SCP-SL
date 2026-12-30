@@ -93,6 +93,7 @@ def build(game: Path, app: Path, port: int, music: Path) -> None:
                  ['ScpProximityChat.Core.dll', 'ScpProximityChat.SecretAPI.dll']),
                 ('src/Methadrenaline.Server/Methadrenaline.Server.csproj', ['Methadrenaline.Server.dll']),
                 ('src/Methadrenaline.Npcs/Methadrenaline.Npcs.csproj', ['Methadrenaline.Npcs.dll']),
+                ('src/Methadrenaline.RoundLog/Methadrenaline.RoundLog.csproj', ['Methadrenaline.RoundLog.dll']),
                 ('src/Methadrenaline.RouteCapture/Methadrenaline.RouteCapture.csproj', ['Methadrenaline.RouteCapture.dll'])]
     for relative, names in projects:
         project = REPO / relative

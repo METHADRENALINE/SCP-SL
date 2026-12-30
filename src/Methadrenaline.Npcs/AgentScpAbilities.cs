@@ -42,6 +42,7 @@ internal sealed partial class Agent
     {
         Command(ability.ServerProcessCmd, payload ?? EmptyCommand);
         Service.RecordAbility();
+        Journal?.Emit("npc.ability", new { ability = ability.GetType().Name }, Goal, visibleEnemy);
     }
 
     private FacilityMap.Passage? rageExit;
@@ -99,6 +100,7 @@ internal sealed partial class Agent
             {
                 observationStart = now;
                 visibleEnemy = target;
+                Journal?.Contact(target, target.Position, now, "rage");
                 if (BreakStalemate(target, now)) return true;
                 Set(Intent.Fight, (target.Position - Player.Position).sqrMagnitude > 1.8f ? target.Position : null,
                     true, aim: AimPoint(target));
@@ -463,7 +465,7 @@ internal sealed partial class Agent
         if (range > 2.8f || now < nextAbility) return true;
         UseAbility(ability, writer => writer.WriteNetworkBehaviour(nearest.Base));
         nextAbility = now + 2.5f;
-        if (!ability.IsInProgress) ForgetGoal(nearest.Position, now);
+        if (!ability.IsInProgress) ForgetGoal(nearest.Position, now, "ability_failed");
         return ability.IsInProgress;
     }
 }

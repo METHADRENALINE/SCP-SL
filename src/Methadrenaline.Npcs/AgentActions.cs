@@ -191,6 +191,7 @@ internal sealed partial class Agent
                 if (gun.AttachmentsCode == code)
                 {
                     tunedSerial = gun.Serial;
+                    Journal?.Emit("npc.attachment", new { item = gun.Type.ToString(), gun.Serial, attachment = part.Name.ToString(), code });
                     Service.RecordInteraction();
                 }
                 break;
@@ -209,6 +210,7 @@ internal sealed partial class Agent
             if (Player.CurrentItem != item) return false;
             equipped = item.Serial;
             equipUntil = now + .33f;
+            Journal?.Emit("npc.equip", new { item = item.Type.ToString(), item.Serial });
             return false;
         }
         if (equipped != item.Serial)
@@ -289,6 +291,11 @@ internal sealed partial class Agent
             if (card == null || !Equip(card, now)) return false;
         }
         door.ServerInteract(Player.ReferenceHub, id);
+        Journal?.Emit("npc.door", new
+        {
+            id = door.netId, opened = door.TargetState, button = id, access = permissions.RequiredPermissions.ToString(),
+            held = Player.CurrentItem?.Type.ToString()
+        }, door.transform.position);
         if (door.TargetState)
         {
             NoteDoorUse(door, now);
@@ -378,6 +385,8 @@ internal sealed partial class Agent
                 lastSeenSupply = pickup.Position;
             }
             lootUntil = now + 9f;
+            if (supplies != null)
+                Journal?.Emit("npc.loot", new { item = supplies.Type.ToString(), supplies.Serial, score = best, needAccess }, lastSeenSupply);
         }
         if (supplies is not { } target) return false;
         bool visible = !target.IsDestroyed && target.IsSpawned && SeesPickup(target);
@@ -577,6 +586,7 @@ internal sealed partial class Agent
             {
                 attackAfter = now + profile.Range(.55f, .85f);
                 Service.RecordFight();
+                Journal?.Emit("npc.strike", new { range, aligned }, point, target);
             }
             return;
         }
@@ -602,7 +612,11 @@ internal sealed partial class Agent
                 writer.WriteByte(6);
                 writer.WriteBool(range > 8f || LooksLikeScp(target) || gun.StoredAmmo == 1);
             });
-            if (gun.StoredAmmo < before) Service.RecordFight();
+            if (gun.StoredAmmo < before)
+            {
+                Service.RecordFight();
+                Journal?.Emit("npc.shot", new { item = gun.Type.ToString(), gun.Serial, range, reprisal }, lookGoal, target);
+            }
             attackAfter = now + .4f;
             return;
         }
@@ -657,6 +671,7 @@ internal sealed partial class Agent
         }
         finally { ReturningFire = false; }
         Service.RecordFight();
+        Journal?.Emit("npc.shot", new { item = gun.Type.ToString(), gun.Serial, range, reprisal, burst }, lookGoal, target);
         if (burst <= 0) burst = random.Next(2, range < 9 ? 7 : 5);
         float rate = gun.Firerate > 20f ? 60f / gun.Firerate : 1f / Mathf.Max(1f, gun.Firerate);
         attackAfter = Mathf.Max(attackAfter, now + Mathf.Max(rate, --burst > 0 ? profile.Range(.09f, .16f) : profile.Range(.28f, .65f)));
@@ -813,6 +828,7 @@ internal sealed partial class Agent
                     w.WriteByte(0);
                     w.WriteUShort(destination.SyncId);
                 });
+                Journal?.Emit("npc.camera", new { success = sync.CurrentCamera == destination }, destination.CameraPosition);
                 if (sync.CurrentCamera == destination) Service.RecordAbility();
             }
             return;

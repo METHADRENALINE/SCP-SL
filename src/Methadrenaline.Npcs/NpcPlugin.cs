@@ -335,6 +335,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
             try { agent.Step(now); }
             catch (Exception error)
             {
+                if (NpcObserver.Listening) NpcObserver.Emit(agent.Player, "npc.error", null, null, new { stage = "movement", exception = error.GetType().Name });
                 if (DecisionErrors++ < 4) Logger.Warn($"NPC movement failed ({agent.Player.Role}): {error}");
                 agent.SoftReset();
                 agent.NextDecision = now + 2;
@@ -348,9 +349,10 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
             var agent = order[cursor++];
             if (!agent.Player.IsAlive || agent.NextDecision > now) continue;
             evaluated++;
-            try { agent.Think(now); }
+            try { agent.Think(now); agent.TraceDecision(now); }
             catch (Exception error)
             {
+                if (NpcObserver.Listening) NpcObserver.Emit(agent.Player, "npc.error", null, null, new { stage = "decision", exception = error.GetType().Name });
                 if (DecisionErrors++ < 4) Logger.Warn($"NPC decision failed ({agent.Player.Role}): {error}");
                 agent.SoftReset();
                 agent.NextDecision = now + 2;
@@ -556,12 +558,12 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
             Refinement.PickedUp(ev.Player, Find(ev.Player.ReferenceHub), card.Serial, Time.realtimeSinceStartup);
     }
 
-    private void Hear(Player? player, Vector3 position, float radius, bool gunshot = false)
+    private void Hear(Player? player, Vector3 position, float radius, bool gunshot = false, string cue = "step")
     {
         if (player == null || !Round.IsRoundInProgress || radius <= 0) return;
         foreach (var agent in order)
             if (agent.Player.IsAlive && (agent.Player.Position - position).sqrMagnitude < radius * radius)
-                agent.Hear(player, position, gunshot);
+                agent.Hear(player, position, gunshot, cue);
     }
 
     private void FootstepHeard(AnimatedCharacterModel model, float range) =>
@@ -569,7 +571,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
     private void DoorHeard(DoorVariant door, DoorAction action, ReferenceHub hub)
     {
         if (hub != null && action is DoorAction.Opened or DoorAction.Closed)
-            Hear(Player.Get(hub), door.transform.position, 16);
+            Hear(Player.Get(hub), door.transform.position, 16, cue: "door");
     }
     private void ClearFireHistory(Player player)
     {
@@ -589,8 +591,8 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         var shooter = ev.Player;
         Hear(shooter, shooter.Position, 35, gunshot: true);
     }
-    private void HuntNoise(Player player, Vector3 position) => Find(player.ReferenceHub)?.HearAt(position);
-    private void SneezeHeard(Player source, float radius) => Hear(source, source.Position, radius);
+    private void HuntNoise(Player player, Vector3 position) => Find(player.ReferenceHub)?.HearAt(position, "hunt");
+    private void SneezeHeard(Player source, float radius) => Hear(source, source.Position, radius, cue: "sneeze");
     private void Hurt(PlayerHurtEventArgs ev)
     {
         if (ev.Attacker is not { } shooter) return;

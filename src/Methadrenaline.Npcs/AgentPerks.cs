@@ -75,7 +75,9 @@ internal sealed partial class Agent
             _ => PerkTier.Common,
         };
         perkPreference ??= new PerkPreference(random, profile.Intelligence, profile.Curiosity);
-        return perkPreference.Score(serial, tier, free, expands, useful);
+        float score = perkPreference.Score(serial, tier, free, expands, useful);
+        Journal?.Perk(serial, type.Name, tier, free, useful, score);
+        return score;
     }
 
     private static bool CanHealByShot(Player shooter, Player other) =>
@@ -114,6 +116,7 @@ internal sealed partial class Agent
             if (Vector3.Dot(Player.Camera.forward, (point - Player.Camera.position).normalized) > .87f)
             {
                 candyBowl.ServerInteract(Player.ReferenceHub, control.Key);
+                Journal?.Emit("npc.candy", new { takenBefore = taken }, point);
                 nextBowl = now + Scp330Interobject.TakeCooldown + profile.Range(.2f, .8f);
             }
             return true;
