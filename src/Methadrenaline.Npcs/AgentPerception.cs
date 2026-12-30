@@ -280,9 +280,12 @@ internal sealed partial class Agent
         {
             RoomName.Lcz914 when likesRefining && cards.Count > 0 && (checkpoint || gate) => .94f,
             RoomName.Lcz330 when checkpoint || gun => .73f,
+            RoomName.Lcz173 when checkpoint || gun || heal => .36f + .28f * profile.Curiosity,
+            RoomName.HczServers when gate || heal => .24f + .2f * profile.Curiosity,
             RoomName.Hcz096 when gate && Carries(DoorPermissionFlags.ContainmentLevelTwo) => .9f,
             RoomName.LczArmory or RoomName.HczArmory when gun && Carries(DoorPermissionFlags.ArmoryLevelOne) => .92f,
             RoomName.Hcz127 or RoomName.HczMicroHID when seeksWeapon => .42f + .38f * profile.Boldness,
+            RoomName.HczMicroHID when gate => .32f + .21f * profile.Curiosity,
             RoomName.HczWarhead when willArmWarhead && !sawLever => .83f,
             RoomName.LczComputerRoom or RoomName.LczToilets or RoomName.LczGlassroom or RoomName.LczGreenhouse
                 when checkpoint || heal => .58f,

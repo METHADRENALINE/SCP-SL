@@ -91,6 +91,13 @@ internal sealed partial class Agent
     private bool HasSpecialWeapon() => Player.Items.Any(item => item.Type is ItemType.SCP1509 or ItemType.Jailbird or ItemType.MarshmallowItem ||
         item.Base is Micro micro && !micro.BrokenSync.Broken && micro.EnergyManager.Energy > 0f);
 
+    private bool WantsSpecialWeapon(ItemType type)
+    {
+        float chance = .16f + .4f * profile.Curiosity + .35f * profile.Boldness + (seeksWeapon ? .15f : 0);
+        float interest = Preference(type);
+        return (type == ItemType.SCP1509 ? 1f - interest : interest) <= chance;
+    }
+
     private float EquipmentInterest(Pickup pickup)
     {
         var type = pickup.Type;
@@ -112,8 +119,7 @@ internal sealed partial class Agent
         }
         if (type is ItemType.MicroHID or ItemType.ParticleDisruptor or ItemType.Jailbird or ItemType.SCP1509)
         {
-            float chance = .16f + .4f * profile.Curiosity + .35f * profile.Boldness + (seeksWeapon ? .15f : 0);
-            if ((type == ItemType.SCP1509 ? 1f - interest : interest) > chance) return 0;
+            if (!WantsSpecialWeapon(type)) return 0;
             return 14f + profile.Boldness * 9f + (FindGun() == null ? 6f : 0f);
         }
         if (category == ItemCategory.Firearm || type == ItemType.GunSCP127)

@@ -102,7 +102,7 @@ internal sealed partial class Agent
                 nameof(TryBreakRecontainmentGlass) => "Breaking the containment glass",
                 nameof(TryUpgradeCard) or nameof(WaitForRefinement) or nameof(OperateRefiner) or nameof(WorkWithRefinementGroup) =>
                     Service.Refinement.Collecting(this) ? "Collecting the upgraded card" : "Upgrading a card in SCP 914",
-                nameof(TryWarhead) or nameof(FollowPassage) or nameof(WalkSurface) => "Attempting to start the warhead",
+                nameof(TryWarhead) or nameof(FollowPassage) or nameof(WalkSurface) or nameof(TryScoutRoom) => "Attempting to start the warhead",
                 _ => ""
             };
         return decision switch
@@ -119,7 +119,7 @@ internal sealed partial class Agent
                 _ => ""
             },
             nameof(TryInspectCandyLab) => "Checking the candy lab",
-            nameof(SweepForSupplies) => "Checking the room for supplies",
+            nameof(SweepForSupplies) or nameof(TryScoutRoom) => "Checking the room for supplies",
             nameof(TryHeal) or nameof(TryUseAid) => "Recovering health",
             nameof(TryCandy) => "Eating candy",
             nameof(TryPerkAid) => "Treating a teammate",

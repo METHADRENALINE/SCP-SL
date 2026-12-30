@@ -7,12 +7,13 @@ namespace Methadrenaline.Npcs;
 internal sealed partial class Agent
 {
     private FacilityMap.Area? candyRoom;
-    private float candyDeadline, nextCandyVisit, inspectCandyUntil;
+    private float candyDeadline, nextCandyVisit;
     private Vector3 candyInward;
 
     private bool TryInspectCandyLab(float now)
     {
         if (area?.Room.Zone != FacilityZone.LightContainment || Player.IsDisarmed || evacuating ||
+            visibleEnemy != null || now < threatenUntil || triedTrail || trail != null ||
             now < nextCandyVisit || Service.Refinement.Find(this) is { Done: false }) return false;
 
         if (candyRoom == null)
@@ -23,7 +24,8 @@ internal sealed partial class Agent
             if (!door || room.Exits.Count == 0 || !CanSeeControl(door!.transform.position + Vector3.up)) return false;
             bool needsCard = !Carries(DoorPermissionFlags.Checkpoints);
             if ((!needsCard && (!seeksWeapon || FindGun() != null)) ||
-                !(HasAccess(door!.PermissionsPolicy, door) || door.TargetState || DoorIsBroken(door)))
+                !CanPassObservedDoor(door!) ||
+                random.NextDouble() > .45f + .33f * profile.Curiosity + .16f * profile.Intelligence)
             {
                 nextCandyVisit = now + 4f;
                 return false;
@@ -33,7 +35,6 @@ internal sealed partial class Agent
             travel = departure = null;
             RefreshRoute();
             candyDeadline = now + 15f;
-            inspectCandyUntil = 0;
             Vector3 direction = Flat(door.transform.forward).normalized;
             var lobby = room.Exits[0].Entrance;
             candyInward = Vector3.Dot(lobby - door.transform.position, direction) < 0 ? direction : -direction;
@@ -45,33 +46,26 @@ internal sealed partial class Agent
         if (TryLoot(now, true) || TryLocker(now)) return true;
 
         Vector3 threshold = lab!.transform.position;
-        if (inspectCandyUntil == 0)
+        if (Vector3.Dot(Flat(Player.Position - threshold), candyInward) >= 1.25f)
         {
-            if (Vector3.Dot(Flat(Player.Position - threshold), candyInward) < 1.25f)
-            {
-                if (!lab.TargetState && !DoorIsBroken(lab))
-                {
-                    if (HasBlockingLock(lab) || !HasAccess(lab.PermissionsPolicy, lab)) return FinishCandyVisit(now);
-                    if (now >= useAfter)
-                    {
-                        useAfter = now + .28f;
-                        TryOpen(lab, now);
-                    }
-                    var stand = ReaderApproach(lab, now) ?? threshold - candyInward * 1.1f;
-                    Set(Intent.Search, stand, aim: threshold + Vector3.up);
-                    return true;
-                }
-                if (!FacilityMap.StandingFloor(threshold + candyInward * 2.4f, out var inside))
-                    return FinishCandyVisit(now);
-                Set(Intent.Search, inside);
-                return true;
-            }
-            inspectCandyUntil = now + 3f;
+            FinishCandyVisit(now);
+            return TryScoutRoom(RoomTrails.Candy, now);
         }
-        if (now >= inspectCandyUntil) return FinishCandyVisit(now);
-        float angle = Mathf.Lerp(-90f, 90f, 1f - (inspectCandyUntil - now) / 3f);
-        var look = Quaternion.Euler(0f, angle, 0f) * candyInward;
-        Set(Intent.Search, null, aim: Player.Camera.position + look - Vector3.up * .35f);
+        if (!lab.TargetState && !DoorIsBroken(lab))
+        {
+            if (!CanPassObservedDoor(lab)) return FinishCandyVisit(now);
+            if (now >= useAfter)
+            {
+                useAfter = now + .28f;
+                TryOpen(lab, now);
+            }
+            var stand = ReaderApproach(lab, now) ?? threshold - candyInward * 1.1f;
+            Set(Intent.Search, stand, aim: threshold + Vector3.up);
+            return true;
+        }
+        if (!FacilityMap.StandingFloor(threshold + candyInward * 2.4f, out var inside))
+            return FinishCandyVisit(now);
+        Set(Intent.Search, inside);
         return true;
     }
 

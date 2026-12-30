@@ -227,6 +227,10 @@ internal sealed partial class Agent
         ObserveLiftSignal(now);
         walking = false;
         waitingForGlass = false;
+        if (trail != null && (trailExit == null
+            ? decision != nameof(TryScoutRoom) && Intent != Intent.Loot
+            : passage != trailExit || visibleEnemy != null || Intent is Intent.Fight or Intent.Retreat))
+            EndTrail(now, "changed");
         if (visibleEnemy == null && !crossing && !ridingLift) CheckDoorBehind(now);
         approachingCabinPanel = false;
         steeringOrigin = Player.Position;
@@ -327,6 +331,12 @@ internal sealed partial class Agent
             return;
         }
 
+        if (decision == nameof(TryScoutRoom) && trail != null && trailExit == null)
+        {
+            goalArea = area;
+            FollowTrail(now);
+            return;
+        }
         if (now >= rescanRoute || (plannedGoal - target).sqrMagnitude > 9)
         {
             plannedGoal = target;
@@ -369,7 +379,7 @@ internal sealed partial class Agent
             goalArea = found;
         }
 
-        if (TryDemonstratedPath(target, now)) return;
+        if (TryDemonstratedPath(target, now) || GuidePassage(now)) return;
 
         if (passage is { Lift: not null } lift)
         {

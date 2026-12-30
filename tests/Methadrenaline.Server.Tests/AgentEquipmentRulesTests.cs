@@ -5,6 +5,22 @@ namespace Methadrenaline.Server.Tests;
 
 public sealed class AgentEquipmentRulesTests
 {
+    [Fact]
+    public void SeeingARifleRackDoesNotForceADetour()
+    {
+        static float Interest(bool unarmed, bool lowAmmo, bool full = false, bool passing = false) =>
+            AgentEquipmentRules.CabinetInterest(.5f, .6f, true, unarmed, lowAmmo, full, passing);
+
+        Assert.True(Interest(true, false) > Interest(false, true));
+        Assert.True(Interest(false, true) > Interest(false, false));
+        Assert.True(Interest(false, true, full: true) < Interest(false, true));
+        Assert.True(Interest(true, false, passing: true) < Interest(true, false));
+        Assert.InRange(Interest(false, false, true, true), .01f, .99f);
+        Assert.InRange(Interest(true, false), .01f, .99f);
+        Assert.True(AgentEquipmentRules.CabinetInterest(.9f, .7f, false, false, false, false, false) >
+            AgentEquipmentRules.CabinetInterest(.1f, .7f, false, false, false, false, false));
+    }
+
     [Theory]
     [InlineData(9f, .8f, .9f, .2f, true)]
     [InlineData(4f, .8f, .9f, .2f, false)]
