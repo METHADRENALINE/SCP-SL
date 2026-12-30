@@ -51,7 +51,10 @@ internal sealed partial class Agent
 
     internal bool SeesRefinedCard(Pickup card) => SeesPickup(card);
 
-    internal float RefinementPatience() => profile.Range(8f, 16f) + profile.Curiosity * 11f + (likesRefining ? 8f : 0f);
+    internal float RefinementPatience() => profile.Range(6f, 11f) + profile.Curiosity * 6f +
+        (likesRefining ? 4f : 0f) + (Carries(DoorPermissionFlags.Checkpoints) ? 0f : 6f);
+
+    internal bool AbandonsRefinement(float now) => evacuating || now < threatenUntil || Cries.Fleeing(now);
 
     internal float MachineInitiative() => profile.Intelligence + profile.Boldness + profile.Range(0f, .8f);
 
@@ -75,7 +78,13 @@ internal sealed partial class Agent
 
     internal void EndCardRefinement(ushort target, float now, bool retry)
     {
-        if (retry) refineAgainAt = Mathf.Max(refineAgainAt, now + profile.Range(20f, 42f));
+        if (retry) refineAgainAt = Mathf.Max(refineAgainAt, now + profile.Range(42f, 72f));
+        if (area?.Room.Name == RoomName.Lcz914)
+        {
+            lastSweep[area] = now;
+            searchCorner = null;
+            stalledPassage = null;
+        }
         if (target == 0 || supplies is not { IsDestroyed: false } pickup || pickup.Serial != target) return;
         CancelSearch();
         supplies = null;
@@ -84,7 +93,7 @@ internal sealed partial class Agent
     internal bool WantsCardRefinement(float now)
     {
         if (Player.IsDestroyed || !Player.IsAlive || !Player.IsHuman || Player.IsDisarmed ||
-            Player.Room?.Name != RoomName.Lcz914 || now < refineAgainAt || evacuating) return false;
+            Player.Room?.Name != RoomName.Lcz914 || now < refineAgainAt || AbandonsRefinement(now)) return false;
         RefreshCards();
         return !RefinementGoalMet() && CardToRefine() != null;
     }
@@ -95,7 +104,8 @@ internal sealed partial class Agent
             Scp914Controller.Singleton is not { } machine) return false;
         var group = Service.Refinement;
         var member = group.Find(this);
-        if (member is { Done: false } && group.IsActive(member) && area.Room.Name == RoomName.Lcz914)
+        if (member is { Done: true } || AbandonsRefinement(now)) return false;
+        if (member != null && group.IsActive(member) && area.Room.Name == RoomName.Lcz914)
             return WorkWithRefinementGroup(machine, member, now);
 
         if (area.Room.Name == RoomName.Lcz914) observed914 = area;
@@ -118,7 +128,7 @@ internal sealed partial class Agent
         }
 
         var joined = group.Join(this, now);
-        if (!group.IsActive(joined) || joined.Done)
+        if (!group.IsActive(joined))
             return WaitForTurn(machine, joined, now);
         return WorkWithRefinementGroup(machine, joined, now);
     }
@@ -128,7 +138,7 @@ internal sealed partial class Agent
         var group = Service.Refinement;
         if (group.Phase == CardRefinementGroup.Stage.Collecting)
         {
-            bool input = group.CheckIntake(now);
+            bool input = !member.Processed && group.CheckIntake(now);
             if (group.SelectCard(member, now) is not { } target)
                 return WaitForRefinement(machine, member.Slot, collect: true, input: input);
             if (supplies != target) CancelSearch();
@@ -167,7 +177,7 @@ internal sealed partial class Agent
             Set(Intent.Objective, FacilityMap.Floor(center, out var floor) ? floor : center, quiet: true);
             return true;
         }
-        if (Flat(spot - Player.Position).sqrMagnitude > .15f || Mathf.Abs(spot.y - Player.Position.y) > 1.8f)
+        if (Flat(spot - Player.Position).sqrMagnitude > .3f || Mathf.Abs(spot.y - Player.Position.y) > 1.8f)
         {
             Set(Intent.Objective, spot, quiet: true);
             return true;
@@ -209,7 +219,7 @@ internal sealed partial class Agent
         if (readable && now >= nextObjectiveUse && FacingControl(control) && machine.RemainingCooldown <= 0f &&
             (!ready || !Service.Refinement.HasAgentInIntake(machine)))
         {
-            machine.ServerInteract(Player.ReferenceHub, (byte)(ready ? Scp914InteractCode.Activate : Scp914InteractCode.ChangeMode));
+            if (!PressControl(control)) return true;
             Journal?.Emit("npc.914_control", new { activate = ready, desired = setting.ToString(), actual = machine.KnobSetting.ToString() }, control.transform.position);
             nextObjectiveUse = now + .4f;
             Service.RecordInteraction();
@@ -217,16 +227,22 @@ internal sealed partial class Agent
         return true;
     }
 
+    private Vector3 RefinerFront(Scp914Controller machine)
+    {
+        var center = (machine.IntakeChamber.position + machine.OutputChamber.position) * .5f;
+        return Flat(area!.Center - center).normalized;
+    }
+
     private bool WaitForRefinement(Scp914Controller machine, int slot, bool collect = false, bool input = false)
     {
         Vector3 output = input ? machine.IntakeChamber.position : machine.OutputChamber.position;
-        Vector3 towardRoom = Flat(area!.Center - output).normalized;
+        Vector3 towardRoom = RefinerFront(machine);
         Vector3 sideways = Vector3.Cross(Vector3.up, towardRoom);
         Vector3 waiting = collect
             ? output + towardRoom * 1.15f + sideways * profile.Bias * .28f
-            : output + towardRoom * (2.1f + (slot / 2) * .65f) + sideways * ((slot % 2 == 0 ? -1 : 1) * .65f);
+            : output + towardRoom * (3.8f + slot / 2 * .7f) + sideways * (slot % 2 == 0 ? -.7f : .7f);
         Vector3 spot = FacilityMap.Floor(waiting, out var floor) && Service.Map.At(floor + Vector3.up) == area
-            ? floor : Service.Map.Anchor(area);
+            ? floor : Service.Map.Anchor(area!);
         Vector3 aim = new(output.x, spot.y + (collect ? .18f : .9f), output.z);
         Set(Intent.Objective, Flat(spot - Player.Position).sqrMagnitude < .36f ? null : spot, quiet: true, aim: aim);
         return true;
@@ -234,17 +250,17 @@ internal sealed partial class Agent
 
     private bool WaitForTurn(Scp914Controller machine, CardRefinementGroup.Member member, float now)
     {
-        if (now >= member.WaitUntil || now < threatenUntil || evacuating)
+        if (now >= member.WaitUntil || AbandonsRefinement(now))
         {
             if (!member.Done) Service.Refinement.Finish(member, now, retry: true);
             return false;
         }
         var center = machine.IntakeChamber.position;
-        var away = Flat(area!.Center - center).normalized;
+        var away = RefinerFront(machine);
         var side = Vector3.Cross(Vector3.up, away);
-        var point = center + away * (2.6f + member.Slot / 2 * .7f) + side * (member.Slot % 2 == 0 ? 1f : -1f);
+        var point = center + away * (5.2f + member.Slot / 2 * .7f) + side * (member.Slot % 2 == 0 ? 1f : -1f);
         var hold = FacilityMap.StandingFloor(point, out var floor) && Service.Map.At(floor + Vector3.up) == area &&
-            !RecentlyFailed(floor, now) ? floor : Service.Map.Anchor(area);
+            !RecentlyFailed(floor, now) ? floor : Service.Map.Anchor(area!);
         Set(Intent.Objective, Flat(hold - Player.Position).sqrMagnitude < .35f ? null : hold,
             quiet: true, aim: center);
         return true;
@@ -335,7 +351,7 @@ internal sealed partial class Agent
             if (AgentFacilityDecision.MayRefine(reusable, (card.Permissions & DoorPermissionFlags.ExitGates) != 0,
                     (card.Permissions & DoorPermissionFlags.Checkpoints) != 0, cautious)) return card;
         }
-        return fallback;
+        return likesRefining || cardGoal == CardGoal.O5 ? fallback : null;
     }
 
     private bool RefinementGoalMet() => cardGoal switch

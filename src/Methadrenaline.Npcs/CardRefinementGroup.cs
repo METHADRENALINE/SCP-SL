@@ -51,7 +51,6 @@ internal sealed class CardRefinementGroup
     private Dictionary<Agent, Member> Members => active.Members;
     private readonly HashSet<Agent> attemptedOperators = new();
     private float deadline, operatorUntil, inspectInputAt;
-    private bool acceptsNewMembers = true;
 
     internal Stage Phase { get; private set; }
     internal Agent? Operator { get; private set; }
@@ -66,7 +65,8 @@ internal sealed class CardRefinementGroup
     internal Member Join(Agent agent, float now)
     {
         if (Find(agent) is { } member) return member;
-        if (acceptsNewMembers && waiting.Count == 0 && Phase == Stage.Gathering && Members.Count < MaximumMembers)
+        if (waiting.Count == 0 && Phase == Stage.Gathering && Members.Count < MaximumMembers &&
+            (Members.Count == 0 || deadline - now > 3f))
         {
             if (Members.Count == 0) deadline = now + 18f;
             return Add(active, agent, now);
@@ -126,20 +126,20 @@ internal sealed class CardRefinementGroup
         return ahead < 3;
     }
 
+    private void CheckMember(Member member, float now, bool waitingForTurn)
+    {
+        if (member.Done) return;
+        var player = member.Agent.Player;
+        if (player.IsDestroyed || !player.IsAlive || player.IsDisarmed || player.Room?.Name != RoomName.Lcz914 ||
+            waitingForTurn && now >= member.WaitUntil || !member.Submitted && member.Agent.AbandonsRefinement(now))
+            Finish(member, now, retry: true);
+    }
+
     internal void Tick(Scp914Controller machine, float now)
     {
         if (Members.Count == 0 && waiting.Count == 0) return;
-        foreach (var member in Members.Values)
-        {
-            if (member.Done) continue;
-            var player = member.Agent.Player;
-            if (player.IsDestroyed || !player.IsAlive || player.IsDisarmed)
-            {
-                Finish(member, now, retry: true);
-                continue;
-            }
-            if (player.Room?.Name != RoomName.Lcz914) Finish(member, now, retry: true);
-        }
+        foreach (var member in Members.Values) CheckMember(member, now, false);
+        foreach (var member in queued.Values) CheckMember(member, now, true);
         if (Members.Values.All(member => member.Done))
         {
             NextBatch(now);
@@ -196,18 +196,7 @@ internal sealed class CardRefinementGroup
 
     private void NextBatch(float now)
     {
-        var returning = new Batch();
-        foreach (var member in Members.Values)
-            if (member.Collected && member.Agent.WantsCardRefinement(now))
-                queued[member.Agent] = Add(returning, member.Agent, now);
-        if (returning.Members.Count > 0)
-        {
-            waiting.Enqueue(returning);
-            recruiting = null;
-        }
-
         active = new Batch();
-        acceptsNewMembers = true;
         while (waiting.Count > 0)
         {
             Batch next = waiting.Dequeue();
@@ -217,11 +206,7 @@ internal sealed class CardRefinementGroup
                 queued.Remove(member.Agent);
                 if (!member.Done && now < member.WaitUntil && member.Agent.WantsCardRefinement(now)) Add(active, member.Agent, now);
             }
-            if (Members.Count > 0)
-            {
-                acceptsNewMembers = false;
-                break;
-            }
+            if (Members.Count > 0) break;
         }
         attemptedOperators.Clear();
         Phase = Stage.Gathering;
@@ -318,7 +303,6 @@ internal sealed class CardRefinementGroup
         waiting.Clear();
         queued.Clear();
         recruiting = null;
-        acceptsNewMembers = true;
         attemptedOperators.Clear();
         Phase = Stage.Gathering;
         Operator = null;

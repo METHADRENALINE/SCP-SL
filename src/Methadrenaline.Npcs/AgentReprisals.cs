@@ -21,7 +21,10 @@ internal sealed partial class Agent
         if (RoundParticipants.IsCouncilAgent(Player)) return true;
         if (RoundParticipants.Mode is "plain" or "blackout" && Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist &&
             other.Role is RoleTypeId.ClassD or RoleTypeId.Scientist)
-            return fightsRivalCivilians || threatenUntil > Time.realtimeSinceStartup;
+            return threatenUntil > Time.realtimeSinceStartup ||
+                fightsRivalCivilians && (FindGun() != null || HasSpecialWeapon()) ||
+                other.CurrentItem is { } held && UsefulLoot.Category(held.Type) is ItemCategory.Firearm or ItemCategory.SpecialWeapon &&
+                CanSeeTarget(other);
         return true;
     }
 
@@ -83,7 +86,8 @@ internal sealed partial class Agent
     {
         if (replies.Count == 0 || Player.IsDisarmed || FindGun() == null) return false;
         Player? expired = null;
-        bool urgent = visibleEnemy is { } threat && LooksLikeScp(threat) && (Player.Position - threat.Position).sqrMagnitude < 225f;
+        bool urgent = visibleEnemy is { } threat && Enemies(Player, threat) &&
+            (Player.Position - threat.Position).sqrMagnitude < (LooksLikeScp(threat) ? 225f : 20.25f);
         foreach (var pair in replies)
         {
             var attacker = pair.Key;

@@ -5,6 +5,87 @@ namespace Methadrenaline.Server.Tests;
 
 public sealed class DoorTransitTests
 {
+    [Theory]
+    [InlineData(1.02f, true, 3.9f, true)]
+    [InlineData(.96f, true, .1f, true)]
+    [InlineData(.68f, true, 0f, false)]
+    [InlineData(1.02f, true, 4.7f, false)]
+    [InlineData(1.02f, false, 0f, false)]
+    [InlineData(1.65f, true, 4.7f, true)]
+    public void ClearShortLandingsOnlyAfterCommittedMovement(float depth, bool crossing, float remaining, bool clear)
+    {
+        Assert.Equal(clear, TransitRules.ClearedDoor(depth, crossing, remaining));
+    }
+
+    [Fact]
+    public void RepeatedReversalsWidenTheSearchUntilTheRouteCoolsOff()
+    {
+        var history = new DoorTransitPolicy<object>();
+        var door = new object();
+        history.Record(door, 1);
+        Assert.Equal(0f, TransitRules.SearchExtension(history.RepeatCost(door, 2)));
+        history.Record(door, 7);
+        Assert.InRange(TransitRules.SearchExtension(history.RepeatCost(door, 8)), 1f, 7f);
+        Assert.Equal(0f, TransitRules.SearchExtension(history.RepeatCost(new object(), 8)));
+        Assert.Equal(0f, TransitRules.SearchExtension(history.RepeatCost(door, 51)));
+    }
+
+    [Theory]
+    [InlineData(132, true, 1, 1, true)]
+    [InlineData(120, true, 0, 0, false)]
+    [InlineData(75, true, 0, 0, true)]
+    [InlineData(60, true, 0, 0, true)]
+    [InlineData(20, false, 1, 1, false)]
+    [InlineData(double.PositiveInfinity, true, 1, 1, false)]
+    public void BudgetTimeToReachAndCallTheLift(double remaining, bool aware, float caution, float intelligence, bool leave)
+    {
+        Assert.Equal(leave, TransitRules.LeaveLight(remaining, aware, caution, intelligence));
+    }
+
+    [Theory]
+    [InlineData(-.92f, .05f, .7f, true)]
+    [InlineData(.15f, .1f, 1f, true)]
+    [InlineData(-.4f, .1f, -.8f, false)]
+    [InlineData(-.8f, .5f, 0f, false)]
+    [InlineData(-2f, .5f, 1f, false)]
+    [InlineData(-.4f, 2.8f, 1f, false)]
+    public void KeepSurveyStepsOutsideLift(float depth, float sideSquared, float forward, bool crossing)
+    {
+        Assert.Equal(crossing, TransitRules.DriftingIntoLift(depth, sideSquared, forward));
+    }
+
+    [Theory]
+    [InlineData(2.9f, .3f, 1f, true)]
+    [InlineData(.3f, 2.8f, 1f, true)]
+    [InlineData(-.15f, .1f, 1f, false)]
+    [InlineData(2.9f, 9f, 1f, false)]
+    [InlineData(2.9f, .3f, -3f, false)]
+    [InlineData(5.1f, .1f, 1f, false)]
+    public void CellExitBelongsToThisCellOnly(float depth, float sideSquared, float height, bool inside)
+    {
+        Assert.Equal(inside, TransitRules.InsideCell(depth, sideSquared, height));
+    }
+
+    [Fact]
+    public void PursuitUsesTheNearestOpeningBetweenTheObserverAndTheTarget()
+    {
+        Assert.True(TransitRules.OnSightline(6, 21, .3f, -1));
+        Assert.False(TransitRules.OnSightline(14, 6, .3f, -1));
+        Assert.False(TransitRules.OnSightline(-1, 21, .3f, -1));
+        Assert.False(TransitRules.OnSightline(6, 21, 4, -1));
+        Assert.False(TransitRules.OnSightline(6, 21, .3f, 4));
+    }
+
+    [Fact]
+    public void FleeingAnAmbushDelaysTheReturnEvenIfTheRoomStillContainsLoot()
+    {
+        float eager = TransitRules.RetreatDelay(0, 1, 0, 0);
+        float wary = TransitRules.RetreatDelay(1, 0, 0, 0);
+        Assert.True(eager >= 5 && wary > eager);
+        Assert.True(TransitRules.RetreatDelay(1, 0, 14, 0) > wary);
+        Assert.InRange(TransitRules.RetreatDelay(1, 0, 300, 1), wary, 31f);
+    }
+
     [Fact]
     public void RepeatingTheSameEntryIsDiscouragedWithoutBlockingTheOnlyExit()
     {

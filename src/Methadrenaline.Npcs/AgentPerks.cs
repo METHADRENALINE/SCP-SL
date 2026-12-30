@@ -115,7 +115,7 @@ internal sealed partial class Agent
             Set(Intent.Loot, null, quiet: true, aim: point);
             if (Vector3.Dot(Player.Camera.forward, (point - Player.Camera.position).normalized) > .87f)
             {
-                candyBowl.ServerInteract(Player.ReferenceHub, control.Key);
+                if (!PressControl(control.Value)) return true;
                 Journal?.Emit("npc.candy", new { takenBefore = taken }, point);
                 nextBowl = now + Scp330Interobject.TakeCooldown + profile.Range(.2f, .8f);
             }
@@ -242,7 +242,7 @@ internal sealed partial class Agent
             return false;
         }
         flashTarget = AimPoint(target) + Vector3.up * (rocket && item.Type == ItemType.GrenadeHE ? 0f : .65f);
-        if (!ClearBlastArea()) return false;
+        if (!ClearBlastArea(item.Type, false)) return false;
         Set(Intent.Support, null, aim: flashTarget);
         if (!Equip(item, now)) return Player.CurrentItem == item;
         Prime(grenade);
@@ -251,17 +251,29 @@ internal sealed partial class Agent
         return grenadePrimed;
     }
 
-    private bool SafeGrenadeThrow() => visibleEnemy is { IsAlive: true } target && CanSeeTarget(target) && MayAttack(target) &&
+    private bool SafeGrenadeThrow(ItemType item) => visibleEnemy is { IsAlive: true } target && CanSeeTarget(target) && MayAttack(target) &&
         (target.Position - flashTarget).sqrMagnitude < 16f && (Player.Position - flashTarget).sqrMagnitude > 64f &&
-        Vector3.Dot(Player.Camera.forward, (flashTarget - Player.Camera.position).normalized) > .99f && ClearBlastArea();
+        Vector3.Dot(Player.Camera.forward, (flashTarget - Player.Camera.position).normalized) > .99f && ClearBlastArea(item, true);
 
-    private bool ClearBlastArea()
+    private bool ClearBlastArea(ItemType item, bool releasing)
     {
-        if (!ClearLine(Player.Camera.position, flashTarget) ||
-            !SafeToFire(visibleEnemy, Vector3.Distance(Player.Camera.position, flashTarget))) return false;
+        var eye = Player.Camera;
+        var offset = flashTarget - eye.position;
+        if (!ClearLine(eye.position, flashTarget) || !SafeToFire(visibleEnemy, offset.magnitude)) return false;
+        var roll = Vector3.zero;
+        if (item == ItemType.GrenadeHE && ActivePerk<Rocketeer>(Player) == null)
+        {
+            var direction = releasing ? eye.forward : offset.normalized;
+            roll = Flat(direction).normalized * (19f + 2f * profile.SelfPreservation) - Flat(offset);
+        }
+        float lengthSquared = roll.sqrMagnitude;
         foreach (var other in Service.Scene)
-            if (other != Player && !other.IsDestroyed && other.IsAlive &&
-                (other.Position - flashTarget).sqrMagnitude < 64f && !Enemies(Player, other) && CanSeeTarget(other)) return false;
+        {
+            if (other == Player || other.IsDestroyed || !other.IsAlive) continue;
+            var delta = other.Position - flashTarget;
+            if (lengthSquared > .01f) delta -= roll * Mathf.Clamp01(Vector3.Dot(delta, roll) / lengthSquared);
+            if (delta.sqrMagnitude < 64f && CanSeeTarget(other) && ProtectFromCrossfire(other)) return false;
+        }
         return true;
     }
 }

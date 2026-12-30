@@ -1,3 +1,4 @@
+using Interactables.Interobjects.DoorUtils;
 using LabApi.Features.Wrappers;
 using MapGeneration;
 using PlayerRoles;
@@ -21,6 +22,64 @@ internal sealed partial class Agent
     private Vector3 takeoff;
     private float jumpStarted;
 
+    private bool TryFindGateLift(float now, Intent intent)
+    {
+        if (area == null || area.Room.Name is not (RoomName.EzGateA or RoomName.EzGateB)) return false;
+        bool needsOpenGate = !evacuating && !Carries(DoorPermissionFlags.ExitGates);
+        foreach (var edge in area.Exits)
+            if (edge.Lift != null && KnowsEntrance(edge) && !float.IsPositiveInfinity(Passable(edge))) return false;
+
+        var frame = area.Room.transform;
+        var local = frame.InverseTransformPoint(Player.Position);
+        foreach (var route in DemonstratedPath.All)
+        {
+            if (route.Room != area.Room.Name || route.OneWay || failedPath == route && now < failedPathUntil) continue;
+            var landing = frame.TransformPoint(route.Spine[0]);
+            if (RecentlyFailed(landing, now)) continue;
+            if (learnedArea != area || learnedPath != route || pathDirection > 0)
+            {
+                var entry = route.Spine[route.Spine.Length - 1];
+                bool entered = lastPassage is { Lift: null } from && from.To == area && now - lastPassageAt < 5f;
+                if ((entry - local).sqrMagnitude > 25f || Mathf.Abs(local.y - entry.y) > 1.65f ||
+                    (!entered || needsOpenGate) && !CanInspect(frame.TransformPoint(route.Spine[route.Spine.Length - 2]), 10f)) continue;
+            }
+            if (passage != null) RefreshRoute();
+            travel = null;
+            Set(intent, landing, true);
+            return true;
+        }
+        return false;
+    }
+
+    private bool TryLeaveDeploymentGate(float now)
+    {
+        if (!Soldier || WarheadWarning || returnToPanel || Player.IsDisarmed ||
+            area == null || area.Room.Name is not (RoomName.EzGateA or RoomName.EzGateB) ||
+            lastPassage is not { Lift: not null } arrived || arrived.From.Room.Zone != FacilityZone.Surface ||
+            arrived.To != area || now - lastPassageAt > 32f && learnedPath == null) return false;
+        if (learnedPath == null && (bench != null || now - lastPassageAt < 2f) &&
+            now >= threatenUntil && now >= dodgeUntil && TryTuneGun(now)) return true;
+        bool blocked = false;
+        foreach (var edge in area.Exits)
+        {
+            if (edge.Lift != null || !KnowsEntrance(edge)) continue;
+            if (float.IsPositiveInfinity(Passable(edge))) { blocked = true; continue; }
+            return FollowPassage(edge, now, Intent.Patrol, true);
+        }
+        if (blocked) return false;
+        foreach (var route in DemonstratedPath.All)
+        {
+            if (route.Room != area.Room.Name || route.OneWay) continue;
+            var frame = area.Room.transform;
+            var end = frame.TransformPoint(route.Spine[route.Spine.Length - 1]);
+            if (RecentlyFailed(end, now)) return false;
+            Set(Intent.Patrol, end, true, aim: (end - Player.Position).sqrMagnitude < 9f ?
+                end + frame.forward + Vector3.up * .4f : null);
+            return true;
+        }
+        return false;
+    }
+
     private bool TryDemonstratedPath(Vector3 goal, float now)
     {
         var room = area!;
@@ -30,7 +89,7 @@ internal sealed partial class Agent
 
         var frame = room.Room.transform;
         Vector3 position = Player.Position;
-        var exit = passage ?? (travel?.From == room ? travel : null);
+        var exit = passage?.From == room ? passage : null;
         Vector3 destination = exit?.LiftApproach ?? exit?.Entrance ?? goal;
         if (learnedArea != room || (destination - learnedDestination).sqrMagnitude > 9f) learnedPath = null;
         if (learnedPath == null)
@@ -47,18 +106,27 @@ internal sealed partial class Agent
                 int last = spine.Length - 1;
                 int direction = (end - spine[last]).sqrMagnitude < (end - spine[0]).sqrMagnitude ? 1 : -1;
                 if (direction < 0 && route.OneWay) continue;
+                if (route.Room is RoomName.EzGateA or RoomName.EzGateB)
+                {
+                    if (direction < 0 && exit?.Lift == null && decision != nameof(TryFindGateLift)) continue;
+                    if (direction > 0 && exit == null && lastPassage is { Lift: null } from && from.To == room) continue;
+                }
                 int start = direction > 0 ? 0 : last;
                 Vector3 entry = spine[start], finish = spine[direction > 0 ? last : 0];
+                if (route.Room == RoomName.Outside && (end - finish).sqrMagnitude >= (end - local).sqrMagnitude) continue;
                 if (Vector3.Distance(end, finish) + 2f >= Vector3.Distance(end, entry) || (local - finish).sqrMagnitude < 4f) continue;
-                if ((entry - local).sqrMagnitude > 25f || Mathf.Abs(local.y - entry.y) > 1.65f)
+                bool atEntry = (entry - local).sqrMagnitude <= 25f && Mathf.Abs(local.y - entry.y) <= 1.65f;
+                bool returningToBalcony = route.Room == RoomName.EzGateA && direction < 0;
+                if (!atEntry && route.OneWay) continue;
+                if (!atEntry || route.Room is RoomName.EzGateA or RoomName.EzGateB or RoomName.Outside)
                 {
-                    bool returningToBalcony = route.Room == RoomName.EzGateA && direction < 0;
-                    if (route.Room == RoomName.EzGateA && !returningToBalcony || route.OneWay) continue;
-                    float nearest = returningToBalcony ? 144f : 3.24f;
-                    int join = -1;
+                    float nearest = !atEntry && returningToBalcony ? 144f : atEntry ?
+                        Mathf.Min((entry - local).sqrMagnitude, 3.24f) : 3.24f;
+                    int join = atEntry ? start : -1;
                     for (int j = 1; j < last; j++)
                     {
-                        if (returningToBalcony && Mathf.Abs(local.y - spine[j].y) > .85f) continue;
+                        if (route.OneWay && j > route.JumpFrom) break;
+                        if (Mathf.Abs(local.y - spine[j].y) > .85f) continue;
                         float gap = (local - spine[j]).sqrMagnitude;
                         if (gap < nearest) { join = j; nearest = gap; }
                     }
@@ -82,11 +150,18 @@ internal sealed partial class Agent
                 pathDirection = direction;
             }
             if (learnedPath == null) return false;
+            Journal?.Emit("npc.demonstration", new
+            {
+                action = "join", room = room.Room.Name.ToString(), pathNode, pathDirection,
+                learnedPath.Glass, learnedPath.OneWay
+            }, destination);
             laneOffset = profile.Range(-.27f, .27f);
             learnedDestination = destination;
             learnedArea = room;
             progressTime = now;
             closestNode = float.PositiveInfinity;
+            stuckSince = waypointProgressAt = repath = 0;
+            detour = null;
             footpath.Reset();
             corner = cornerCount = 0;
         }
@@ -106,8 +181,12 @@ internal sealed partial class Agent
         }
         bool paneClosed = path.Glass && pathNode == path.JumpFrom && room.GateWindow && !room.GateWindow!.IsBroken;
         Vector3 nodeDelta = point - position;
+        bool tightTurn = path.Room == RoomName.EzGateB && !path.OneWay && pathNode > 0 &&
+            pathNode + 1 < path.Spine.Length && Vector3.Dot(
+                Flat(path.Spine[pathNode] - path.Spine[pathNode - 1]).normalized,
+                Flat(path.Spine[pathNode + 1] - path.Spine[pathNode]).normalized) < .7f;
         bool reached = jump ? distance < .58f :
-            Mathf.Abs(nodeDelta.y) <= 1.25f && Flat(nodeDelta).sqrMagnitude <= 1f;
+            Mathf.Abs(nodeDelta.y) <= 1.25f && Flat(nodeDelta).sqrMagnitude <= (tightTurn ? .32f : 1f);
         if (!paneClosed && reached)
         {
             if (next < 0 || next >= path.Spine.Length) return ReleasePath(now);
@@ -121,6 +200,7 @@ internal sealed partial class Agent
             pathNode = next;
             closestNode = float.PositiveInfinity;
             progressTime = now;
+            stuckSince = waypointProgressAt = 0;
             if (travel != null) travelUntil = Mathf.Min(travelLimit, Mathf.Max(travelUntil, now + 8f));
             if (departure != null) departureUntil = Mathf.Max(departureUntil, now + 8f);
             if (jump)
@@ -159,15 +239,9 @@ internal sealed partial class Agent
             role.FpcModule.IsGrounded && Mathf.Abs(position.y - vaultLanding.y) < 1f)
         { airbornePath = null; return; }
         if (position.y >= Mathf.Min(takeoff.y, vaultLanding.y) - 1.15f) return;
-        if (FacilityMap.StandingFloor(takeoff, out var floor, 2.6f) && Mathf.Abs(floor.y + .95f - takeoff.y) < .75f)
-        {
-            role.FpcModule.ServerOverridePosition(takeoff);
-            failedPath = airbornePath;
-            failedPathUntil = now + 15f;
-            ReleasePath(now);
-            walking = false;
-            Input = Vector3.zero;
-        }
+        failedPath = airbornePath;
+        failedPathUntil = now + 15f;
+        if (learnedPath == airbornePath) ReleasePath(now, stalled: true);
         airbornePath = null;
     }
 
@@ -188,11 +262,19 @@ internal sealed partial class Agent
 
     private bool ReleasePath(float now, bool stalled = false)
     {
-        bool returnStairs = learnedPath?.Room == RoomName.EzGateA && pathDirection < 0;
-        if (stalled) { failedPath = learnedPath; failedPathUntil = now + (returnStairs ? 1f : 15f); }
+        Journal?.Emit("npc.demonstration", new
+        {
+            action = stalled ? "stalled" : "complete", room = learnedArea?.Room.Name.ToString(), pathNode, pathDirection
+        }, Player.Position);
+        bool retryStairs = learnedPath is { OneWay: false, Room: RoomName.EzGateA or RoomName.EzGateB };
+        if (stalled || learnedPath?.Room == RoomName.Outside)
+        {
+            failedPath = learnedPath;
+            failedPathUntil = now + (retryStairs ? 1.5f : 15f);
+        }
         learnedPath = null;
         vaultUntil = 0;
-        nextLearnedPath = now + (stalled && returnStairs ? 1f : 2.5f);
+        nextLearnedPath = now + (stalled && retryStairs ? 1.5f : 2.5f);
         corner = cornerCount = 0;
         footpath.Reset();
         return false;

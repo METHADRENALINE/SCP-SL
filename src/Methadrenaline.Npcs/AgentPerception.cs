@@ -52,6 +52,7 @@ internal sealed partial class Agent
         travelled.Clear();
         learnedZones.Clear();
         surfaceVisits.Clear();
+        streetOptions.Clear();
         surfaceLandings.Clear();
         outdoorDoors.Clear();
         knownEvacuation = null;
@@ -166,6 +167,24 @@ internal sealed partial class Agent
         if (Flat(Player.Position - edge.Entrance).sqrMagnitude <= 9f) InspectThresholds(now, edge);
     }
 
+    private bool SeesDoorway(DoorVariant? door, Vector3 position)
+    {
+        var eye = Player.Camera;
+        var center = position + Vector3.up * 1.28f;
+        if (Visible(center)) return true;
+        if (door == null || (center - eye.position).sqrMagnitude > 144f) return false;
+        Vector3 side = door.transform.right * .58f;
+        return Visible(center - side) || Visible(center + side) || Visible(position + Vector3.up * .48f);
+
+        bool Visible(Vector3 point)
+        {
+            if (!InView(point - eye.position)) return false;
+            if (!Physics.Linecast(eye.position, point, out var hit, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore))
+                return true;
+            return door != null && hit.collider.GetComponentInParent<DoorVariant>() == door;
+        }
+    }
+
     private void InspectThresholds(float now, FacilityMap.Passage? approach = null)
     {
         if (area == null || ridingLift || area.Room.Name == RoomName.Pocket || SightRange() <= 0) return;
@@ -176,16 +195,18 @@ internal sealed partial class Agent
             var offset = edge.Entrance - Player.Position;
             float square = Flat(offset).sqrMagnitude;
             if (square > 9f && noticed.Contains(edge) || offset.sqrMagnitude > 26f * 26f) continue;
-            var center = edge.Entrance + Vector3.up * 1.36f;
-            float facing = Vector3.Dot(eye.forward, (center - eye.position).normalized);
-            if (facing < .46f || !CanInspect(edge.Across(-.38f) + Vector3.up * 1.36f, 27)) continue;
-            noticed.Add(edge);
+            if (!SeesDoorway(edge.Door, edge.Entrance) &&
+                !CanInspect(edge.Across(-.38f) + Vector3.up * 1.36f, 27)) continue;
+            if (noticed.Add(edge) && travel != null && travel != edge && !approachLocked && !crossing &&
+                IsRecentReverse(travel, now) && !IsRecentReverse(edge, now))
+                travel = null;
             if (edge.Lift != null)
             {
                 if (area.Room.Zone == FacilityZone.Surface) surfaceLandings.Add(edge);
                 continue;
             }
             if (square > 9f || Mathf.Abs(offset.y) >= 2.3f) continue;
+            float facing = Vector3.Dot(eye.forward, (edge.Entrance + Vector3.up * 1.36f - eye.position).normalized);
             var door = edge.Door;
             bool open = door == null || DoorIsBroken(door) || door.GetExactState() >= .78f;
             bool glass = false;
@@ -216,15 +237,19 @@ internal sealed partial class Agent
             if (edge.To.Room.Name == RoomName.Lcz914) observed914 = edge.To;
             foreach (var back in edge.To.Exits)
                 if (back.To == area && back.Door == door && back.Opening == edge.Opening) identified.Add(back);
+            bool gate = edge.To.Room.Name is RoomName.EzGateA or RoomName.EzGateB;
+            bool bypassGate = gate && Soldier && Intent == Intent.Patrol && travelZone == FacilityZone.HeavyContainment &&
+                !returnToPanel && now >= waveUntil && random.NextDouble() > .22f * profile.Curiosity;
             if (edge != passage || crossing || evacuating || departure != null || visibleEnemy != null || now < forgetAt ||
                 Intent is not (Intent.Search or Intent.Explore or Intent.Patrol or Intent.Escape) ||
                 edge.To.Room.Shape != RoomShape.Endroom || edge.To.Room.Zone != area.Room.Zone ||
-                LeadsToZone(edge.To.Room.Name, travelZone) || edge.To.Room.Name is RoomName.EzGateA or RoomName.EzGateB ||
+                LeadsToZone(edge.To.Room.Name, travelZone) || gate && !bypassGate ||
                 Vector3.Dot(Flat(offset), (edge.Across(1f) - edge.Entrance).normalized) < .9f ||
                 InterestIn(edge, now) >= -2f) continue;
             foreach (var alternative in area.Exits)
             {
-                if (alternative == edge || !KnowsEntrance(alternative) || float.IsPositiveInfinity(Passable(alternative))) continue;
+                if (alternative == edge || !KnowsEntrance(alternative) || !bypassGate && IsRecentReverse(alternative, now) ||
+                    float.IsPositiveInfinity(Passable(alternative))) continue;
                 avoid[edge] = now + profile.Range(8f, 22f);
                 Journal?.Emit("npc.skip", new { reason = "dead_end", from = area.Index, to = edge.To.Index, seconds = avoid[edge] - now }, edge.Entrance);
                 travel = null;

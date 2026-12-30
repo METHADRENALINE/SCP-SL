@@ -5,6 +5,7 @@ using HarmonyLib;
 using CustomPlayerEffects;
 using InventorySystem;
 using Interactables.Interobjects;
+using Interactables.Interobjects.DoorButtons;
 using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Items;
 using InventorySystem.Items.Firearms.Modules;
@@ -172,8 +173,8 @@ internal sealed partial class Agent
         }
         Set(Intent.Objective, null, aim: panel.transform.position);
         if (!Equip(gun, now)) return true;
-        if (bench.Status == WorkstationController.WorkstationStatus.Offline && now >= useAfter)
-        { bench.Interact(Player); useAfter = now + 1f; }
+        if (bench.Status == WorkstationController.WorkstationStatus.Offline && now >= useAfter && PressControl(panel))
+            useAfter = now + 1f;
         if (bench.Status != WorkstationController.WorkstationStatus.Online) return true;
         var options = gun.Attachments.Where(a => !a.IsEnabled && a.Name is AttachmentName.Foregrip or
             AttachmentName.MuzzleBrake or AttachmentName.DotSight or AttachmentName.HoloSight or
@@ -259,41 +260,43 @@ internal sealed partial class Agent
     private bool TryOpen(DoorVariant door, float now)
     {
         if (door.TargetState || DoorIsBroken(door) || CanPhaseDoor(door)) return true;
+        if (Player.Role == RoleTypeId.Scp106) return false;
         if (YieldAirlock(door, now)) return true;
         if (HasBlockingLock(door)) return false;
         door = Service.Map.ReaderFor(door);
         if (door is Interactables.Interobjects.CheckpointDoor panel && (panel.CurSequence != 0 || panel.TargetState)) return true;
         if (HasBlockingLock(door)) return false;
-        byte id = 0;
-        if (InteractableCollider.AllInstances.TryGetValue(door, out var controls) && controls.Count > 0)
+        if (!InteractableCollider.AllInstances.TryGetValue(door, out var controls)) return false;
+        bool wantButton = PreferButton(door, now);
+        InteractableCollider? chosen = null;
+        Vector3 aim = default;
+        float distance = float.PositiveInfinity;
+        for (int pass = 0; pass < 2 && chosen == null; pass++)
         {
-            float distance = float.PositiveInfinity;
-            foreach (var entry in controls)
+            bool chooseButton = pass == 0 ? wantButton : !wantButton;
+            foreach (var control in controls.Values)
             {
-                if (!CanReach(entry.Value)) continue;
-                float square = (entry.Value.transform.position - Player.Camera.position).sqrMagnitude;
-                if (square < distance) (id, distance) = (entry.Key, square);
-            }
-            if (float.IsPositiveInfinity(distance)) return false;
-            if (panelLook.HasValue && !Cries.Careful && !Cries.Fleeing(now))
-            {
-                panelLook = controls[id].transform.position;
-                if (Vector3.Dot(Player.Camera.forward, (panelLook.Value - Player.Camera.position).normalized) < .7f) return true;
+                if ((control is ButtonVariant) != chooseButton || !AimAtControl(control, out var point)) continue;
+                float square = (point - Player.Camera.position).sqrMagnitude;
+                if (square < distance) (chosen, distance, aim) = (control, square, point);
             }
         }
-        else if ((door.transform.position - Player.Position).sqrMagnitude > 6.25f ||
-            !ClearLine(Player.Camera.position, door.transform.position + Vector3.up)) return false;
+        if (chosen == null) return false;
         var permissions = door.PermissionsPolicy;
         if (permissions.RequiredPermissions != 0 && Player.IsHuman &&
             (Player.IsDisarmed || !RoundParticipants.CanPickLock(Player, door)))
         {
             var card = CardFor(permissions, door);
-            if (card == null || !Equip(card, now)) return false;
+            if (card == null) return false;
+            nextMapEquip = Mathf.Max(nextMapEquip, now + 3f);
+            if (!Equip(card, now)) return Player.CurrentItem == card;
         }
-        door.ServerInteract(Player.ReferenceHub, id);
+        if (!PressControl(chosen, aim)) return true;
+        useAfter = now + .35f;
         Journal?.Emit("npc.door", new
         {
-            id = door.netId, opened = door.TargetState, button = id, access = permissions.RequiredPermissions.ToString(),
+            id = door.netId, opened = door.TargetState, button = chosen.ColliderId, surface = chosen is ButtonVariant ? "panel" : "leaf",
+            access = permissions.RequiredPermissions.ToString(),
             held = Player.CurrentItem?.Type.ToString()
         }, door.transform.position);
         if (door.TargetState)
@@ -376,6 +379,8 @@ internal sealed partial class Agent
                 if (square > (accessCard ? 38f * 38f : 16f * 16f) ||
                     accessCard && Mathf.Abs(pickup.Position.y - Player.Position.y) > 4f) continue;
                 if (!SeesPickup(pickup)) continue;
+                if (square > 5.2f && area.Exits.Exists(edge => edge.Lift != null &&
+                    edge.Lift.WorldspaceBounds.Contains(pickup.Position + Vector3.up * .25f))) continue;
                 RememberLoot(pickup, now);
                 if (pickup.IsInUse || pickup.IsLocked || !Service.Refinement.AllowsLoot(this, pickup)) continue;
                 float value = LootScore(pickup, needAccess) - Mathf.Sqrt(square) * .63f;
@@ -537,7 +542,7 @@ internal sealed partial class Agent
                     if (card == null) { storage = null; return false; }
                     if (!Equip(card, now)) return true;
                 }
-                target.Locker.Base.ServerInteract(Player.ReferenceHub, target.Id);
+                if (!PressControl(latch)) return true;
                 useAfter = now + .7f;
             }
             if (target.IsOpen)
@@ -580,7 +585,10 @@ internal sealed partial class Agent
         }
         if (Player.IsSCP)
         {
-            bool rangedAbility = Player.Role is RoleTypeId.Scp096 or RoleTypeId.Scp173 && range < 11f;
+            if (Player.RoleBase is Scp3114Role skeleton && (!skeleton.SkeletonIdle ||
+                !skeleton.SubroutineModule.TryGetSubroutine<Scp3114Slap>(out var slap) || !slap.Cooldown.IsReady ||
+                skeleton.SubroutineModule.TryGetSubroutine<Scp3114Strangle>(out var grip) && grip.SyncTarget.HasValue)) return;
+            bool rangedAbility = Player.Role == RoleTypeId.Scp096 && range < 11f || ObservedStatue;
             if ((!rangedAbility && range >= 2.9f) || !Service.TryAttackSlot() || TryCombatAbility(target, range, now)) return;
             if (range < 2.9f && ScpStrike(target))
             {
@@ -601,7 +609,7 @@ internal sealed partial class Agent
         var gun = FindGun(range, LooksLikeScp(target), ordinary);
         if (gun == null || !Equip(gun, now) || Player.ReferenceHub.interCoordinator.AnyBlocker(BlockedInteraction.ItemPrimaryAction)) return;
         if (gun.Base.AnyModuleBusy() || gun.Base.TryGetModule<IReloaderModule>(out var reloader) && reloader.IsReloadingOrUnloading) return;
-        if (target != null && !CanSeeTarget(target) || !SafeToFire(target, range, gun.Type == ItemType.ParticleDisruptor)) return;
+        if (target != null && !CanSeeTarget(target) || !SafeToFire(target, range, gun.Type)) return;
         if (!Service.TryAttackSlot()) return;
         if (gun.Base.TryGetModule<DisruptorActionModule>(out var disruptor))
         {
@@ -764,7 +772,7 @@ internal sealed partial class Agent
             if (!ReadyToRelease(flash) && flash.ThrowStopwatch.IsRunning) return;
             if (flash.ItemTypeId == ItemType.GrenadeFlash && RoundParticipants.Mode == "hideandseek")
                 Release(flash, false, Player.Camera.position, Player.Camera.rotation, Vector3.zero);
-            else if (SafeGrenadeThrow()) Release(flash, true, Player.Camera.position, Player.Camera.rotation, Vector3.zero);
+            else if (SafeGrenadeThrow(flash.ItemTypeId)) Release(flash, true, Player.Camera.position, Player.Camera.rotation, Vector3.zero);
             else CancelThrow(flash);
         }
         grenadePrimed = false;

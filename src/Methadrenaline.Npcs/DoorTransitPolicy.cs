@@ -34,11 +34,31 @@ internal sealed class DoorTransitPolicy<T> where T : class
 
 internal static class TransitRules
 {
+    internal static float SearchExtension(float repeatCost) => Math.Min(7f, Math.Max(0f, (repeatCost - 14f) * .5f));
+
+    internal static bool LeaveLight(double remaining, bool knowsDeadline, float caution, float intelligence) =>
+        knowsDeadline && remaining <= 75f + 32f * caution + 25f * intelligence;
+
+    internal static bool InsideCell(float depth, float sideSquared, float height) =>
+        depth is >= .15f and <= 4.7f && sideSquared <= 3.1f && Math.Abs(height) <= 1.8f;
+
+    internal static bool OnSightline(float ahead, float limit, float sideSquared, float height) =>
+        ahead > 0f && ahead < limit && sideSquared <= 1.44f && Math.Abs(height) <= 2.3f;
+
+    internal static float RetreatDelay(float caution, float boldness, float repeatCost, float variation) =>
+        7f + 6f * caution - 2f * boldness + Math.Min(14f, repeatCost * .4f) + 4f * variation;
+
     internal static bool ContinueCrossing(float depth, bool opened, float aperture, bool bypass) =>
         depth >= .55f || bypass || opened && aperture >= .78f;
 
+    internal static bool ClearedDoor(float depth, bool crossing, float remaining) =>
+        depth >= 1.65f || crossing && remaining <= 4f && depth >= .85f;
+
     internal static bool WaitAtAirlock(float now, float cycleUntil, float aperture) =>
         aperture > .02f || now < cycleUntil;
+
+    internal static bool DriftingIntoLift(float depth, float sideSquared, float forward) =>
+        forward > 0f && depth is >= -1.15f and < .75f && sideSquared < 2.25f;
 
     internal static float ReturnChance(float instinct, float boldness, float risk, bool inDanger)
     {

@@ -13,6 +13,7 @@ using PlayerRoles.FirstPersonControl;
 using SwiftArcadeMode.Features;
 using SwiftArcadeMode.Features.Humans.Perks;
 using SwiftArcadeMode.Features.Scoring;
+using SwiftArcadeMode.Features.SCPs.Upgrades.Content.SCP173.Scouter;
 using SwiftArcadeMode.Utils.Effects;
 using UnityEngine;
 using ArcadeCore = SwiftArcadeMode.Core;
@@ -118,7 +119,7 @@ internal static class PerkRoomSpawnPatch
         if (room.Zone == FacilityZone.Surface)
         {
             SpawnSurfacePerks(room, perk);
-            return null; // Both outdoor pickups have already received the throw.
+            return null;
         }
         return SpawnPosition(room) is { } position ? PerkSpawner.SpawnPerk(perk, position) : null;
     }
@@ -139,7 +140,6 @@ internal static class PerkRoomSpawnPatch
 
     private static void SpawnAndThrow(PerkAttribute perk, Vector3 position)
     {
-        // SwiftArcade applies this force inline after spawning an ordinary room pickup.
         var body = PerkSpawner.SpawnPerk(perk, position)?.Rigidbody;
         if (body != null) body.AddForce(UnityEngine.Random.insideUnitSphere * 3f);
     }
@@ -149,7 +149,6 @@ internal static class PerkRoomSpawnPatch
         if (room.Zone == FacilityZone.Surface) return SurfaceDropPosition(room, room.Position);
         if (room.Name is RoomName.HczWaysideIncinerator or RoomName.EzGateB or RoomName.EzCollapsedTunnel or RoomName.Lcz330)
             return EntranceSpawnPosition(room);
-        // The chamber door and the pipe corridor's tarp both cross their room origins.
         if (room.Name == RoomName.Hcz096)
             return room.Base.transform.TransformPoint(new Vector3(-4.2f, 0.4f, 0f));
         if (room.Base.name.StartsWith("HCZ_Straight_PipeRoom", StringComparison.Ordinal))
@@ -159,7 +158,6 @@ internal static class PerkRoomSpawnPatch
 
     internal static Vector3? SurfaceExitSpawnPosition(Room room)
     {
-        // The pavement just past the MTF spawn on the way toward the escape route.
         var position = room.Base.transform.TransformPoint(new Vector3(135.26f, -5.27f, -34.01f));
         return SurfaceDropPosition(room, position);
     }
@@ -187,7 +185,6 @@ internal static class PerkRoomSpawnPatch
                 var point = entrance + inward * distance;
                 if (!TryClearFloor(room, point, out var floor)) continue;
 
-                // Check the approach and both sides of the coin for a continuous level surface.
                 if (LevelFloor(point - inward * .35f, floor.y) && LevelFloor(point + across, floor.y) &&
                     LevelFloor(point - across, floor.y))
                     return floor + Vector3.up * .4f;
@@ -217,6 +214,13 @@ internal static class PerkRoomSpawnPatch
 internal static class GuardArcadeTimersPatch
 {
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, FieldInfo[]> ActionFields = new();
+    private static readonly AccessTools.FieldRef<TacticalRetreat, TantrumHazard> LatestTantrum =
+        AccessTools.FieldRefAccess<TacticalRetreat, TantrumHazard>("latestTantrum");
+
+    private static bool CanInvoke(Action action) => action.Target is not TacticalRetreat retreat ||
+        retreat.Player is { IsDestroyed: false, IsAlive: true, Role: PlayerRoles.RoleTypeId.Scp173 } &&
+        LatestTantrum(retreat) is { IsDestroyed: false, IsActive: true };
+
     private static void Prefix(ref IEnumerator<float> coroutine)
     {
         var controller = ArcadeGate.Controller;
@@ -232,7 +236,9 @@ internal static class GuardArcadeTimersPatch
             foreach (Action handler in handlers)
             {
                 Action original = handler;
-                guarded += original.Method.Module.Assembly == typeof(ArcadeCore).Assembly ? new Action(() => { if (controller.IsCurrent(epoch)) original(); }) : original;
+                guarded += original.Method.Module.Assembly == typeof(ArcadeCore).Assembly
+                    ? new Action(() => { if (controller.IsCurrent(epoch) && CanInvoke(original)) original(); })
+                    : original;
             }
             field.SetValue(coroutine, guarded);
         }

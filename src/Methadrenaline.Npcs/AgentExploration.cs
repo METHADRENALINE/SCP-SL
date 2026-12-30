@@ -4,6 +4,7 @@ using LabApi.Features.Wrappers;
 using MapGeneration;
 using Methadrenaline.Server;
 using PlayerRoles;
+using PlayerRoles.FirstPersonControl;
 using UnityEngine;
 
 namespace Methadrenaline.Npcs;
@@ -23,6 +24,16 @@ internal sealed partial class Agent
     private readonly HashSet<Generator> seenGenerators = new();
     private readonly Dictionary<FacilityMap.Area, float> lastSweep = new();
     private Vector3? searchCorner;
+    private readonly Vector3[] surveyTrail = new Vector3[10];
+    private readonly DoorTransitPolicy<DoorVariant> surveyedDoors = new();
+    private DoorVariant? surveyDoor;
+    private int surveySteps;
+    private Vector3? surveyGoal;
+    private float descendingUntil, nextStairScan, stairProgressAt;
+    private Vector3 stairPosition, stairHeading;
+    private bool knowsServerStairs;
+    private float climbingUntil, retryClimb;
+    private float surveyUntil, surveyBlockedAt, surveyDoorGap;
     private KeycardItem? carriedMap;
     private readonly Dictionary<ushort, bool> mapInterest = new();
     private bool alternateGate, tunesWeapons, jumpsRailings, closesGates;
@@ -56,6 +67,13 @@ internal sealed partial class Agent
         inspectLanding = null;
         inspectLandingUntil = 0;
         searchCorner = null;
+        surveyedDoors.Reset();
+        surveyDoor = null;
+        surveyGoal = null;
+        surveySteps = 0;
+        knowsServerStairs = false;
+        climbingUntil = retryClimb = 0;
+        surveyBlockedAt = surveyDoorGap = 0;
         surfaceUntil = surfaceScan = nextEscapeScan = 0;
         surfaceStep = null;
         routes.Clear();
@@ -76,7 +94,30 @@ internal sealed partial class Agent
     {
         Journal?.Enter(here, previous);
         visited[here] = now;
-        scanUntil = now + profile.Range(1.1f, 2.15f);
+        scanUntil = now + (here.Room.Name switch
+        {
+            RoomName.LczCheckpointA or RoomName.LczCheckpointB when Player.IsHuman && !evacuating &&
+                !Carries(DoorPermissionFlags.Checkpoints) => profile.Range(1.7f, 3f),
+            RoomName.LczCheckpointA or RoomName.LczCheckpointB or RoomName.HczCheckpointA or RoomName.HczCheckpointB or
+            RoomName.HczCheckpointToEntranceZone or RoomName.EzGateA or RoomName.EzGateB or
+                RoomName.HczRampTunnel => profile.Range(9f, 12f),
+            _ => profile.Range(4f, 6f)
+        });
+        nextGlance = 0;
+        descendingUntil = nextStairScan = stairProgressAt = 0;
+        if (here.Room.Name != RoomName.HczServers || previous == null || previous.Room != here.Room || ridingLift)
+        {
+            knowsServerStairs = false;
+            climbingUntil = retryClimb = 0;
+        }
+        else if (here.Center.y < previous.Center.y &&
+            here.Room.transform.InverseTransformPoint(Player.Position).z < -4.5f)
+            knowsServerStairs = true;
+        stairHeading = Vector3.zero;
+        surveyDoor = null;
+        surveyGoal = null;
+        surveySteps = 0;
+        surveyBlockedAt = surveyDoorGap = 0;
         bool insideCheckpoint = here.Room.Name == RoomName.HczCheckpointToEntranceZone;
         if (insideCheckpoint && previous?.Room.Name != here.Room.Name)
             checkpointDestination = travelZone != previous?.Room.Zone && travel?.To == here ? travelZone : roamingZone;
@@ -97,8 +138,17 @@ internal sealed partial class Agent
                 if (used.Lift == null) RememberPassage(used, now);
                 travelled.Add(used);
                 foreach (var back in here.Exits)
-                    if (back.To == previous && (used.Lift != null ? used.Lift == back.Lift : used.Door == back.Door))
-                        travelled.Add(back);
+                {
+                    if (back.To != previous || (used.Lift != null ? used.Lift != back.Lift : used.Door != back.Door)) continue;
+                    travelled.Add(back);
+                    if (Intent == Intent.Retreat && !evacuating && here.Room.Shape != RoomShape.Endroom)
+                    {
+                        float caution = TransitRules.RetreatDelay(profile.SelfPreservation, profile.Boldness,
+                            recentDoors.RepeatCost(back, now), profile.Range(0, 1));
+                        avoid.TryGetValue(back, out float blockedUntil);
+                        avoid[back] = Mathf.Max(blockedUntil, now + caution);
+                    }
+                }
             }
         }
         if (storage != null && !here.Storage.Contains(storage)) storage = null;
@@ -210,7 +260,8 @@ internal sealed partial class Agent
 
     private bool SweepForSupplies(float now)
     {
-        if (area == null || Player.IsDisarmed) return false;
+        if (area == null || Player.IsDisarmed ||
+            area.Room.Name is RoomName.LczClassDSpawn or RoomName.HczCheckpointToEntranceZone or RoomName.LczAirlock) return false;
         if (searchCorner is { } cornerGoal)
         {
             if (now < searchDeadline && !RecentlyFailed(cornerGoal, now) && (cornerGoal - Player.Position).sqrMagnitude > 2.6f)
@@ -286,6 +337,8 @@ internal sealed partial class Agent
     private bool Advance(float now, FacilityZone desiredZone, Intent intent, bool run)
     {
         if (area == null) return false;
+        if (climbingUntil > 0 && area.Room.Name == RoomName.HczServers &&
+            !approachLocked && !crossing && !ridingLift && ClimbServerStairs(now, intent, run)) return true;
         if (travel?.From == area)
         {
             float remaining = Vector3.Distance(Player.Position, travel.Entrance);
@@ -304,15 +357,348 @@ internal sealed partial class Agent
             travelLimit = now + 90f;
             travelUntil = now + (travel?.Lift != null ? 48f : 10f);
         }
-        if (now < scanUntil && !evacuating && !approachLocked && !crossing &&
-            (travel == null || IsRecentReverse(travel, now)) && area.Room.Shape != RoomShape.Endroom)
+        if (!approachLocked && !crossing && !ridingLift && area.Room.Zone != FacilityZone.Surface &&
+            (travel == null || SurveyBeforeReturning(travel, now, desiredZone)))
         {
             travel = null;
-            LookAround(now);
+            SurveyRoom(now, intent, run);
             return true;
         }
+        surveyDoor = null;
+        surveyGoal = null;
         if (travel == null) return false;
         return FollowPassage(travel, now, intent, run);
+    }
+
+    private bool SurveyBeforeReturning(FacilityMap.Passage edge, float now, FacilityZone desiredZone)
+    {
+        if (!IsRecentReverse(edge, now) || evacuating && KnowsPassage(edge) && edge.To.Room.Zone == desiredZone)
+            return false;
+        if (edge.From.Room.Shape == RoomShape.Endroom && !LeadsToZone(edge.From.Room.Name, desiredZone))
+            return false;
+        float extra = edge.Lift != null || evacuating ? 0f : TransitRules.SearchExtension(recentDoors.RepeatCost(edge, now));
+        return now < scanUntil + extra || surveyGoal is { } point && now < surveyUntil &&
+            (point - Player.Position).sqrMagnitude > 2.1f;
+    }
+
+    private void SurveyRoom(float now, Intent intent, bool run)
+    {
+        var position = Player.Position;
+        if (area!.Room.Name == RoomName.HczServers && !approachLocked && !crossing && !ridingLift &&
+            ClimbServerStairs(now, intent, run)) return;
+        if (surveyDoor is { } used && surveyGoal is { } through && (position - through).sqrMagnitude <= 2.1f)
+        {
+            surveyedDoors.Record(used, now);
+            surveyDoor = null;
+        }
+        if (now < descendingUntil && position.y - area!.Center.y <= 1.65f) descendingUntil = 0;
+        if (area!.Room.Name == RoomName.Lcz173 && position.y - area.Center.y > 1.65f &&
+            now >= nextStairScan && SightRange() > 0f)
+        {
+            nextStairScan = now + (now < descendingUntil ? .14f : .35f);
+            if (stairProgressAt == 0 || (position - stairPosition).sqrMagnitude > .64f)
+            {
+                stairPosition = position;
+                stairProgressAt = now;
+            }
+            else if (now - stairProgressAt > 3f && now < descendingUntil && surveyGoal is { } stalled)
+            {
+                ForgetGoal(stalled, now, "stair_landing");
+                surveyGoal = null;
+                stairProgressAt = now;
+            }
+            if ((VisibleDescent(position, now) ?? VisibleStairTurn(position, now)) is { } stair)
+            {
+                if (passage != null) RefreshRoute();
+                surveyDoor = null;
+                surveyGoal = stair;
+                surveyDoorGap = 0;
+                surveyUntil = now + 2.5f;
+                stairHeading = Flat(stair - position).normalized;
+                descendingUntil = now + 9f;
+                nextGlance = 0;
+                leaveAfter = Mathf.Max(leaveAfter, surveyUntil);
+                Set(intent, stair, run, aim: stair + Vector3.up * .55f);
+                return;
+            }
+        }
+        if (area.Room.Name is RoomName.Hcz049 or RoomName.Hcz106 && RecallLocalRoute(position, now) is { } landmark)
+        {
+            if (passage != null) RefreshRoute();
+            surveyDoor = null;
+            surveyGoal = landmark;
+            surveyDoorGap = 0;
+            surveyUntil = now + 2f;
+            leaveAfter = Mathf.Max(leaveAfter, surveyUntil);
+            Set(intent, landmark, run);
+            return;
+        }
+        Vector3? continuing = null;
+        if (surveyGoal is { } goal && now < surveyUntil && !RecentlyFailed(goal, now) &&
+            (goal - position).sqrMagnitude > (now < descendingUntil ? .36f : 2.1f))
+        {
+            float gap = Vector3.Distance(position, goal);
+            if (gap + .6f < surveyDoorGap)
+            {
+                surveyDoorGap = gap;
+                surveyUntil = Mathf.Max(surveyUntil, now + 4f);
+                leaveAfter = Mathf.Max(leaveAfter, surveyUntil);
+            }
+            if (surveyDoorGap > 0 || area.Room.Name != RoomName.Hcz049)
+            {
+                Set(intent, goal, run, aim: now < descendingUntil ? goal + Vector3.up * .55f : null);
+                return;
+            }
+            continuing = goal;
+        }
+
+        if (!continuing.HasValue && surveyGoal is { } previous) Remember(previous);
+        surveyDoor = null;
+        surveyGoal = null;
+        surveyDoorGap = 0;
+        if (passage != null) RefreshRoute();
+        if (SightRange() <= 0f) { LookAround(now); return; }
+        if (!continuing.HasValue) Remember(position);
+        var eye = Player.Camera;
+        var forward = Flat(eye.forward).normalized;
+        float best = float.NegativeInfinity, actionTime = 0f;
+        if (area.Room.Name == RoomName.HczRampTunnel)
+        {
+            var frame = area.Room.transform;
+            Vector3 foot = frame.TransformPoint(RampTunnelRoute.StairFoot);
+            Vector3 landing = frame.TransformPoint(RampTunnelRoute.StairLanding);
+            Vector3 top = frame.TransformPoint(RampTunnelRoute.RampTop);
+            float interest = 7f + 3f * profile.Curiosity;
+            if (CanInspect(top + Vector3.up, 13f)) Consider(top, interest);
+            if (position.y < landing.y + .5f)
+            {
+                if (CanInspect(landing + Vector3.up, 12f) ||
+                    CanInspect(Vector3.Lerp(foot, landing, .45f) + Vector3.up, 9f))
+                    Consider(landing, interest + 2f, 2f);
+                else if (CanInspect(foot + Vector3.up, 9f)) Consider(foot, interest);
+            }
+        }
+        foreach (var door in area.InternalDoors)
+        {
+            if (area.Room.Name == RoomName.LczClassDSpawn) break;
+            if (!door || !SeesDoorway(door, door.transform.position)) continue;
+            bool closed = !door.TargetState && !DoorIsBroken(door);
+            if (closed && !CanPhaseDoor(door) && !CanForceDoor(door))
+            {
+                var reader = Service.Map.ReaderFor(door);
+                if (HasBlockingLock(door) || HasBlockingLock(reader) ||
+                    !CanBreach(door) && !HasAccess(reader.PermissionsPolicy, reader)) continue;
+            }
+            var center = door.transform.position;
+            var direction = Flat(door.transform.forward).normalized;
+            if (Vector3.Dot(position - center, direction) > 0) direction = -direction;
+            bool checkpoint = Service.Map.ReaderFor(door) is Interactables.Interobjects.CheckpointDoor;
+            float interest = checkpoint || area.Room.Name == RoomName.Hcz049 ? 10f : closed ? 4f : 2f;
+            if (!evacuating && !checkpoint) interest -= surveyedDoors.RepeatCost(door, now);
+            Consider(center + direction * 1.8f, interest, closed && checkpoint ? 5f : 2f, door);
+        }
+        if (continuing.HasValue && !surveyGoal.HasValue)
+        {
+            surveyGoal = continuing;
+            Set(intent, continuing, run);
+            return;
+        }
+        foreach (var spot in Service.Map.Places(area))
+            if (Mathf.Abs(position.y - spot.y) <= 3f && CanInspect(spot + Vector3.up, 16f)) Consider(spot, 0f);
+
+        for (int step = -2; step <= 2; step++)
+        {
+            var direction = Quaternion.Euler(0, 29f * step, 0) * forward;
+            float distance = Physics.Raycast(eye.position, direction, out var hit, 7f,
+                FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) ? hit.distance - .68f : 7f;
+            for (; distance >= 1.8f; distance -= 1.65f)
+            {
+                if (!FacilityMap.StandingFloor(position + direction * distance, out var point) ||
+                    Service.Map.At(point + Vector3.up) != area || !CanInspect(point + Vector3.up, 8f)) continue;
+                Consider(point, 0f);
+                break;
+            }
+        }
+        if (surveyGoal is not { } target)
+        {
+            if (surveyBlockedAt == 0) surveyBlockedAt = now;
+            else if (now - surveyBlockedAt > 2.5f) surveySteps = 0;
+            LookAround(now);
+            return;
+        }
+        surveyBlockedAt = 0;
+        float distanceToTarget = Vector3.Distance(position, target);
+        if (actionTime > 0) surveyDoorGap = distanceToTarget;
+        surveyUntil = now + 2.4f + distanceToTarget / 3f + actionTime;
+        leaveAfter = Mathf.Max(leaveAfter, surveyUntil);
+        Set(intent, target, run);
+
+        void Remember(Vector3 spot)
+        {
+            if (surveySteps > 0 && (surveyTrail[(surveySteps - 1) % surveyTrail.Length] - spot).sqrMagnitude < 2.25f) return;
+            surveyTrail[surveySteps++ % surveyTrail.Length] = spot;
+        }
+
+        void Consider(Vector3 point, float bonus, float interactionTime = 0f, DoorVariant? via = null)
+        {
+            if (now < descendingUntil)
+            {
+                point.y += .95f;
+                if (!ContinuesDescent(position, point)) return;
+            }
+            Vector3 offset = Flat(point - position);
+            if (offset.sqrMagnitude < 2.9f || RecentlyFailed(point, now)) return;
+            if (via == null && lastPassage is { Lift: null } entry && entry.To == area &&
+                now - lastPassageAt < 15f && recentDoors.RepeatCost(entry, now) > 14f)
+            {
+                var towardDoor = Flat(entry.Entrance - position);
+                bonus -= 4f * Vector3.Dot(offset.normalized, towardDoor.normalized);
+            }
+            float novelty = 36f;
+            for (int i = 0; i < surveySteps && i < surveyTrail.Length; i++)
+                novelty = Mathf.Min(novelty, (surveyTrail[i] - point).sqrMagnitude);
+            if (novelty < 3f) return;
+            float score = bonus + Mathf.Sqrt(novelty) + Vector3.Dot(offset.normalized, forward) * 2.6f +
+                Mathf.Min(8f, offset.magnitude) * .32f + profile.Range(0, 1.3f);
+            if (score <= best) return;
+            best = score;
+            surveyGoal = point;
+            surveyDoor = via;
+            actionTime = interactionTime;
+        }
+    }
+
+    private bool ClimbServerStairs(float now, Intent intent, bool run)
+    {
+        var frame = area!.Room.transform;
+        var position = Player.Position;
+        var local = frame.InverseTransformPoint(position);
+        if (local.y >= .7f)
+        {
+            climbingUntil = 0;
+            return false;
+        }
+        if (now < retryClimb || SightRange() <= 0f) return false;
+        float lane = profile.Bias * .13f;
+        var foot = frame.TransformPoint(new Vector3(.65f, -3.55f, -5.7f + lane));
+        if (climbingUntil == 0)
+        {
+            if (local.y > -2.25f) return false;
+            if (!knowsServerStairs)
+            {
+                var tread = foot - frame.right * 1.4f;
+                if (!CanInspect(tread, 10f) || !FacilityMap.Floor(tread, out var top) ||
+                    !FacilityMap.Floor(foot, out var bottom) || top.y - bottom.y < .35f) return false;
+                knowsServerStairs = true;
+            }
+            if (!evacuating && (now < scanUntil || area == inspectLanding && now < inspectLandingUntil) ||
+                RecentlyFailed(foot, now)) return false;
+            climbingUntil = now + 16f;
+            stairProgressAt = now;
+            stairPosition = position;
+        }
+        if (stairProgressAt == 0 || (position - stairPosition).sqrMagnitude > .64f)
+        {
+            stairPosition = position;
+            stairProgressAt = now;
+        }
+        if (now > climbingUntil || now - stairProgressAt > 3f)
+        {
+            climbingUntil = 0;
+            retryClimb = now + 9f;
+            return false;
+        }
+        var target = foot;
+        bool onSteps = local.z < -4.94f && local.x < 1.2f || local.x < -3.85f && local.y > -1.3f;
+        if (onSteps)
+        {
+            float x = -4.55f + lane;
+            bool turn = local.x <= x + .56f;
+            var landing = frame.TransformPoint(turn
+                ? new Vector3(x, local.y, -1.9f)
+                : new Vector3(x, local.y, -5.7f + lane));
+            var probe = Vector3.MoveTowards(position, landing, 1.24f);
+            if (!FacilityMap.Floor(probe, out var step, 2.2f)) return false;
+            target = step + Vector3.up * .95f;
+            if (target.y < position.y - .24f || !CanWalkDirect(position, target, false, null)) return false;
+        }
+        if (passage != null) RefreshRoute();
+        travel = null;
+        surveyDoor = null;
+        surveyGoal = null;
+        leaveAfter = Mathf.Max(leaveAfter, now + 1.5f);
+        Set(intent, target, run, aim: target + Vector3.up * .45f);
+        if (onSteps)
+        {
+            goalArea = area;
+            plannedGoal = target;
+            rescanRoute = now + .65f;
+        }
+        return true;
+    }
+
+    private bool ContinuesDescent(Vector3 from, Vector3 to) =>
+        to.y <= from.y + .09f && Vector3.Dot(Flat(to - from).normalized, stairHeading) > -.45f &&
+        CanWalkDirect(from, to, false, null);
+
+    private Vector3? VisibleStairTurn(Vector3 position, float now)
+    {
+        var frame = area!.Room.transform;
+        var lip = frame.TransformPoint(new Vector3(-6.75f, 12.1f, -.9f));
+        if (position.y < lip.y || !CanInspect(lip, 6f) || !FacilityMap.Floor(lip, out var tread, 2f)) return null;
+        var turn = lip - frame.forward * 1.28f + frame.right * profile.Bias * .09f;
+        if (Flat(turn - position).sqrMagnitude < .32f || !CanInspect(turn, 6f) ||
+            !FacilityMap.StandingFloor(turn, out var floor, 2f) || floor.y - tread.y < .1f) return null;
+        var stand = floor + Vector3.up * .95f;
+        return !RecentlyFailed(stand, now) && CanWalkDirect(position, stand, false, null) ? stand : null;
+    }
+
+    private Vector3? VisibleDescent(Vector3 position, float now)
+    {
+        var forward = Flat(Player.Camera.forward).normalized;
+        Vector3? best = null;
+        float bestScore = float.NegativeInfinity;
+        for (int step = -4; step <= 4; step++)
+        {
+            var direction = Quaternion.Euler(0, 16f * step, 0) * forward;
+            for (float reach = 1.05f; reach <= 5f; reach += .95f)
+            {
+                if (!FacilityMap.Floor(position + direction * reach, out var floor, 2.65f)) continue;
+                var point = floor + Vector3.up * .95f;
+                float drop = position.y - point.y;
+                if (drop < .16f) continue;
+                float score = drop + reach * .035f - Mathf.Abs(step) * .045f;
+                if (score <= bestScore || !CanInspect(point, 6f) || RecentlyFailed(point, now) ||
+                    !CanWalkDirect(position, point, false, null)) continue;
+                best = point;
+                bestScore = score;
+            }
+        }
+        return best;
+    }
+
+    private Vector3? RecallLocalRoute(Vector3 position, float now)
+    {
+        var frame = area!.Room.transform;
+        if (learnedArea == area && learnedPath != null && pathDirection > 0) return learnedDestination;
+        if (now < nextLearnedPath || SightRange() <= 0f) return null;
+        var local = frame.InverseTransformPoint(position);
+        foreach (var route in DemonstratedPath.All)
+        {
+            if (route.Room != area.Room.Name || route == failedPath && now < failedPathUntil) continue;
+            var path = route.Spine;
+            var end = path[path.Length - 1];
+            if ((local - end).sqrMagnitude < 9f || RecentlyFailed(frame.TransformPoint(end), now)) continue;
+            for (int i = 0; i < path.Length - 1; i++)
+            {
+                var delta = path[i] - local;
+                if (Mathf.Abs(delta.y) > .85f || delta.sqrMagnitude > (i == 0 ? 25f : 3.24f)) continue;
+                var node = frame.TransformPoint(path[i]);
+                if (delta.sqrMagnitude < 2.25f ? ClearLine(Player.Camera.position, node) : CanInspect(node, 5f))
+                    return frame.TransformPoint(end);
+            }
+        }
+        return null;
     }
 
     private bool FollowPassage(FacilityMap.Passage travel, float now, Intent intent, bool run)
@@ -344,6 +730,8 @@ internal sealed partial class Agent
         bool needsGate = civilian && !Carries(DoorPermissionFlags.ExitGates);
         bool needsCheckpoint = civilian && !Carries(DoorPermissionFlags.Checkpoints);
         bool wantsGun = civilian && seeksWeapon && FindGun() == null;
+        bool needsPass = !evacuating && (start.Room.Zone == FacilityZone.LightContainment && needsCheckpoint ||
+            start.Room.Zone == FacilityZone.Entrance && needsGate);
         FacilityMap.Passage? best = null;
         float highest = float.NegativeInfinity;
         bool bestIsQuickReturn = false;
@@ -357,9 +745,11 @@ internal sealed partial class Agent
             foreach (var exit in room.Exits)
             {
                 if (!KnowsEntrance(exit) || float.IsPositiveInfinity(Passable(exit))) continue;
+                if (civilian && intent == Intent.Escape && desiredZone != FacilityZone.LightContainment &&
+                    exit.Lift != null && LeadsToZone(room.Room.Name, FacilityZone.LightContainment)) continue;
                 var first = route.First ?? exit;
                 bool familiar = KnowsPassage(exit);
-                float score = travelled.Contains(exit) ? -6f : 7f;
+                float score = travelled.Contains(exit) ? -6f : 11f + 4f * profile.Curiosity;
                 int rank = 0;
                 if (familiar)
                 {
@@ -368,11 +758,14 @@ internal sealed partial class Agent
                     bool same = next.Room.Zone == start.Room.Zone;
                     bool desired = next.Room.Zone == desiredZone;
                     if (evacuating && !same && !desired) continue;
-                    if (!evacuating || same)
+                    if (same)
                     {
                         routes[next] = (first, route.Steps + 1);
                         roomsToSearch.Enqueue(next);
                     }
+                    if (civilian && intent == Intent.Escape && same && desiredZone != FacilityZone.LightContainment &&
+                        visited.ContainsKey(next) && LeadsToZone(next.Room.Name, FacilityZone.LightContainment))
+                        continue;
                     if (room == start && room.Room.Name == RoomName.HczCheckpointToEntranceZone &&
                         (checkpointDestination == next.Room.Zone || desired) &&
                         next.Room.Name != room.Room.Name && room.Room.Zone == next.Room.Zone)
@@ -380,7 +773,7 @@ internal sealed partial class Agent
                     if (!evacuating && visited.TryGetValue(next, out float last))
                     {
                         float absence = now - last;
-                        score += Mathf.Clamp(absence / 12f, 0f, 5f);
+                        score += Mathf.Clamp(absence / 8f - 3f, -3f, 5f);
                         if (first.Lift != null && first.To.Room == first.From.Room && absence < 65f) score -= 45f;
                         if (sawComputer && (knownGenerators.Contains(next) || next.Room.Name == RoomName.Hcz079) && absence > 15f) score += 16f;
                         if (absence > 18f && (needsCheckpoint && likesRefining && cards.Count > 0 && next == observed914 ||
@@ -389,11 +782,15 @@ internal sealed partial class Agent
                             score += 10f;
                     }
                     if (room == start || !travelled.Contains(exit)) score += InterestIn(exit, now);
-                    if (start.Room.Zone != desiredZone && desired && room.Room.Zone != desiredZone)
+                    if (start.Room.Zone != desiredZone && desired && (!needsPass || room == start))
                         score += evacuating ? 95f : 65f;
                     if (start.Room.Zone != desiredZone && same && LeadsToZone(next.Room.Name, desiredZone))
-                        score += evacuating ? 32f : 18f;
+                        score += evacuating ? 50f : needsPass ? visited.ContainsKey(next) ? -15f : 0f :
+                            intent == Intent.Escape ? 37f + profile.Intelligence * 9f : 25f;
                     if (start.Room.Zone == desiredZone && !same) score -= 45f;
+                    if (Soldier && intent == Intent.Patrol && desiredZone == FacilityZone.HeavyContainment &&
+                        now >= waveUntil && next.Room.Name is RoomName.EzGateA or RoomName.EzGateB)
+                        score -= 20f * (1f - .35f * profile.Curiosity);
                     if (!evacuating && Soldier && !returnToPanel && room.Room.Zone != FacilityZone.Surface &&
                         next.Room.Zone == FacilityZone.Surface) score -= 55f;
                     if (civilian && room.Room.Zone == FacilityZone.HeavyContainment && next.Room.Zone == FacilityZone.LightContainment)
@@ -404,9 +801,11 @@ internal sealed partial class Agent
                 {
                     bool sign = LeadsToZone(room.Room.Name, desiredZone);
                     if (exit.Lift != null && room.Room.Zone == FacilityZone.Surface && !surfaceLandings.Contains(exit)) continue;
-                    if (sign && (exit.Lift != null || room.Room.Name == RoomName.HczCheckpointToEntranceZone))
-                        score += start.Room.Zone != desiredZone ? 27f : -8f;
-                    if (evacuating) rank = sign ? 2 : 1;
+                    if (sign && room.Room.Name == RoomName.HczCheckpointToEntranceZone)
+                        score += room == start && checkpointDestination == start.Room.Zone ? 42f : 27f;
+                    if (sign && exit.Lift != null)
+                        score += needsPass && room != start ? -30f : start.Room.Zone != desiredZone ? 27f : -8f;
+                    if (evacuating) rank = sign ? exit.Lift != null ? 3 : 2 : 1;
                 }
                 if (exit.Lift != null && room.Room.Name is RoomName.HczWarhead or RoomName.Hcz049 &&
                     !evacuating && intent == Intent.Patrol && (room.Room.Name != RoomName.HczWarhead || !willArmWarhead || sawLever))
@@ -414,7 +813,7 @@ internal sealed partial class Agent
                 if (intent == Intent.Patrol && room == start && room.Room.Zone == FacilityZone.Surface && exit.Lift != null &&
                     IsAssignedGate(exit)) score += 42f;
                 if (IsRecentReverse(first, now)) score -= 25f;
-                score += profile.Range(0, 5f) - route.Steps * 3f - DoorLoopCost(first, now, intent);
+                score += profile.Range(0, 5f) - route.Steps * 1.65f - DoorLoopCost(first, now, intent);
                 if (room == start)
                     score -= Mathf.Min(14f, Vector3.Distance(Player.Position, exit.Entrance) * .16f);
                 bool quickReturn = !evacuating && first.Lift == null && now - lastPassageAt < 4f && IsRecentReverse(first, now);

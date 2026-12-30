@@ -16,6 +16,7 @@ internal sealed partial class Agent
     private bool ThinkRoundActions(float now, string mode)
     {
         if (!Player.IsHuman || Player.IsDisarmed) return false;
+        if (ContinueDefense(now)) return true;
         if (mode == "escort") return visibleEnemy == null && TryHeal(now);
         if (mode is not ("hideandseek" or "paravoz")) return false;
         if (actionLife != Player.LifeId)

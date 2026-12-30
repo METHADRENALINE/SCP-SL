@@ -21,8 +21,9 @@ internal sealed partial class Agent
     private void ResetEquipment()
     {
         favorites.Clear();
-        nextPreparation = nextReload = nextCabinAid = nextCharge = 0f;
-        preparing = fightingWith = 0;
+        nextPreparation = nextReload = nextCabinAid = nextCharge = nextModeItem = 0f;
+        preparing = fightingWith = defensiveItem = 0;
+        bladeTarget = null;
         swing = null;
         chargingClub = false;
     }
@@ -111,7 +112,8 @@ internal sealed partial class Agent
         }
         if (type is ItemType.MicroHID or ItemType.ParticleDisruptor or ItemType.Jailbird or ItemType.SCP1509)
         {
-            if (interest > .16f + .4f * profile.Curiosity + .35f * profile.Boldness + (seeksWeapon ? .15f : 0)) return 0;
+            float chance = .16f + .4f * profile.Curiosity + .35f * profile.Boldness + (seeksWeapon ? .15f : 0);
+            if ((type == ItemType.SCP1509 ? 1f - interest : interest) > chance) return 0;
             return 14f + profile.Boldness * 9f + (FindGun() == null ? 6f : 0f);
         }
         if (category == ItemCategory.Firearm || type == ItemType.GunSCP127)
@@ -137,11 +139,14 @@ internal sealed partial class Agent
             return RoundParticipants.BlackoutActive &&
                 !Player.Items.Any(i => i.Type is ItemType.Lantern or ItemType.Flashlight) ? 17f : 0f;
         if (type == ItemType.GrenadeHE && ActivePerk<Rocketeer>(Player) != null) return 18f;
+        if (type == ItemType.SCP268)
+            return interest < .7f - .4f * profile.SelfPreservation - .23f * profile.Curiosity ? 0f :
+                10f + profile.SelfPreservation * 8f + interest * 4f;
         if (interest > .23f + .55f * profile.Curiosity + .17f * profile.Boldness) return 0;
         return type switch
         {
             ItemType.SCP330 => ActivePerk<TrickOrTreater>(Player) != null ? 17f : 10f + profile.SelfPreservation * 6f,
-            ItemType.SCP268 or ItemType.AntiSCP207 => 10f + profile.SelfPreservation * 8f,
+            ItemType.AntiSCP207 => 10f + profile.SelfPreservation * 8f,
             ItemType.SCP207 or ItemType.Scp021J => 11f + profile.Boldness * 5f,
             ItemType.SCP1853 or ItemType.SCP1344 => FindGun() != null ? 14f : 6f,
             ItemType.SCP1507Tape when RoundParticipants.Mode is "plain" or "blackout" => 5f + profile.Curiosity * 6f,

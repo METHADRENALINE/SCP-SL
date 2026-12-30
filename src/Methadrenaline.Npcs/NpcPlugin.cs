@@ -321,7 +321,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         if (now >= nextTerritory)
         {
             nextTerritory = now + .5f;
-            LightZoneClosing = IsLightZoneClosing();
+            LightZoneRemaining = LightZoneSeconds();
             Map.RefreshLoot();
         }
         attackSlots = 4;
@@ -441,8 +441,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         order.Remove(agent);
         actors.Remove(agent.Player.ReferenceHub);
         scene.Remove(agent.Player);
-        RoundParticipants.Unregister(agent.Player);
-        if (destroy) ActorConnection.Remove(agent.Player);
+        ActorConnection.Remove(agent.Player, destroy);
     }
 
     internal void RecordMove() => RouteMoves++;
@@ -476,20 +475,21 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         return true;
     }
 
-    internal bool LightZoneClosing { get; private set; }
+    internal double LightZoneRemaining { get; private set; } = double.PositiveInfinity;
+    internal bool LightZoneClosing => LightZoneRemaining <= 60;
 
-    private static bool IsLightZoneClosing()
+    private static double LightZoneSeconds()
     {
         var controller = LightContainmentZoneDecontamination.DecontaminationController.Singleton;
         if (!controller || controller.DecontaminationOverride ==
-            LightContainmentZoneDecontamination.DecontaminationController.DecontaminationStatus.Disabled) return false;
+            LightContainmentZoneDecontamination.DecontaminationController.DecontaminationStatus.Disabled) return double.PositiveInfinity;
         if (controller.IsDecontaminating || controller.DecontaminationOverride ==
-            LightContainmentZoneDecontamination.DecontaminationController.DecontaminationStatus.Forced) return true;
-        if (controller.RoundStartTime <= 0 || controller.DecontaminationPhases == null) return false;
+            LightContainmentZoneDecontamination.DecontaminationController.DecontaminationStatus.Forced) return 0;
+        if (controller.RoundStartTime <= 0 || controller.DecontaminationPhases == null) return double.PositiveInfinity;
         foreach (var phase in controller.DecontaminationPhases)
             if (phase.Function == LightContainmentZoneDecontamination.DecontaminationController.DecontaminationPhase.PhaseFunction.Final)
-                return phase.TimeTrigger - LightContainmentZoneDecontamination.DecontaminationController.GetServerTime <= 60;
-        return false;
+                return phase.TimeTrigger - LightContainmentZoneDecontamination.DecontaminationController.GetServerTime;
+        return double.PositiveInfinity;
     }
 
     internal void HoldLift(ElevatorChamber lift, float now) => liftCalls[lift] = now + 5f;

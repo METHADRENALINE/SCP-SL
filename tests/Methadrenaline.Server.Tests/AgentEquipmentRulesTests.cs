@@ -68,4 +68,39 @@ public sealed class AgentEquipmentRulesTests
         Assert.True(ordinary < AgentEquipmentRules.GrenadeChance(.5f, .9f, false, false, true));
         Assert.InRange(AgentEquipmentRules.GrenadeChance(1f, 1f, false, true, true), .01f, .99f);
     }
+
+    [Fact]
+    public void ArmedFightersReserveTheBladeForIsolatedCloseTargets()
+    {
+        static float Chance(float meters, bool crowd = false, bool held = false) =>
+            AgentEquipmentRules.BladeChance(meters, crowd, true, true, held, 1f, .6f, .4f, .8f, .7f);
+        Assert.InRange(Chance(2f), .55f, .99f);
+        Assert.Equal(0f, Chance(2f, crowd: true, held: true));
+        Assert.Equal(0f, Chance(3.9f));
+        Assert.True(Chance(3.9f, held: true) > 0f);
+        Assert.Equal(0f, Chance(4.5f, held: true));
+    }
+
+    [Fact]
+    public void BladePreferenceDependsOnTheRevivalSignalAmmunitionAndRisk()
+    {
+        static float Chance(bool ready = false, bool loaded = true, float health = 1f, float preference = .5f) =>
+            AgentEquipmentRules.BladeChance(2.2f, false, ready, loaded, false, health, .55f, .7f, .6f, preference);
+        Assert.True(Chance(ready: true) > Chance());
+        Assert.True(Chance(loaded: false) > Chance());
+        Assert.True(Chance(health: .2f) < Chance());
+        Assert.True(Chance(preference: .9f) > Chance());
+    }
+
+    [Fact]
+    public void ConcealmentIsMoreLikelyWhenWoundedExposedOrOutnumbered()
+    {
+        static float Chance(float health = .7f, bool crowd = false, bool exposed = false, float caution = .4f) =>
+            AgentEquipmentRules.HatChance(health, crowd, exposed, caution, .5f);
+        Assert.True(Chance(.3f) > Chance());
+        Assert.True(Chance(crowd: true) > Chance());
+        Assert.True(Chance(exposed: true) > Chance());
+        Assert.True(Chance(caution: .9f) > Chance());
+        Assert.InRange(Chance(.2f, true, true, 1f), .75f, .99f);
+    }
 }
