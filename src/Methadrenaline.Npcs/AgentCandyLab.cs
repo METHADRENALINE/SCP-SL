@@ -18,19 +18,12 @@ internal sealed partial class Agent
         if (candyRoom == null)
         {
             var room = area;
-            if (room.Room.Name != RoomName.Lcz330)
-            {
-                var entrance = room.Exits.Find(edge => edge.To.Room.Name == RoomName.Lcz330);
-                if (entrance == null || float.IsPositiveInfinity(Passable(entrance)) ||
-                    !CanSeeControl(entrance.Across(-.5f) + Vector3.up)) return false;
-                room = entrance.To;
-            }
+            if (room.Room.Name != RoomName.Lcz330) return false;
             var door = room.CandyLabDoor;
-            if (!door || room.Exits.Count == 0) return false;
+            if (!door || room.Exits.Count == 0 || !CanSeeControl(door!.transform.position + Vector3.up)) return false;
             bool needsCard = !Carries(DoorPermissionFlags.Checkpoints);
             if ((!needsCard && (!seeksWeapon || FindGun() != null)) ||
-                !(HasAccess(door!.PermissionsPolicy, door) || area == room && (door.TargetState || DoorIsBroken(door)) &&
-                    CanSeeControl(door.transform.position + Vector3.up)))
+                !(HasAccess(door!.PermissionsPolicy, door) || door.TargetState || DoorIsBroken(door)))
             {
                 nextCandyVisit = now + 4f;
                 return false;
@@ -47,17 +40,8 @@ internal sealed partial class Agent
         }
 
         var lab = candyRoom.CandyLabDoor;
-        if (now >= candyDeadline || !lab ||
-            area != candyRoom && !area.Exits.Exists(edge => edge.To == candyRoom && !float.IsPositiveInfinity(Passable(edge))))
-            return FinishCandyVisit(now);
-
+        if (now >= candyDeadline || !lab || area != candyRoom) return FinishCandyVisit(now);
         leaveAfter = candyDeadline;
-        if (area != candyRoom)
-        {
-            var entrance = area.Exits.Find(edge => edge.To == candyRoom);
-            Set(Intent.Search, entrance.Across(2.4f), true);
-            return true;
-        }
         if (TryLoot(now, true) || TryLocker(now)) return true;
 
         Vector3 threshold = lab!.transform.position;

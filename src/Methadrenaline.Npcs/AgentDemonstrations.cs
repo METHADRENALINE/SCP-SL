@@ -52,8 +52,6 @@ internal sealed partial class Agent
                 if (Vector3.Distance(end, finish) + 2f >= Vector3.Distance(end, entry) || (local - finish).sqrMagnitude < 4f) continue;
                 if ((entry - local).sqrMagnitude > 25f || Mathf.Abs(local.y - entry.y) > 1.65f)
                 {
-                    // Rejoin a corridor after opening a door or passing another agent.
-                    // Gate A's upper balcony belongs to one lift only.
                     bool returningToBalcony = route.Room == RoomName.EzGateA && direction < 0;
                     if (route.Room == RoomName.EzGateA && !returningToBalcony || route.OneWay) continue;
                     float nearest = returningToBalcony ? 144f : 3.24f;
@@ -70,9 +68,14 @@ internal sealed partial class Agent
                 if ((end - finish).sqrMagnitude > 81f && route.Room != RoomName.Outside) continue;
                 if (route.Room == RoomName.EzGateA && !UsesDemonstratedLift(room, direction, exit, frame.TransformPoint(spine[0]), end, spine[0])) continue;
                 if (route.OneWay && (!jumpsRailings || Motor?.JumpController == null)) continue;
-                if (route.Glass && room.GateWindow is null && now >= room.WindowScanAfter)
-                    LocateGateWindow(room, now);
-                if (route.Glass && (room.GateWindow is null || room.GateWindow && !room.GateWindow.IsBroken && (Player.IsDisarmed || FindGun() == null))) continue;
+                if (route.Glass)
+                {
+                    var opening = frame.TransformPoint(new Vector3(0f, 1.43f, -2.73f));
+                    if (!CanInspect(opening + (Player.Camera.position - opening).normalized * .35f, 10f)) continue;
+                    if (room.GateWindow is null && now >= room.WindowScanAfter) LocateGateWindow(room, opening, now);
+                    if (room.GateWindow is null || room.GateWindow && !room.GateWindow.IsBroken &&
+                        (Player.IsDisarmed || FindGun() == null)) continue;
+                }
                 if (random.Next(++candidates) != 0) continue;
                 learnedPath = route;
                 pathNode = start;
@@ -98,7 +101,6 @@ internal sealed partial class Agent
         {
             if (now - progressTime > 5f || FindGun() == null || Player.IsDisarmed) return ReleasePath(now, stalled: true);
             if (HandleRouteGlass(room, room.GateWindow, now)) { waitingForGlass = true; return true; }
-            // Stay on the balcony until this exact pane breaks.
             if (distance < .45f) { waitingForGlass = true; return true; }
             jump = false;
         }
@@ -141,7 +143,6 @@ internal sealed partial class Agent
         Vector3 lane = point + side * laneOffset;
         if (NavMesh.SamplePosition(lane - Vector3.up * .94f, out var surface, .48f, NavMesh.AllAreas))
             lane = surface.position + Vector3.up * .94f;
-        // Check the next stride on the actual floor. A whole staircase can rise more than one step.
         Vector3 stride = Vector3.MoveTowards(position, lane, 1.4f);
         if (FacilityMap.Floor(stride, out var support, 2.5f)) stride.y = support.y + .95f;
         if (CanWalkDirect(position, stride, false, null)) { steeringGoal = lane; walking = true; }
@@ -158,7 +159,6 @@ internal sealed partial class Agent
             role.FpcModule.IsGrounded && Mathf.Abs(position.y - vaultLanding.y) < 1f)
         { airbornePath = null; return; }
         if (position.y >= Mathf.Min(takeoff.y, vaultLanding.y) - 1.15f) return;
-        // The motor missed the recorded landing. Recover before dropping into the shaft.
         if (FacilityMap.StandingFloor(takeoff, out var floor, 2.6f) && Mathf.Abs(floor.y + .95f - takeoff.y) < .75f)
         {
             role.FpcModule.ServerOverridePosition(takeoff);
@@ -215,10 +215,9 @@ internal sealed partial class Agent
         return nearest != null && nearest.Door == door;
     }
 
-    private static void LocateGateWindow(FacilityMap.Area room, float now)
+    private static void LocateGateWindow(FacilityMap.Area room, Vector3 opening, float now)
     {
         room.WindowScanAfter = now + 2f;
-        var opening = room.Room.transform.TransformPoint(new Vector3(0f, 1.43f, -2.73f));
         foreach (var window in Window.List)
             if (!window.IsDestroyed && (window.Base.CenterOfMass - opening).sqrMagnitude < 1f)
             { room.GateWindow = window.Base; break; }

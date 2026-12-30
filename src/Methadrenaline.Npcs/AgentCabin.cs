@@ -1,4 +1,8 @@
 using Interactables.Interobjects;
+using MapGeneration;
+using Methadrenaline.Server;
+using PlayerRoles;
+using PlayerRoles.FirstPersonControl;
 using UnityEngine;
 
 namespace Methadrenaline.Npcs;
@@ -9,6 +13,202 @@ internal sealed partial class Agent
     private readonly float[] berthClearance = new float[9];
     private Vector3 localBerth;
     private float nextBerth;
+    private float waitForBoarding, reversalAfter, landingChoiceUntil, watchPanelUntil, glanceUntil;
+    private bool allyBehind, alarmChecked, returningFromThreat, checkingPursuit, signalReady;
+    private FacilityMap.Passage? lastArrival;
+    private ElevatorPanel? watchedPanel;
+
+    private void ResetCabinChoices()
+    {
+        waitForBoarding = reversalAfter = landingChoiceUntil = watchPanelUntil = glanceUntil = 0;
+        lastArrival = null;
+        watchedPanel = null;
+        allyBehind = alarmChecked = returningFromThreat = checkingPursuit = signalReady = false;
+    }
+
+    private void BeginBoarding(ElevatorChamber lift, float now)
+    {
+        alarmChecked = returningFromThreat = allyBehind = false;
+        waitForBoarding = now + .65f;
+        if (visibleEnemy != null || Player.IsDisarmed || now < threatenUntil ||
+            WarheadWarning && AlphaWarheadController.TimeUntilDetonation < 13f) return;
+        var cabin = lift.WorldspaceBounds;
+        bool friend = partner != null && now < partnerUntil &&
+            (partnerPosition - Player.Position).sqrMagnitude <= 81f && !cabin.Contains(partnerPosition);
+        allyBehind = friend;
+        foreach (var other in Service.Scene)
+        {
+            if (other == Player || !other.IsAlive || other.RoleBase is not IFpcRole ||
+                (other.Position - Player.Position).sqrMagnitude > 81f || cabin.Contains(other.Position) ||
+                !CanSeeTarget(other) || Enemies(Player, other)) continue;
+            allyBehind = true;
+            friend |= other == partner;
+            if (friend) break;
+        }
+        float chance = (friend ? .62f : .14f) + .23f * profile.Intelligence;
+        if (allyBehind && random.NextDouble() < chance)
+            waitForBoarding = now + profile.Range(1.15f, evacuating ? 1.8f : 2.65f);
+    }
+
+    private bool CanSafelyDepart(ElevatorChamber lift)
+    {
+        if (!Service.CanDepartLift(lift)) return false;
+        var opening = lift.DestinationDoor.transform.position;
+        var inward = Flat(lift.WorldspaceBounds.Bounds.center - opening).normalized;
+        foreach (var other in Service.Scene)
+        {
+            if (other == Player || !other.IsAlive || other.RoleBase is not IFpcRole) continue;
+            Vector3 offset = other.Position - opening;
+            if (Mathf.Abs(offset.y) > 2.2f || Flat(offset).sqrMagnitude > 1.35f) continue;
+            if (Mathf.Abs(Vector3.Dot(offset, inward)) < .42f) return false;
+        }
+        return true;
+    }
+
+    private bool TurnBackFromThreat(FacilityMap.Passage arrived, ElevatorChamber lift, float now)
+    {
+        if (alarmChecked || now < reversalAfter || evacuating || !Player.IsHuman || Player.IsDisarmed ||
+            WarheadWarning || AlphaWarheadController.Detonated ||
+            DecontaminationWarning && arrived.From.Room.Zone == FacilityZone.LightContainment ||
+            !lift.WorldspaceBounds.Contains(Player.Position)) return false;
+        float risk = PursuitConfidence(now);
+        bool danger = visibleEnemy is { } enemy && LooksLikeScp(enemy) && !lift.WorldspaceBounds.Contains(enemy.Position) &&
+            (enemy.Position - Player.Position).sqrMagnitude < 144f && CanSeeTarget(enemy);
+        if (!danger && now - lastCry > 1.25f && now - lastShy > .5f) return false;
+        if (!danger && Cries.Nearby(now)) risk = Mathf.Max(risk, .68f);
+        float chance = TransitRules.ReturnChance(profile.SelfPreservation,
+            profile.Boldness, risk, danger);
+        if (chance <= 0f) return false;
+        alarmChecked = true;
+        if (random.NextDouble() >= chance) return false;
+        foreach (var back in arrived.To.Exits)
+        {
+            if (back.Lift != lift || back.To != arrived.From || back.Door != arrived.Destination) continue;
+            SetThreshold(null);
+            travel = departure = null;
+            travelled.Add(arrived);
+            travelled.Add(back);
+            passage = back;
+            liftSince = boardedAt = now;
+            waitForBoarding = now + .16f;
+            reversalAfter = now + profile.Range(22f, 35f);
+            returningFromThreat = true;
+            allyBehind = false;
+            avoid[arrived] = now + profile.Range(18f, 26f);
+            Set(Intent.Retreat, back.LandingExit, true);
+            SteerToBerth(lift, now);
+            return true;
+        }
+        return false;
+    }
+
+    private void NoticeLanding(FacilityMap.Passage arrived, ElevatorChamber lift, float now)
+    {
+        lastArrival = null;
+        watchedPanel = null;
+        if (Player.IsDisarmed || visibleEnemy != null || now < threatenUntil ||
+            RoundParticipants.Mode is "hideandseek" or "paravoz") return;
+        bool rescue = Player.IsHuman && allyBehind && (WarheadWarning &&
+            arrived.To.Room.Zone == FacilityZone.Surface || DecontaminationWarning &&
+            arrived.From.Room.Zone == FacilityZone.LightContainment);
+        bool delay = Player.IsSCP && !allyBehind && arrived.From.Room.Zone != arrived.To.Room.Zone &&
+            !WarheadWarning && !DecontaminationWarning;
+        checkingPursuit = returningFromThreat || !rescue && Player.IsHuman && now >= reversalAfter &&
+            !evacuating && !WarheadWarning && arrived.From.Room.Zone != arrived.To.Room.Zone &&
+            random.NextDouble() < .06f * profile.Curiosity + PursuitConfidence(now) * (.5f + .45f * profile.SelfPreservation);
+        if (!checkingPursuit && ((!rescue && !delay) || random.NextDouble() >= .12f + .46f * profile.Intelligence)) return;
+        lastArrival = arrived;
+        landingChoiceUntil = now + profile.Range(1.35f, 2.35f);
+        if (!checkingPursuit) return;
+        watchedPanel = LiftButton(lift, arrived.Destination);
+        watchPanelUntil = now + 12f;
+        glanceUntil = now + profile.Range(.55f, 1.15f);
+        signalReady = false;
+    }
+
+    private void ObserveLiftSignal(float now)
+    {
+        if (watchedPanel == null || now >= watchPanelUntil) return;
+        Vector3 point = watchedPanel.transform.position;
+        if (!CanInspect(point + (Player.Camera.position - point).normalized * .24f, 12f)) return;
+        bool ready = watchedPanel.AssignedChamber.IsReadyForUserInput;
+        if (signalReady && !ready)
+        {
+            RegisterLiftSignal(now);
+            watchedPanel = null;
+        }
+        signalReady = ready;
+    }
+
+    private bool TryLandingChoice(float now)
+    {
+        if (lastArrival is not { Lift: { } lift, Destination: { } exit } arrived) return false;
+        var panel = LiftButton(lift, exit);
+        if (now >= landingChoiceUntil || Player.IsDisarmed || area != arrived.To || panel == null ||
+            visibleEnemy != null || now < threatenUntil || Cries.Fleeing(now) ||
+            WarheadWarning && AlphaWarheadController.TimeUntilDetonation < 9f)
+        {
+            lastArrival = null;
+            return false;
+        }
+        ObserveLiftSignal(now);
+        if (checkingPursuit)
+        {
+            if (watchedPanel != null && (!signalReady || now < glanceUntil) && CanReachLiftPanel(panel))
+            {
+                Set(Intent.Wait, null);
+                UpdateRoute(now);
+                panelLook = panel.transform.position;
+                return true;
+            }
+            lastArrival = null;
+            if (!returningFromThreat && (watchedPanel != null || PursuitConfidence(now) < .32f) ||
+                WarheadWarning || evacuating || random.NextDouble() >
+                .32f + profile.Curiosity * .24f + PursuitConfidence(now) * .35f) return false;
+            foreach (var alternate in arrived.To.Exits)
+            {
+                if (alternate.Lift == null || alternate.Lift == lift ||
+                    !KnowsEntrance(alternate) && !CanInspect(alternate.Across(-.38f) + Vector3.up, 12f) ||
+                    (KnowsPassage(alternate) ? alternate.To.Room.Zone != arrived.From.Room.Zone :
+                        alternate.Lift.AssignedGroup is not (ElevatorGroup.GateA01 or ElevatorGroup.GateA02)) ||
+                    float.IsPositiveInfinity(Passable(alternate))) continue;
+                reversalAfter = now + profile.Range(22f, 35f);
+                travel = alternate;
+                travelClosest = float.PositiveInfinity;
+                travelZone = arrived.From.Room.Zone;
+                travelLimit = now + 38f;
+                travelUntil = now + 18f;
+                FollowPassage(alternate, now, Intent.Retreat, true);
+                UpdateRoute(now);
+                return true;
+            }
+            return false;
+        }
+        if (!CanReachLiftPanel(panel) || !lift.IsReadyForUserInput || lift.DestinationDoor != exit)
+        {
+            lastArrival = null;
+            return false;
+        }
+        if (!Service.CanCallLift(lift, now) || !CanSafelyDepart(lift)) return false;
+        if (!FaceLiftPanel(panel))
+        {
+            Set(Intent.Wait, null);
+            UpdateRoute(now);
+            panelLook = panel.transform.position;
+            return true;
+        }
+        lastArrival = null;
+        foreach (var other in Service.Scene)
+            if (other != Player && other.IsAlive && (lift.WorldspaceBounds.Contains(other.Position) ||
+                (other.Position - exit.transform.position).sqrMagnitude < 9f && CanSeeTarget(other))) return false;
+        exit.ServerInteract(Player.ReferenceHub, panel.ColliderId);
+        if (!lift.IsReadyForUserInput)
+        {
+            Service.HoldLift(lift, now);
+            Service.RecordInteraction();
+        }
+        return false;
+    }
 
     internal bool AboardForDeparture(ElevatorChamber cabin) =>
         ridingLift && passage?.Lift == cabin && passage.Destination != cabin.DestinationDoor &&
@@ -23,7 +223,7 @@ internal sealed partial class Agent
         foreach (var other in Service.Scene)
         {
             if (other == Player || !other.IsAlive) continue;
-            if (bounds.Contains(other.Position) ||
+            if (bounds.Contains(other.Position) && CanSeeTarget(other) ||
                 Service.Find(other.ReferenceHub) is { } actor && actor.InLiftDoorway(cabin))
                 if (--capacity == 0) return false;
         }
@@ -42,9 +242,8 @@ internal sealed partial class Agent
             {
                 if (other == Player || !other.IsAlive) continue;
                 var pos = other.Position;
-                if (bounds.Contains(pos)) AccountFor(bounds.WorldToLocal(pos));
-                if (Service.Find(other.ReferenceHub) is { } actor && actor.berthCabin == cabin && now < actor.nextBerth)
-                    AccountFor(actor.localBerth);
+                if (bounds.Contains(pos) && (CanSeeTarget(other) || (pos - Player.Position).sqrMagnitude < 1f))
+                    AccountFor(bounds.WorldToLocal(pos));
             }
             float best = float.NegativeInfinity;
             int offset = Player.PlayerId % berthClearance.Length;
@@ -83,7 +282,7 @@ internal sealed partial class Agent
     private void ObserveCabin(float now)
     {
         Observe(now);
-        if (visibleEnemy == null) TryReprisal(now, keepRoute: true);
+        if (visibleEnemy == null && !TryReprisal(now, keepRoute: true)) TryCabinAid(now);
     }
 
     private void StepInCabin(ElevatorChamber cabin, float now)
@@ -91,26 +290,29 @@ internal sealed partial class Agent
         var position = Player.Position;
         Vector3 target = Berth(cabin, now);
         Vector3 look = Vector3.zero;
-        if (visibleEnemy is { IsAlive: true } enemy)
+        if (visibleEnemy is { IsAlive: true } enemy && CanSeeTarget(enemy))
         {
             var point = AimPoint(enemy);
-            if (ClearLine(Player.Camera.position, point))
-            {
-                look = point - Player.Camera.position;
-                var away = Flat(position - enemy.Position).normalized;
-                var side = Vector3.Cross(Vector3.up, away);
-                float drift = Mathf.Sin(now * 2.4f + noisePhase);
-                var bounds = cabin.WorldspaceBounds;
-                var local = bounds.WorldToLocal(target + away * .55f + side * drift * .9f);
-                var size = bounds.Bounds.extents;
-                float x = Mathf.Max(0, size.x - .45f), z = Mathf.Max(0, size.z - .45f);
-                target = bounds.LocalToWorld(new Vector3(Mathf.Clamp(local.x, -x, x), local.y, Mathf.Clamp(local.z, -z, z)));
-                Attack(now);
-            }
+            look = point - Player.Camera.position;
+            var away = Flat(position - enemy.Position).normalized;
+            var side = Vector3.Cross(Vector3.up, away);
+            float drift = Mathf.Sin(now * 2.4f + noisePhase);
+            var bounds = cabin.WorldspaceBounds;
+            var local = bounds.WorldToLocal(target + away * .55f + side * drift * .9f);
+            var size = bounds.Bounds.extents;
+            float x = Mathf.Max(0, size.x - .45f), z = Mathf.Max(0, size.z - .45f);
+            target = bounds.LocalToWorld(new Vector3(Mathf.Clamp(local.x, -x, x), local.y, Mathf.Clamp(local.z, -z, z)));
+            Attack(now);
         }
         var delta = Flat(target - position);
         Input = delta.sqrMagnitude > .012f ? Vector3.ClampMagnitude(delta * 2f, 1f) : Vector3.zero;
-        if (look == Vector3.zero) look = now < alertUntil ? shotBearing - Player.Camera.position : Input;
+        if (look == Vector3.zero)
+        {
+            var landing = cabin.CurSequence is ElevatorChamber.ElevatorSequence.DoorClosing or
+                ElevatorChamber.ElevatorSequence.MovingAway ? cabin.PreviousDoor : cabin.DestinationDoor;
+            look = now < alertUntil ? shotBearing - Player.Camera.position :
+                landing != null ? Flat(landing.transform.position - position) : Input;
+        }
         if (look.sqrMagnitude < .01f) return;
         float turn = profile.TurnSpeed * Time.fixedDeltaTime;
         Yaw = Mathf.MoveTowardsAngle(Yaw, Mathf.Atan2(look.x, look.z) * Mathf.Rad2Deg, turn);

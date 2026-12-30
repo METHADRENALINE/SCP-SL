@@ -4,19 +4,14 @@ using System.Linq;
 using HarmonyLib;
 using CustomPlayerEffects;
 using InventorySystem;
-using Scp1509Item = InventorySystem.Items.Scp1509.Scp1509Item;
 using Interactables.Interobjects;
 using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Items;
 using InventorySystem.Items.Firearms.Modules;
 using InventorySystem.Items.Firearms.Attachments;
-using InventorySystem.Items.Scp1509;
 using InventorySystem.Items.ToggleableLights;
-using InventorySystem.Items.Usables;
 using Interactables;
 using InventorySystem.Searching;
-using LabApi.Events.Arguments.PlayerEvents;
-using LabApi.Events.Handlers;
 using LabApi.Features.Enums;
 using LabApi.Features.Wrappers;
 using MapGeneration;
@@ -42,7 +37,6 @@ using SwiftArcadeMode.Features.Humans.Perks;
 using SwiftArcadeMode.Features.Humans.Perks.Content;
 using UnityEngine;
 using Utils.Networking;
-using NativeUsable = InventorySystem.Items.Usables.UsableItem;
 using NativeThrowable = InventorySystem.Items.ThrowableProjectiles.ThrowableItem;
 
 namespace Methadrenaline.Npcs;
@@ -54,9 +48,14 @@ internal static class UsefulLoot
 
     internal static bool IsCard(ItemType type) => type == ItemType.SurfaceAccessPass || Category(type) == ItemCategory.Keycard;
 
-    internal static bool IsUseful(ItemType type) => IsCard(type) || type is ItemType.MicroHID or ItemType.Medkit or ItemType.Painkillers
-        or ItemType.SCP500 or ItemType.Adrenaline or ItemType.SCP207 or ItemType.SCP268 or ItemType.GrenadeHE or ItemType.GrenadeFlash or ItemType.Flashlight ||
-        UsefulLoot.Category(type) is ItemCategory.Firearm or ItemCategory.Armor or ItemCategory.Ammo;
+    internal static bool IsUseful(ItemType type) => type is ItemType.SurfaceAccessPass or ItemType.Radio or ItemType.MicroHID
+        or ItemType.Jailbird or ItemType.SCP1509 or ItemType.Medkit or ItemType.Painkillers or ItemType.SCP500
+        or ItemType.Adrenaline or ItemType.SCP207 or ItemType.AntiSCP207 or ItemType.SCP268 or ItemType.SCP1853
+        or ItemType.SCP1344 or ItemType.SCP330 or ItemType.SCP018 or ItemType.SCP2176 or ItemType.SCP244a
+        or ItemType.SCP244b or ItemType.Scp021J or ItemType.GrenadeHE or ItemType.GrenadeFlash or ItemType.Flashlight
+        or ItemType.Lantern or ItemType.Snowball or ItemType.Coal or ItemType.SpecialCoal or ItemType.ParticleDisruptor
+        or ItemType.GunSCP127 or ItemType.SCP1576 or ItemType.SCP1507Tape ||
+        Category(type) is ItemCategory.Keycard or ItemCategory.Firearm or ItemCategory.Armor or ItemCategory.Ammo;
 }
 
 internal sealed partial class Agent
@@ -64,10 +63,10 @@ internal sealed partial class Agent
     private static readonly Dictionary<ushort, DoorPermissionFlags>? CustomCardPermissions =
         AccessTools.Field(typeof(InventorySystem.Items.Keycards.CustomPermsDetail), "CustomPermissions")?.GetValue(null)
         as Dictionary<ushort, DoorPermissionFlags>;
-    private static readonly Action<AutomaticActionModule, ReferenceHub> AutomaticShot =
-        AccessTools.MethodDelegate<Action<AutomaticActionModule, ReferenceHub>>(AccessTools.Method(typeof(AutomaticActionModule), "ServerShoot"));
-    private static readonly Action<PumpActionModule, ReferenceHub> PumpShot =
-        AccessTools.MethodDelegate<Action<PumpActionModule, ReferenceHub>>(AccessTools.Method(typeof(PumpActionModule), "ServerProcessShot"));
+    private static readonly Action<AutomaticActionModule> ProcessAutomatic =
+        AccessTools.MethodDelegate<Action<AutomaticActionModule>>(AccessTools.Method(typeof(AutomaticActionModule), "UpdateServer"));
+    private static readonly Action<PumpActionModule> ProcessPump =
+        AccessTools.MethodDelegate<Action<PumpActionModule>>(AccessTools.Method(typeof(PumpActionModule), "UpdateServer"));
     private static readonly Action<NetworkConnection, FlashlightNetworkHandler.FlashlightMessage> ToggleFlashlight =
         AccessTools.MethodDelegate<Action<NetworkConnection, FlashlightNetworkHandler.FlashlightMessage>>(
             AccessTools.Method(typeof(FlashlightNetworkHandler), "ServerProcessMessage"));
@@ -85,11 +84,13 @@ internal sealed partial class Agent
     private readonly Dictionary<ushort, float> ignoredLoot = new();
     private Pickup? searching;
     private Vector3 lastSeenSupply;
+    private Vector3? openedShelf;
+    private float inspectShelfUntil;
     private readonly Dictionary<LockerChamber, float> skippedChambers = new();
     private ISearchCompletor? search;
     private float finishSearch;
     private ushort equipped;
-    private bool knifeRaised, grenadePrimed;
+    private bool grenadePrimed;
     private Vector3 flashTarget;
     private float equipUntil, attackAfter, flashAfter, healUntil, lootUntil, lockerUntil, nextLootScan, nextLockerScan;
     private int burst;
@@ -108,11 +109,16 @@ internal sealed partial class Agent
         turretAim = null;
         nextAim = 0;
         nextAid = aidUntil = splitUntil = 0;
+        nextBowl = 0;
+        candyBowl = null;
         patient = null;
         ignoredLoot.Clear();
         skippedChambers.Clear();
+        openedShelf = null;
+        inspectShelfUntil = 0f;
         equipped = 0;
-        knifeRaised = grenadePrimed = false;
+        grenadePrimed = false;
+        ResetEquipment();
         equipUntil = attackAfter = flashAfter = healUntil = lootUntil = 0;
         lockerUntil = nextLootScan = nextLockerScan = 0;
         nextAbility = nextObjectiveUse = finishCloud = finishDance = 0;
@@ -137,11 +143,11 @@ internal sealed partial class Agent
     private bool TryTuneGun(float now)
     {
         if (!tunesWeapons || bench == null && now < nextTuning) return false;
-        var gun = FindGun();
+        var gun = FindGun(ordinaryOnly: true);
         if (bench == null)
         {
             nextTuning = now + profile.Range(12f, 26f);
-            if (gun == null || gun.Serial == tunedSerial || random.NextDouble() > .35f + .5f * profile.Curiosity) return false;
+            if (gun == null || !gun.Attachments.Any() || gun.Serial == tunedSerial || random.NextDouble() > .35f + .5f * profile.Curiosity) return false;
             float best = 12f * 12f;
             foreach (var candidate in Workstation.List)
             {
@@ -198,8 +204,9 @@ internal sealed partial class Agent
     {
         if (Player.CurrentItem != item)
         {
-            if (now < equipUntil) return false;
+            if (now < equipUntil || grenadePrimed || Player.CurrentItem?.Base is { AllowHolster: false }) return false;
             Player.CurrentItem = item;
+            if (Player.CurrentItem != item) return false;
             equipped = item.Serial;
             equipUntil = now + .33f;
             return false;
@@ -250,6 +257,7 @@ internal sealed partial class Agent
     private bool TryOpen(DoorVariant door, float now)
     {
         if (door.TargetState || DoorIsBroken(door) || CanPhaseDoor(door)) return true;
+        if (YieldAirlock(door, now)) return true;
         if (HasBlockingLock(door)) return false;
         door = Service.Map.ReaderFor(door);
         if (door is Interactables.Interobjects.CheckpointDoor panel && (panel.CurSequence != 0 || panel.TargetState)) return true;
@@ -265,6 +273,11 @@ internal sealed partial class Agent
                 if (square < distance) (id, distance) = (entry.Key, square);
             }
             if (float.IsPositiveInfinity(distance)) return false;
+            if (panelLook.HasValue && !Cries.Careful && !Cries.Fleeing(now))
+            {
+                panelLook = controls[id].transform.position;
+                if (Vector3.Dot(Player.Camera.forward, (panelLook.Value - Player.Camera.position).normalized) < .7f) return true;
+            }
         }
         else if ((door.transform.position - Player.Position).sqrMagnitude > 6.25f ||
             !ClearLine(Player.Camera.position, door.transform.position + Vector3.up)) return false;
@@ -276,50 +289,28 @@ internal sealed partial class Agent
             if (card == null || !Equip(card, now)) return false;
         }
         door.ServerInteract(Player.ReferenceHub, id);
-        if (door.TargetState) { Service.RecordDoorOpened(); TrackOpenedDoor(door, now); }
+        if (door.TargetState)
+        {
+            NoteDoorUse(door, now);
+            Service.RecordDoorOpened();
+            TrackOpenedDoor(door, now);
+        }
         return door.TargetState;
-    }
-
-    private FirearmItem? FindGun()
-    {
-        FirearmItem? fallback = null;
-        ushort special = ActivePerk<NaughtyHunter>(Player)?.CurrentGun ?? 0;
-        foreach (var item in Player.Items)
-            if (item is FirearmItem fire && (fire.ChamberedAmmo > 0 || fire.StoredAmmo > 0 || Player.GetAmmo(fire.AmmoType) > 0) &&
-                (fire.Base.TryGetModule<AutomaticActionModule>(out _) || fire.Base.TryGetModule<PumpActionModule>(out _)))
-            {
-                if (special == 0 || special == fire.Serial) return fire;
-                fallback ??= fire;
-            }
-        return fallback;
     }
 
     private bool TryHeal(float now)
     {
         if (now < healUntil) { Set(Intent.Wait, null, quiet: true); return true; }
         if (Player.IsDisarmed || threatenUntil > now) return false;
-        if (Player.Health <= Player.MaxHealth * .68f && TryUseAid(now)) return true;
-        return RoundParticipants.HasPerks && TryPerkAid(now);
-    }
-
-    private bool TryUseAid(float now)
-    {
-        if (ActivePerk<Vampire>(Player) != null) return false;
-        var aid = Player.Items.FirstOrDefault(i => i.Type is ItemType.Medkit or ItemType.Painkillers or ItemType.SCP500 or ItemType.Adrenaline);
-        if (aid?.Base is not NativeUsable usable || !usable.CanStartUsing || usable.RemainingCooldown > 0) return TryCandy(now);
-        Set(Intent.Wait, null, quiet: true);
-        if (Equip(aid, now))
-        {
-            UsableItemsController.ServerEmulateMessage(aid.Serial, StatusMessage.StatusType.Start);
-            healUntil = now + usable.UseTime + .2f;
-        }
-        return true;
+        if (Player.Health <= Player.MaxHealth * (.56f + .27f * profile.SelfPreservation) && TryUseAid(now)) return true;
+        if (RoundParticipants.HasPerks && TryPerkAid(now)) return true;
+        return TryPreparation(now);
     }
 
     private void UseFlashlight(float now)
     {
         if (passage is { Door: { TargetState: false } } edge && (edge.Entrance - Player.Position).sqrMagnitude < 9f) return;
-        var item = Player.Items.FirstOrDefault(i => i.Type == ItemType.Flashlight);
+        var item = Player.Items.FirstOrDefault(i => i.Type is ItemType.Flashlight or ItemType.Lantern);
         if (item?.Base is ToggleableLightItemBase { IsEmittingLight: false } && Equip(item, now))
             ToggleFlashlight(Player.ReferenceHub.connectionToClient, new FlashlightNetworkHandler.FlashlightMessage(item.Serial, true));
     }
@@ -331,7 +322,7 @@ internal sealed partial class Agent
             return type == ItemType.SCP268 && !Player.Items.Any(item => item.Type == type) ? 18f : 0f;
         if (RoundParticipants.IsSiteMap(type, pickup.Serial))
         {
-            if (carriedMap != null || Player.IsInventoryFull || !SeesPickup(pickup)) return 0;
+            if (carriedMap != null || Player.IsInventoryFull) return 0;
             if (!mapInterest.TryGetValue(pickup.Serial, out bool interested))
                 mapInterest[pickup.Serial] = interested = random.NextDouble() < .45;
             return interested ? 22f : 0f;
@@ -349,32 +340,17 @@ internal sealed partial class Agent
             if ((flags & DoorPermissionFlags.Checkpoints) != 0) value += 11f;
             return needAccess ? value : value * .38f;
         }
-        if (type == ItemType.MicroHID)
-            return seeksWeapon && !Player.Items.Any(item => item.Type == type) ? 35f : 0f;
-        if (type == ItemType.GrenadeHE)
-            return ActivePerk<Rocketeer>(Player) != null && !Player.Items.Any(item => item.Type == type) ? 15f : 0;
-        if (UsefulLoot.Category(type) == ItemCategory.Firearm) return FindGun() == null ? seeksWeapon ? 24f : 10f : 0f;
-        if (UsefulLoot.Category(type) == ItemCategory.Ammo) return FindGun() != null && Player.GetAmmo(type) < 30 ? 8f : 0;
-        if (type is ItemType.Medkit or ItemType.SCP500 or ItemType.Adrenaline or ItemType.Painkillers)
-        {
-            if (ActivePerk<Vampire>(Player) != null || Player.Items.Any(i => i.Type == type)) return 0f;
-            if (ActivePerk<Mitosis>(Player) != null) return 14f;
-            return type is ItemType.Medkit or ItemType.SCP500 ? 8f : 0f;
-        }
-        if (type == ItemType.Flashlight && RoundParticipants.BlackoutActive)
-            return Player.Items.Any(i => i.Type == type) ? 0f : 14f;
         if (type == ItemType.Coin && RoundParticipants.HasPerks && PerkSpawner.PerkPickups.TryGetValue(pickup.Serial, out var perk))
             return PerkScore(pickup.Serial, perk);
-        return 0;
+        return EquipmentInterest(pickup);
     }
 
     private bool TryLoot(float now, bool needAccess, bool allowAlternative = true)
     {
         if (Player.IsDisarmed) { CancelSearch(); return false; }
-        if (supplies != null && (supplies.IsDestroyed || !supplies.IsSpawned ||
-            now > lootUntil || !Service.Refinement.AllowsLoot(this, supplies)))
+        if (supplies != null && now > lootUntil)
         {
-            if (!supplies.IsDestroyed && now > lootUntil) ignoredLoot[supplies.Serial] = now + 15f;
+            if (!supplies.IsDestroyed) ignoredLoot[supplies.Serial] = now + 15f;
             CancelSearch();
             supplies = null;
         }
@@ -386,31 +362,30 @@ internal sealed partial class Agent
 
             foreach (var pickup in area!.Loot)
             {
-                if (pickup.IsDestroyed || pickup.IsInUse || pickup.IsLocked || !Service.Refinement.AllowsLoot(this, pickup) ||
+                if (pickup.IsDestroyed || !pickup.IsSpawned ||
                     ignoredLoot.TryGetValue(pickup.Serial, out float retry) && retry > now) continue;
                 float square = (pickup.Position - Player.Position).sqrMagnitude;
                 bool accessCard = needAccess && UsefulLoot.IsCard(pickup.Type);
                 if (square > (accessCard ? 38f * 38f : 16f * 16f) ||
                     accessCard && Mathf.Abs(pickup.Position.y - Player.Position.y) > 4f) continue;
-                bool coin = pickup.Type == ItemType.Coin;
-                if (coin && !SeesPickup(pickup)) continue;
+                if (!SeesPickup(pickup)) continue;
+                RememberLoot(pickup, now);
+                if (pickup.IsInUse || pickup.IsLocked || !Service.Refinement.AllowsLoot(this, pickup)) continue;
                 float value = LootScore(pickup, needAccess) - Mathf.Sqrt(square) * .63f;
-                if (value <= best) continue;
-                if (coin || SeesPickup(pickup))
-                {
-                    best = value;
-                    supplies = pickup;
-                    lastSeenSupply = pickup.Position;
-                }
+                if (value <= best || !MakeRoomFor(pickup.Type, now, false)) continue;
+                best = value;
+                supplies = pickup;
+                lastSeenSupply = pickup.Position;
             }
             lootUntil = now + 9f;
         }
-        if (supplies is not { IsDestroyed: false } target) return false;
-        bool visible = SeesPickup(target);
+        if (supplies is not { } target) return false;
+        bool visible = !target.IsDestroyed && target.IsSpawned && SeesPickup(target);
         if (visible) lastSeenSupply = target.Position;
         Vector3 position = lastSeenSupply;
-        if (!visible && (Player.Position - position).sqrMagnitude < 2f)
+        if (!visible && CanInspect(position + Vector3.up * .06f, SightRange()))
         {
+            ForgetSupply(position);
             supplies = null;
             CancelSearch();
             return false;
@@ -418,7 +393,9 @@ internal sealed partial class Agent
         if (!visible || (Player.Position - position).sqrMagnitude > 5.2f)
         {
             CancelSearch();
-            Set(Intent.Loot, position, false, false, position);
+            bool nearby = (Player.Position - position).sqrMagnitude < 2f;
+            if (nearby) lootUntil = Mathf.Min(lootUntil, now + .85f);
+            Set(Intent.Loot, nearby ? null : position, aim: position);
             return true;
         }
 
@@ -432,7 +409,14 @@ internal sealed partial class Agent
         }
         if (searching == null)
         {
-            if (target.IsInUse) { supplies = null; return false; }
+            if (target.IsInUse || target.IsLocked || !Service.Refinement.AllowsLoot(this, target) ||
+                Player.ReferenceHub.interCoordinator.AnyBlocker(BlockedInteraction.GrabItems) ||
+                !MakeRoomFor(target.Type, now, true))
+            {
+                ignoredLoot[target.Serial] = now + 5f;
+                supplies = null;
+                return false;
+            }
             search = target.Base.GetSearchCompletor(Player.ReferenceHub.searchCoordinator, 6f);
             if (!search.ValidateStart())
             {
@@ -448,7 +432,12 @@ internal sealed partial class Agent
         else if (now >= finishSearch)
         {
             ushort serial = target.Serial;
-            if (search!.ValidateUpdate()) search.Complete();
+            if (search!.ValidateUpdate() && Service.Refinement.AllowsLoot(this, target))
+            {
+                search.Complete();
+                if (target.IsDestroyed || !target.IsSpawned || Player.Items.Any(i => i.Serial == serial))
+                    ForgetSupply(position);
+            }
             CancelSearch();
             ignoredLoot[serial] = now + 10f;
             supplies = null;
@@ -464,8 +453,9 @@ internal sealed partial class Agent
     {
         Vector3 eye = Player.Camera.position;
         Vector3 point = pickup.Position + Vector3.up * .06f;
-        return InView(point - eye) && (!Physics.Linecast(eye, point, out var hit,
-            FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) || hit.collider.transform.IsChildOf(pickup.Base.transform));
+        return CanInspect(point, SightRange()) || InView(point - eye) &&
+            Physics.Linecast(eye, point, out var hit, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
+            hit.collider.transform.IsChildOf(pickup.Base.transform);
     }
 
     private void CancelSearch()
@@ -478,7 +468,13 @@ internal sealed partial class Agent
     private bool TryLocker(float now)
     {
         if (Player.IsDisarmed || !Player.IsHuman || now < threatenUntil && Intent == Intent.Retreat) return false;
-        if (storage == null || !storage.Base || storage.IsOpen || now > lockerUntil)
+        if (openedShelf is { } shelf && now < inspectShelfUntil && (shelf - Player.Position).sqrMagnitude < 12f)
+        {
+            Set(Intent.Loot, null, quiet: true, aim: shelf);
+            return true;
+        }
+        openedShelf = null;
+        if (storage == null || !storage.Base || now > lockerUntil)
         {
             if (storage != null && storage.Base && !storage.IsOpen && now > lockerUntil)
                 skippedChambers[storage] = now + 30f;
@@ -488,20 +484,28 @@ internal sealed partial class Agent
             float nearest = 14f * 14f;
             foreach (var chamber in area!.Storage)
             {
-                if (!chamber.Base || chamber.IsOpen || skippedChambers.TryGetValue(chamber, out var until) && now < until) continue;
+                if (!chamber.Base || skippedChambers.TryGetValue(chamber, out var until) && now < until) continue;
                 if (!InteractableCollider.TryGetCollider(chamber.Locker.Base, chamber.Id, out var handle)) continue;
                 Vector3 point = handle.transform.position;
                 float square = (point - Player.Position).sqrMagnitude;
-                var policy = new DoorPermissionsPolicy(chamber.RequiredPermissions, true, false);
-                if (square >= nearest || RecentlyFailed(point, now) || !HasAccess(policy) || !InView(point - Player.Camera.position)) continue;
+                if (square >= nearest || RecentlyFailed(point, now) || !InView(point - Player.Camera.position)) continue;
                 if (Physics.Linecast(Player.Camera.position, point, out var hit, FpcStateProcessor.Mask,
                     QueryTriggerInteraction.Ignore) && !hit.collider.transform.IsChildOf(chamber.Locker.Base.transform)) continue;
+                if (chamber.IsOpen || !chamber.Base.CanInteract || !HasAccess(chamber.Base.PermissionsPolicy)) continue;
+                bool display = chamber.Locker.Base is MapGeneration.Distributors.PedestalScpLocker or
+                    MapGeneration.Distributors.ExperimentalWeaponLocker or InventorySystem.Items.MicroHID.MicroHIDPedestal;
+                float chance = .47f + .38f * profile.Curiosity + (display && seeksWeapon ? .2f : 0f);
+                if (random.NextDouble() > chance)
+                {
+                    skippedChambers[chamber] = now + profile.Range(8f, 22f);
+                    continue;
+                }
                 nearest = square;
                 storage = chamber;
             }
             lockerUntil = now + 6f;
         }
-        if (storage is not { } target) return false;
+        if (storage is not { } target) return TryCandyBowl(now);
         if (!InteractableCollider.TryGetCollider(target.Locker.Base, target.Id, out var latch))
         { storage = null; return false; }
         Vector3 position = latch.transform.position;
@@ -513,13 +517,27 @@ internal sealed partial class Agent
             return true;
         }
         Set(Intent.Loot, null, quiet: true, aim: position);
-        if (now >= useAfter)
+        if (now >= useAfter && Vector3.Dot(Player.Camera.forward, (position - Player.Camera.position).normalized) > .84f)
         {
-            var card = CardFor(new DoorPermissionsPolicy(target.RequiredPermissions, true, false), null);
-            if (target.RequiredPermissions != 0 && !RoundParticipants.HasLockPicker(Player) &&
-                (card == null || !Equip(card, now))) return true;
-            target.Locker.Base.ServerInteract(Player.ReferenceHub, target.Id);
-            useAfter = now + .7f;
+            if (!target.IsOpen)
+            {
+                if (!target.Base.CanInteract) return true;
+                if (target.RequiredPermissions != 0 && !RoundParticipants.HasLockPicker(Player))
+                {
+                    var card = CardFor(target.Base.PermissionsPolicy, target.Base);
+                    if (card == null) { storage = null; return false; }
+                    if (!Equip(card, now)) return true;
+                }
+                target.Locker.Base.ServerInteract(Player.ReferenceHub, target.Id);
+                useAfter = now + .7f;
+            }
+            if (target.IsOpen)
+            {
+                openedShelf = target.Base.Spawnpoint ? target.Base.Spawnpoint.position : target.Base.transform.position;
+                inspectShelfUntil = now + profile.Range(.86f, 1.32f);
+                nextLootScan = now + .26f;
+                storage = null;
+            }
         }
         return true;
     }
@@ -543,11 +561,12 @@ internal sealed partial class Agent
         Vector3 aim = point - Player.Camera.position;
         float range = aim.magnitude;
         float aligned = Vector3.Dot(Player.Camera.forward, aim.normalized);
-        if (aligned < .972f || !ClearLine(Player.Camera.position, point)) return;
+        if (aligned < .972f || !CanSeeTarget(target) || !ClearLine(Player.Camera.position, point)) return;
 
         if (RoundParticipants.IsHunter(Player))
         {
-            if (range < 2.45f && Service.TryAttackSlot()) Knife(target, now);
+            if (range < 2.45f && Service.TryAttackSlot())
+                StartMelee(Player.Items.FirstOrDefault(i => i.Type == ItemType.SCP1509), now, false);
             return;
         }
         if (Player.IsSCP)
@@ -561,69 +580,95 @@ internal sealed partial class Agent
             }
             return;
         }
-        FireGun(now, range, target);
+        if (!AttackWithEquipment(now, range, target)) FireGun(now, range, target);
     }
 
     private void FireGun(float now, float range, Player? target)
     {
-        var gun = FindGun();
-        if (grenadePrimed || now < attackAfter || gun == null || range > 45 || !Equip(gun, now)) return;
-        if (gun.IsReloadingOrUnloading || Player.ReferenceHub.interCoordinator.AnyBlocker(BlockedInteraction.ItemPrimaryAction)) return;
+        if (grenadePrimed || swing != null || now < attackAfter || range > 45) return;
+        bool reprisal = target != null && OwesReply(target);
+        bool ordinary = target == null || reprisal || WantsCardRevenge(target) || CanHealByShot(Player, target);
+        var gun = FindGun(range, LooksLikeScp(target), ordinary);
+        if (gun == null || !Equip(gun, now) || Player.ReferenceHub.interCoordinator.AnyBlocker(BlockedInteraction.ItemPrimaryAction)) return;
+        if (gun.Base.AnyModuleBusy() || gun.Base.TryGetModule<IReloaderModule>(out var reloader) && reloader.IsReloadingOrUnloading) return;
+        if (target != null && !CanSeeTarget(target) || !SafeToFire(target, range, gun.Type == ItemType.ParticleDisruptor)) return;
         if (!Service.TryAttackSlot()) return;
-        if (gun.ChamberedAmmo == 0 && (!gun.OpenBolt || gun.StoredAmmo == 0))
+        if (gun.Base.TryGetModule<DisruptorActionModule>(out var disruptor))
         {
-            if (gun.StoredAmmo > 0 && gun.Base.TryGetModule<AutomaticActionModule>(out var action)) action.ServerCycleAction();
-            else gun.Reload();
+            if (disruptor.IsBusy || gun.StoredAmmo == 0) return;
+            int before = gun.StoredAmmo;
+            Command(disruptor.ServerProcessCmd, writer =>
+            {
+                writer.WriteByte(6);
+                writer.WriteBool(range > 8f || LooksLikeScp(target) || gun.StoredAmmo == 1);
+            });
+            if (gun.StoredAmmo < before) Service.RecordFight();
+            attackAfter = now + .4f;
+            return;
+        }
+        bool automatic = gun.Base.TryGetModule<AutomaticActionModule>(out var action);
+        bool shotgun = gun.Base.TryGetModule<PumpActionModule>(out var pump);
+        if (automatic && gun.ChamberedAmmo == 0 && (!gun.OpenBolt || gun.StoredAmmo == 0) ||
+            shotgun && !pump.IsLoaded || !automatic && !shotgun && gun.StoredAmmo == 0)
+        {
+            if (reloader != null && gun.CanReload && (AmmoAvailable(gun) || gun.Type == ItemType.GunSCP127 && gun.StoredAmmo > 0))
+                gun.Reload();
+            else if (gun.StoredAmmo > 0 && automatic) action.ServerCycleAction();
+            else if (gun.StoredAmmo > 0 && shotgun) pump.Pump();
             attackAfter = now + .45f;
             return;
         }
-        var shooting = new PlayerShootingWeaponEventArgs(Player.ReferenceHub, gun.Base);
-        PlayerEvents.OnShootingWeapon(shooting);
-        if (!shooting.IsAllowed) { attackAfter = now + .4f; return; }
-        bool reprisal = target != null && OwesReply(target);
         ReturningFire = reprisal || target != null && WantsCardRevenge(target);
         try
         {
-            if (gun.Base.TryGetModule<AutomaticActionModule>(out var automatic)) AutomaticShot(automatic, Player.ReferenceHub);
-            else if (gun.Base.TryGetModule<PumpActionModule>(out var pump)) PumpShot(pump, Player.ReferenceHub);
+            int before = gun.StoredAmmo + (shotgun ? pump.AmmoStored : gun.ChamberedAmmo);
+            if (automatic)
+            {
+                Command(action.ServerProcessCmd, writer =>
+                {
+                    writer.WriteByte(0);
+                    writer.WriteByte((byte)Mathf.Max(0, gun.StoredAmmo - action.ChamberSize));
+                    writer.WriteByte(0);
+                    WriteShot(writer);
+                });
+                ProcessAutomatic(action);
+            }
+            else if (shotgun)
+            {
+                Command(pump.ServerProcessCmd, WriteShot);
+                ProcessPump(pump);
+            }
+            else if (gun.Base.TryGetModule<DoubleActionModule>(out var revolver))
+            {
+                Command(revolver.ServerProcessCmd, writer =>
+                {
+                    writer.WriteByte(6);
+                    WriteShot(writer);
+                });
+                attackAfter = now + .35f;
+            }
             else return;
-            PlayerEvents.OnShotWeapon(new PlayerShotWeaponEventArgs(Player.ReferenceHub, gun.Base));
+            if (Player.CurrentItem == gun && gun.StoredAmmo + (shotgun ? pump.AmmoStored : gun.ChamberedAmmo) >= before)
+            {
+                attackAfter = now + .32f;
+                return;
+            }
             if (reprisal) SpendReply(target!);
         }
         finally { ReturningFire = false; }
         Service.RecordFight();
         if (burst <= 0) burst = random.Next(2, range < 9 ? 7 : 5);
         float rate = gun.Firerate > 20f ? 60f / gun.Firerate : 1f / Mathf.Max(1f, gun.Firerate);
-        attackAfter = now + Mathf.Max(rate, --burst > 0 ? profile.Range(.09f, .16f) : profile.Range(.28f, .65f));
+        attackAfter = Mathf.Max(attackAfter, now + Mathf.Max(rate, --burst > 0 ? profile.Range(.09f, .16f) : profile.Range(.28f, .65f)));
     }
 
-    private void Knife(Player target, float now)
+    private void WriteShot(NetworkWriter writer)
     {
-        if (Player.CurrentItem?.Base is not Scp1509Item knife)
-        {
-            var blade = Player.Items.FirstOrDefault(i => i.Type == ItemType.SCP1509);
-            if (blade != null) Equip(blade, now);
-            return;
-        }
-        if (!knifeRaised)
-        {
-            Command(knife.ServerProcessCmd, w => w.WriteByte((byte)Scp1509MessageType.AttackTriggered));
-            knifeRaised = true;
-            attackAfter = now + .22f;
-            return;
-        }
-        knifeRaised = false;
-        Command(knife.ServerProcessCmd, w =>
-        {
-            w.WriteByte((byte)Scp1509MessageType.AttackPerformed);
-            w.WriteRelativePosition(new RelativePosition(Player.Position));
-            w.WriteQuaternion(Player.Camera.rotation);
-            w.WriteByte(1);
-            w.WriteReferenceHub(target.ReferenceHub);
-            w.WriteRelativePosition(new RelativePosition(target.Position));
-        });
-        Service.RecordFight();
-        attackAfter = now + profile.Range(.68f, .83f);
+        var position = new RelativePosition(Player.Position);
+        writer.WriteRelativePosition(position);
+        writer.WriteQuaternion(WaypointBase.GetRelativeRotation(position.WaypointId, Player.Camera.rotation));
+        writer.WriteReferenceHub(null!);
+        writer.WriteRelativePosition(default);
     }
 
     private bool ScpStrike(Player target)
@@ -642,7 +687,9 @@ internal sealed partial class Agent
                     w.WriteRelativePosition(new RelativePosition(Player.Position));
                 });
                 return true;
-            case Scp173Role statue when statue.SubroutineModule.TryGetSubroutine<Scp173SnapAbility>(out var snap):
+            case Scp173Role statue when statue.SubroutineModule.TryGetSubroutine<Scp173SnapAbility>(out var snap) &&
+                !snap.IsSpeeding && statue.SubroutineModule.TryGetSubroutine<Scp173ObserversTracker>(out var watchers) &&
+                !watchers.IsObserved:
                 Command(snap.ServerProcessCmd, w =>
                 {
                     w.WriteReferenceHub(target.ReferenceHub);
@@ -689,7 +736,7 @@ internal sealed partial class Agent
         var item = Player.Items.FirstOrDefault(i => i.Type == ItemType.GrenadeFlash);
         if (item?.Base is not NativeThrowable flash || !Equip(item, now)) return;
         Prime(flash);
-        grenadePrimed = true;
+        grenadePrimed = flash.ThrowStopwatch.IsRunning;
         flashTarget = AimPoint(target) + Vector3.up;
         flashAfter = now + .52f;
     }
@@ -699,14 +746,11 @@ internal sealed partial class Agent
         if (!grenadePrimed || now < flashAfter) return;
         if (Player.CurrentItem?.Base is NativeThrowable flash)
         {
-            if (flash.ItemTypeId == ItemType.GrenadeHE)
-            {
-                if (!ReadyToRelease(flash) && flash.ThrowStopwatch.IsRunning) return;
-                if (SafeGrenadeThrow()) Release(flash, true, Player.Camera.position, Player.Camera.rotation, Vector3.zero);
-                else CancelThrow(flash);
-            }
-            else if (flash.ItemTypeId == ItemType.GrenadeFlash)
+            if (!ReadyToRelease(flash) && flash.ThrowStopwatch.IsRunning) return;
+            if (flash.ItemTypeId == ItemType.GrenadeFlash && RoundParticipants.Mode == "hideandseek")
                 Release(flash, false, Player.Camera.position, Player.Camera.rotation, Vector3.zero);
+            else if (SafeGrenadeThrow()) Release(flash, true, Player.Camera.position, Player.Camera.rotation, Vector3.zero);
+            else CancelThrow(flash);
         }
         grenadePrimed = false;
         flashAfter = now + 2.5f;
@@ -715,93 +759,118 @@ internal sealed partial class Agent
     private void SupportCamera()
     {
         if (Player.RoleBase is not Scp079Role role ||
-            !role.SubroutineModule.TryGetSubroutine<Scp079CurrentCameraSync>(out var sync)) return;
+            !role.SubroutineModule.TryGetSubroutine<Scp079CurrentCameraSync>(out var sync) ||
+            !sync.TryGetCurrentCamera(out var eye) || !eye || !eye.CameraAnchor ||
+            role.SubroutineModule.TryGetSubroutine<Scp079LostSignalHandler>(out var signal) && signal.Lost) return;
+
+        var room = Service.Map.At(eye.CameraPosition);
+        if (room == null) return;
+        ConfigureScanner(role, room.Room.Zone);
+        var forward = eye.CameraAnchor.forward;
+        bool WithCamera(Vector3 point)
+        {
+            var delta = point - eye.CameraPosition;
+            return delta.sqrMagnitude < 900f && Vector3.Dot(delta.normalized, forward) > .5f &&
+                ClearLine(eye.CameraPosition, point);
+        }
 
         Scp079Camera? destination = null;
         float priority = float.NegativeInfinity;
-        foreach (var ally in Service.Scene)
+        bool supporting = false;
+        int contacts = 0;
+        Player? hostile = null;
+        float nearest = float.PositiveInfinity;
+        foreach (var other in Service.Scene)
         {
-            if (!ally.IsSCP || !ally.IsAlive || ally == Player || ally.Role == RoleTypeId.Scp079 ||
-                ally.Room?.Base is not { } room || !Scp079Camera.TryGetMainCamera(room, out var camera)) continue;
-            float score = sync.CurrentCamera == camera ? 2f : 0f;
-            if (Service.Find(ally.ReferenceHub)?.visibleEnemy != null) score += 12f;
-            if (score > priority) (destination, priority) = (camera, score);
-        }
-        if (destination != null && sync.CurrentCamera != destination)
-        {
-            Command(sync.ServerProcessCmd, w =>
+            if (other == Player || other.IsDestroyed || !other.IsAlive || other.Role == RoleTypeId.Scp079) continue;
+            if (other.IsSCP)
             {
-                w.WriteByte(0);
-                w.WriteUShort(destination.SyncId);
-            });
-            Service.RecordAbility();
+                if (Submerged(other) || other.Room?.Base is not { } marker ||
+                    !Scp079Camera.TryGetMainCamera(marker, out var camera)) continue;
+                if (marker == room.Room) supporting = true;
+                float score = profile.Range(0, 1) - .025f * sync.GetSwitchCost(camera);
+                if (score > priority) (destination, priority) = (camera, score);
+                continue;
+            }
+            if (!Enemies(Player, other) || !CanNotice(other, eye.CameraPosition, forward, 30f)) continue;
+            float square = (other.Position - eye.CameraPosition).sqrMagnitude;
+            ++contacts;
+            if (square < nearest) (hostile, nearest) = (other, square);
+        }
+        if (hostile == null)
+        {
+            if (destination == null || destination == eye || random.NextDouble() < profile.Curiosity * .24f)
+            {
+                int count = 0;
+                foreach (var edge in room.Exits)
+                    if (Scp079Camera.TryGetMainCamera(edge.To.Room, out var other) && other != eye &&
+                        random.Next(++count) == 0) destination = other;
+            }
+            if (destination != null && destination != eye)
+            {
+                Command(sync.ServerProcessCmd, w =>
+                {
+                    w.WriteByte(0);
+                    w.WriteUShort(destination.SyncId);
+                });
+                if (sync.CurrentCamera == destination) Service.RecordAbility();
+            }
             return;
         }
-        if (sync.CurrentCamera is not { } eye) return;
-        var area = Service.Map.At(eye.CameraPosition);
-        if (area == null || !role.SubroutineModule.TryGetSubroutine<Scp079DoorStateChanger>(out var doors)) return;
-        ConfigureScanner(role, area.Room.Zone);
 
-        foreach (var hostile in Service.Scene)
+        if (role.SubroutineModule.TryGetSubroutine<Scp079PingAbility>(out var ping) && ping.IsReady && !supporting)
+            UseAbility(ping, w =>
+            {
+                w.WriteByte((byte)Scp079PingType.Human);
+                w.WriteRelativePosition(new RelativePosition(hostile.Position));
+                w.WriteVector3(Vector3.up);
+            });
+        if (hostile.Room?.Base != room.Room) return;
+        if (!RoundParticipants.BlackoutActive &&
+            role.SubroutineModule.TryGetSubroutine<Scp079TeslaAbility>(out var tesla) && tesla.IsReady &&
+            TeslaGate.AllGates.Any(gate => (gate.transform.position - hostile.Position).sqrMagnitude < 22f &&
+                WithCamera(gate.transform.position + Vector3.up) &&
+                !Service.Scene.Any(ally => !ally.IsDestroyed && ally != Player && ally.IsSCP && ally.IsAlive &&
+                    (ally.Position - gate.transform.position).sqrMagnitude < 28f &&
+                    CanNotice(ally, eye.CameraPosition, forward, 30f))))
         {
-            if (!Enemies(Player, hostile) || hostile.Room?.Base != area.Room ||
-                !ClearLine(eye.CameraPosition, AimPoint(hostile))) continue;
-            if (role.SubroutineModule.TryGetSubroutine<Scp079PingAbility>(out var ping) && ping.IsReady &&
-                priority < 12f)
+            UseAbility(tesla);
+            return;
+        }
+        if (supporting && role.SubroutineModule.TryGetSubroutine<Scp079LockdownRoomAbility>(out var lockdown) &&
+            lockdown.IsReady && hostile.RoleBase is IFpcRole fpc &&
+            fpc.FpcModule.CurrentMovementState == PlayerMovementState.Sprinting)
+        {
+            UseAbility(lockdown);
+            return;
+        }
+        if (supporting && RoundParticipants.Mode != "blackout")
+        {
+            if (contacts >= 4 && role.SubroutineModule.TryGetSubroutine<Scp079BlackoutZoneAbility>(out var zone) && zone.IsReady)
             {
-                UseAbility(ping, w =>
-                {
-                    w.WriteByte((byte)Scp079PingType.Human);
-                    w.WriteRelativePosition(new RelativePosition(hostile.Position));
-                    w.WriteVector3(Vector3.up);
-                });
-            }
-            if (RoundParticipants.Mode != "blackout" &&
-                role.SubroutineModule.TryGetSubroutine<Scp079TeslaAbility>(out var tesla) && tesla.IsReady &&
-                TeslaGate.AllGates.Any(gate => (gate.transform.position - hostile.Position).sqrMagnitude < 22f &&
-                    !Service.Scene.Any(ally => ally.IsSCP && ally.IsAlive &&
-                        (ally.Position - gate.transform.position).sqrMagnitude < 28f)))
-            {
-                UseAbility(tesla);
+                UseAbility(zone, w => w.WriteByte((byte)room.Room.Zone));
                 return;
             }
-            if (role.SubroutineModule.TryGetSubroutine<Scp079LockdownRoomAbility>(out var lockdown) &&
-                lockdown.IsReady && priority >= 12f &&
-                hostile.RoleBase is IFpcRole fpc && fpc.FpcModule.CurrentMovementState == PlayerMovementState.Sprinting)
-            {
-                UseAbility(lockdown);
-                return;
-            }
-            if (RoundParticipants.Mode != "blackout" &&
-                role.SubroutineModule.TryGetSubroutine<Scp079BlackoutZoneAbility>(out var zone) && zone.IsReady &&
-                priority >= 12f && Service.Scene.Count(other => Enemies(Player, other) && other.Room?.Zone == area.Room.Zone) >= 4)
-            {
-                UseAbility(zone, w => w.WriteByte((byte)area.Room.Zone));
-                return;
-            }
-            if (RoundParticipants.Mode != "blackout" &&
-                role.SubroutineModule.TryGetSubroutine<Scp079BlackoutRoomAbility>(out var dark) && dark.IsReady &&
-                priority >= 12f)
+            if (role.SubroutineModule.TryGetSubroutine<Scp079BlackoutRoomAbility>(out var dark) && dark.IsReady)
             {
                 UseAbility(dark);
                 return;
             }
-            foreach (var edge in area.Exits)
+        }
+        if (!role.SubroutineModule.TryGetSubroutine<Scp079DoorStateChanger>(out var doors)) return;
+        foreach (var edge in room.Exits)
+        {
+            if (edge.Door is not { } door || edge.Lift != null || DoorIsBroken(door) ||
+                (hostile.Position - edge.Entrance).sqrMagnitude > 64 || !WithCamera(edge.Entrance + Vector3.up)) continue;
+            if (door.TargetState)
             {
-                if (edge.Door is not { } door || edge.Lift != null ||
-                    (hostile.Position - edge.Entrance).sqrMagnitude > 64 ||
-                    !ClearLine(eye.CameraPosition, edge.Entrance + Vector3.up)) continue;
-                if (door.TargetState)
-                {
-                    UseAbility(doors, w => w.WriteUInt(door.netId));
-                    return;
-                }
-                if (door.ActiveLocks == 0 &&
-                    role.SubroutineModule.TryGetSubroutine<Scp079DoorLockChanger>(out var locked))
-                {
-                    UseAbility(locked, w => w.WriteUInt(door.netId));
-                    return;
-                }
+                UseAbility(doors, w => w.WriteUInt(door.netId));
+                return;
+            }
+            if (door.ActiveLocks == 0 && role.SubroutineModule.TryGetSubroutine<Scp079DoorLockChanger>(out var locked))
+            {
+                UseAbility(locked, w => w.WriteUInt(door.netId));
+                return;
             }
         }
     }

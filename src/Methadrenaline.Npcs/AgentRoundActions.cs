@@ -29,7 +29,7 @@ internal sealed partial class Agent
         {
             if (RoundParticipants.IsHunter(Player) || grenadePrimed) return false;
             if (visibleEnemy == null)
-                return (supplies != null || area!.Loot.Count > 0) && TryLoot(now, false);
+                return TryLoot(now, false);
             if (!RoundParticipants.HuntStarted || now < observationStart) return false;
             if (searching != null) CancelSearch();
             supplies = null;
@@ -96,7 +96,7 @@ internal sealed partial class Agent
         Vector3? cue = null;
         foreach (var other in Service.Scene)
         {
-            if (!other.IsAlive || !RoundParticipants.IsCarrier(other)) continue;
+            if (!other.IsAlive || !RoundParticipants.IsCarrier(other) || RoundParticipants.IsCarrierIsolated(other)) continue;
             float distance = (other.Position - Player.Position).sqrMagnitude;
             if (distance >= nearest) continue;
             nearest = distance;

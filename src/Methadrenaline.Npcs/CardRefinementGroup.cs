@@ -13,10 +13,12 @@ internal sealed class CardRefinementGroup
 {
     internal enum Stage { Gathering, Starting, Processing, Collecting }
 
-    internal sealed class Member(Agent agent, int slot)
+    internal sealed class Member(Agent agent, int slot, float now)
     {
         internal readonly Agent Agent = agent;
         internal readonly int Slot = slot;
+        internal readonly float WaitUntil = now + agent.RefinementPatience();
+        internal readonly float Initiative = agent.MachineInitiative();
         internal ItemPickupBase? Source;
         internal Pickup? Card;
         internal ushort Serial;
@@ -25,6 +27,9 @@ internal sealed class CardRefinementGroup
         internal bool Processed;
         internal bool Done;
         internal bool Collected;
+        internal int Witnesses;
+        internal readonly float[] NoticedUntil = new float[MaximumMembers];
+        internal readonly Vector3[] NoticedPosition = new Vector3[MaximumMembers];
 
         internal void Track(Pickup? pickup)
         {
@@ -45,51 +50,51 @@ internal sealed class CardRefinementGroup
     private readonly Dictionary<Agent, Member> queued = new();
     private Dictionary<Agent, Member> Members => active.Members;
     private readonly HashSet<Agent> attemptedOperators = new();
-    private float deadline, operatorUntil;
+    private float deadline, operatorUntil, inspectInputAt;
     private bool acceptsNewMembers = true;
 
     internal Stage Phase { get; private set; }
     internal Agent? Operator { get; private set; }
+    internal bool Solo => Members.Count == 1;
 
     internal Member? Find(Agent agent) => Members.TryGetValue(agent, out var member) ? member :
         queued.TryGetValue(agent, out var waitingMember) ? waitingMember : null;
     internal bool IsActive(Member member) => Members.TryGetValue(member.Agent, out var activeMember) && activeMember == member;
     internal bool Collecting(Agent agent) => Phase == Stage.Collecting && Find(agent) is { Done: false } member && IsActive(member);
+    internal bool CheckIntake(float now) => now >= inspectInputAt;
 
     internal Member Join(Agent agent, float now)
     {
-        if (Find(agent) is { } member)
-        {
-            if (!IsActive(member)) member.Done = false;
-            return member;
-        }
+        if (Find(agent) is { } member) return member;
         if (acceptsNewMembers && waiting.Count == 0 && Phase == Stage.Gathering && Members.Count < MaximumMembers)
         {
-            if (Members.Count == 0) deadline = now + 28f;
-            return Add(active, agent);
+            if (Members.Count == 0) deadline = now + 18f;
+            return Add(active, agent, now);
         }
         if (recruiting == null || recruiting.Members.Count == MaximumMembers)
         {
             recruiting = new Batch();
             waiting.Enqueue(recruiting);
         }
-        return queued[agent] = Add(recruiting, agent);
+        return queued[agent] = Add(recruiting, agent, now);
     }
 
-    private static Member Add(Batch batch, Agent agent) =>
-        batch.Members[agent] = new Member(agent, batch.Members.Count);
+    private static Member Add(Batch batch, Agent agent, float now) =>
+        batch.Members[agent] = new Member(agent, batch.Members.Count, now);
 
     internal void Submit(Member member, Pickup card, float now)
     {
         member.Source = card.Base;
         member.Submitted = true;
         member.Track(card);
-        deadline = Mathf.Max(deadline, now + 8f);
+        foreach (var witness in Members.Values)
+            if (witness == member || !witness.Done && witness.Agent.CanSeeTarget(member.Agent.Player))
+                member.Witnesses |= 1 << witness.Slot;
+        deadline = Mathf.Min(deadline, now + 8f);
     }
 
     internal static Vector3 IntakeHalfSize(Scp914Controller machine)
     {
-        // The game processes an axis-aligned box even when the room is rotated.
         Vector3 half = machine.IntakeChamber.rotation * machine.ChamberSize / 2f;
         return new Vector3(Mathf.Abs(half.z), Mathf.Abs(half.y), Mathf.Abs(half.x));
     }
@@ -133,9 +138,7 @@ internal sealed class CardRefinementGroup
                 Finish(member, now, retry: true);
                 continue;
             }
-            var room = player.Room;
-            bool walkingToIntake = Phase == Stage.Gathering && !member.Submitted && room?.Zone == FacilityZone.LightContainment;
-            if (!walkingToIntake && room?.Name != RoomName.Lcz914) Finish(member, now, retry: true);
+            if (player.Room?.Name != RoomName.Lcz914) Finish(member, now, retry: true);
         }
         if (Members.Values.All(member => member.Done))
         {
@@ -154,16 +157,12 @@ internal sealed class CardRefinementGroup
         switch (Phase)
         {
             case Stage.Gathering:
-                if (machine.IsUpgrading)
-                {
-                    deadline = now + 28f;
-                    return;
-                }
+                if (machine.IsUpgrading && now < deadline) return;
                 if (now < deadline && Members.Values.Any(m => !m.Done && !m.Submitted)) return;
                 foreach (var member in Members.Values.Where(m => !m.Submitted && !m.Done))
                     Finish(member, now, retry: true);
                 Phase = Stage.Starting;
-                deadline = now + 20f;
+                deadline = now + 16f;
                 break;
             case Stage.Starting:
                 if (now >= deadline) BeginCollection(now);
@@ -189,8 +188,8 @@ internal sealed class CardRefinementGroup
         if (Operator != null) return;
         Operator = Members.Values.Where(m => m is { Submitted: true, Done: false } &&
                 m.Agent.AvailableToOperate914 && !attemptedOperators.Contains(m.Agent))
-            .OrderBy(m => Members.Keys.Count(peer => peer.RemembersCardThief(m.Agent)))
-            .ThenBy(m => (m.Agent.Player.Position - machine.transform.position).sqrMagnitude)
+            .OrderBy(m => (m.Agent.Player.Position - machine.transform.position).magnitude - m.Initiative * 2f -
+                (Members.Keys.Any(peer => m.Agent.RemembersCardThief(peer) && m.Agent.CanSeeTarget(peer.Player)) ? 2f : 0f))
             .Select(m => m.Agent).FirstOrDefault();
         operatorUntil = now + 9f;
     }
@@ -200,7 +199,7 @@ internal sealed class CardRefinementGroup
         var returning = new Batch();
         foreach (var member in Members.Values)
             if (member.Collected && member.Agent.WantsCardRefinement(now))
-                queued[member.Agent] = Add(returning, member.Agent);
+                queued[member.Agent] = Add(returning, member.Agent, now);
         if (returning.Members.Count > 0)
         {
             waiting.Enqueue(returning);
@@ -216,7 +215,7 @@ internal sealed class CardRefinementGroup
             foreach (var member in next.Members.Values)
             {
                 queued.Remove(member.Agent);
-                if (!member.Done && member.Agent.WantsCardRefinement(now)) Add(active, member.Agent);
+                if (!member.Done && now < member.WaitUntil && member.Agent.WantsCardRefinement(now)) Add(active, member.Agent, now);
             }
             if (Members.Count > 0)
             {
@@ -227,11 +226,12 @@ internal sealed class CardRefinementGroup
         attemptedOperators.Clear();
         Phase = Stage.Gathering;
         Operator = null;
-        deadline = now + 28f;
+        deadline = now + 18f;
     }
 
     private void BeginCollection(float now)
     {
+        inspectInputAt = Phase == Stage.Processing ? now + 9f : now;
         Phase = Stage.Collecting;
         Operator = null;
         deadline = now + 16f;
@@ -246,30 +246,33 @@ internal sealed class CardRefinementGroup
         member.Track(result.ResultingPickups?.Where(p => p && UsefulLoot.IsCard(p.Info.ItemId)).Select(Pickup.Get).FirstOrDefault());
     }
 
-    internal Pickup? SelectCard(Member member)
+    internal Pickup? SelectCard(Member member, float now)
     {
         if (member.Done || Phase != Stage.Collecting) return null;
-        var own = Available(member.Card, member.Target);
-        if (member.Agent.StealsRefinedCards)
+        Pickup? own = null;
+        float best = float.NegativeInfinity;
+        foreach (var other in Members.Values)
         {
-            float best = own == null ? 0f : member.Agent.RefinedCardValue(own);
-            foreach (var other in Members.Values)
+            bool witness = (other.Witnesses & 1 << member.Slot) != 0;
+            if (other.Done || !witness && !member.Agent.StealsRefinedCards ||
+                other.Card is not { IsDestroyed: false, IsSpawned: true } card || !member.Agent.SeesRefinedCard(card)) continue;
+            if (witness)
             {
-                if (other == member || other.Done || !other.Processed ||
-                    Available(other.Card, member.Target) is not { } offered) continue;
-                float value = member.Agent.RefinedCardValue(offered);
-                if (value <= best) continue;
-                own = offered;
-                best = value;
+                other.NoticedUntil[member.Slot] = now + 1.5f;
+                other.NoticedPosition[member.Slot] = card.Position;
             }
+            if (other != member && (!member.Agent.StealsRefinedCards || !other.Processed) ||
+                card.IsLocked || card.IsInUse && card.Serial != member.Target) continue;
+            float value = member.Agent.RefinedCardValue(card);
+            if (other == member) value += .1f;
+            else if (value <= 0f) continue;
+            if (value <= best) continue;
+            own = card;
+            best = value;
         }
         member.Target = own?.Serial ?? 0;
         return own;
     }
-
-    private static Pickup? Available(Pickup? card, ushort previousTarget) =>
-        card is { IsDestroyed: false, IsSpawned: true, IsLocked: false } && (!card.IsInUse || card.Serial == previousTarget)
-            ? card : null;
 
     private Member? OwnerOf(ushort serial) => serial == 0 ? null : Members.Values.FirstOrDefault(m => !m.Done && m.Serial == serial);
 
@@ -277,23 +280,28 @@ internal sealed class CardRefinementGroup
         !UsefulLoot.IsCard(card.Type) || OwnerOf(card.Serial) == null ||
         Phase == Stage.Collecting && Members.TryGetValue(agent, out var member) && !member.Done && member.Target == card.Serial;
 
-    internal void PickedUp(Agent? agent, ushort serial, float now)
+    internal void PickedUp(Player player, Agent? agent, ushort serial, float now)
     {
         if (OwnerOf(serial) is not { } owner) return;
         owner.Track(null);
-        if (agent != owner.Agent && agent != null && Members.TryGetValue(agent, out var thief))
+        if (player != owner.Agent.Player)
         {
+            bool ownerWitnessed = false;
             foreach (var member in Members.Values)
-                if (member != thief) member.Agent.ReactToCardTheft(agent);
-            agent.CollectedRefinedCard(now);
-            thief.Collected = true;
-            Finish(thief, now, retry: false);
+            {
+                if (member.Done || member.Agent == agent ||
+                    !AgentFacilityDecision.WitnessedTheft(owner.Witnesses, member.Slot, owner.NoticedUntil[member.Slot] >= now,
+                        member.Agent.CanSeeTarget(player), member.Agent.CanInspect(owner.NoticedPosition[member.Slot] + Vector3.up * .1f, 9f))) continue;
+                member.Agent.ReactToCardTheft(player, agent);
+                if (member == owner) ownerWitnessed = true;
+            }
+            if (ownerWitnessed) Finish(owner, now, retry: true);
         }
-        if (agent == owner.Agent)
+        if (agent != null && Members.TryGetValue(agent, out var recipient) && !recipient.Done)
         {
-            agent.CollectedRefinedCard(now);
-            owner.Collected = true;
-            Finish(owner, now, retry: false);
+            recipient.Collected = owner.Processed;
+            if (recipient.Collected) agent.CollectedRefinedCard(serial, now);
+            Finish(recipient, now, retry: !recipient.Collected);
         }
     }
 
