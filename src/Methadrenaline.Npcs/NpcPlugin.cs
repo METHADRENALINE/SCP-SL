@@ -24,6 +24,8 @@ using PlayerRoles.PlayableScps.Scp939;
 using PlayerRoles.PlayableScps.Scp939.Mimicry;
 using Scp914;
 using UnityEngine;
+using VoiceChat;
+using VoiceChat.Networking;
 using Logger = LabApi.Features.Console.Logger;
 
 namespace Methadrenaline.Npcs;
@@ -195,6 +197,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         ServerEvents.MapGenerated += MapGenerated;
         ServerEvents.WaitingForPlayers += Waiting;
         ServerEvents.RoundRestarted += Restarted;
+        ServerEvents.WaveRespawned += HeardWave;
         PlayerEvents.ChangedRole += RoleChanged;
         PlayerEvents.ChangedItem += ItemChanged;
         PlayerEvents.Left += Left;
@@ -205,6 +208,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         Scp096TargetsTracker.OnTargetRemoved += RageEnded;
         Scp939Events.MimickedEnvironment += Mimicked;
         PlayerEvents.ShotWeapon += WeaponHeard;
+        VoiceTransceiver.OnVoiceMessageReceiving += VoiceHeard;
         RoundParticipants.HeardInHunt += HuntNoise;
         RoundParticipants.Sneezed += SneezeHeard;
         DoorEvents.OnDoorAction += DoorHeard;
@@ -249,6 +253,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         foreach (var actor in order)
         {
             actor.SoftReset();
+            actor.ResetRoundKnowledge();
             actor.ClearCardTheftMemory();
             actor.Cries.ResetRound();
             actor.NextDecision = 0;
@@ -297,6 +302,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         if (mapDirty && now >= mapReadyAt && MapGeneration.RoomIdentifier.AllRoomIdentifiers.Count > 6)
         {
             mapDirty = false;
+            foreach (var actor in order) actor.ResetRoundKnowledge();
             Map.Rebuild();
         }
         if (now >= nextBake)
@@ -502,32 +508,6 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         attackSlots--;
         return true;
     }
-    internal void ShareContact(Agent source, Player hostile, Vector3 position)
-    {
-        string mode = RoundParticipants.Mode;
-        if (mode == "hideandseek" || source.Player.IsDisarmed || RoundParticipants.IsCouncilAgent(source.Player)) return;
-        Vector3 origin = source.Player.Position;
-        foreach (var agent in order)
-        {
-            if (agent == source || !agent.Player.IsAlive || agent.Player.Team != source.Player.Team ||
-                (agent.Player.Position - origin).sqrMagnitude > 150f ||
-                RoundParticipants.IsCouncilAgent(agent.Player) ||
-                !Agent.ClearLine(source.Player.Camera.position, Agent.AimPoint(agent.Player))) continue;
-            agent.LearnFromAlly(hostile, position);
-        }
-    }
-
-    internal float Crowding(Agent source, Vector3 goal)
-    {
-        float count = 0;
-        foreach (var agent in order)
-        {
-            if (agent == source || !agent.Player.IsAlive || agent.Goal is not { } other) continue;
-            if ((goal - other).sqrMagnitude < 9 && !Agent.Enemies(source.Player, agent.Player)) count++;
-        }
-        return count;
-    }
-
     private void CryAt(Vector3 position, float now)
     {
         foreach (var agent in order)
@@ -561,10 +541,19 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
                 agent.WitnessKill(ev.OldPosition, attacker);
     }
 
+    private void HeardWave(WaveRespawnedEventArgs ev)
+    {
+        if (RoundParticipants.BlackoutActive || RoundParticipants.Mode != "plain" ||
+            ev.Players.Count == 0 || ev.Wave.Faction != Faction.FoundationStaff) return;
+        float now = Time.realtimeSinceStartup;
+        foreach (var actor in order)
+            if (actor.Player.IsAlive) actor.HeardReinforcements(now);
+    }
+
     private void PickedUpItem(PlayerPickedUpItemEventArgs ev)
     {
         if (ev.Item is KeycardItem card)
-            Refinement.PickedUp(Find(ev.Player.ReferenceHub), card.Serial, Time.realtimeSinceStartup);
+            Refinement.PickedUp(ev.Player, Find(ev.Player.ReferenceHub), card.Serial, Time.realtimeSinceStartup);
     }
 
     private void Hear(Player? player, Vector3 position, float radius, bool gunshot = false)
@@ -588,42 +577,34 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         foreach (var actor in order) actor.ForgetAttacker(player);
     }
 
+    private void VoiceHeard(VoiceMessage message, ReferenceHub listener)
+    {
+        if (message.Channel is not (VoiceChatChannel.Proximity or VoiceChatChannel.Radio) ||
+            listener == null || message.Speaker == null || !actors.TryGetValue(listener, out var agent) || !Round.IsRoundInProgress) return;
+        agent.HeardVoice(message.Speaker, message.Channel, Time.realtimeSinceStartup);
+    }
+
     private void WeaponHeard(PlayerShotWeaponEventArgs ev)
     {
         var shooter = ev.Player;
         Hear(shooter, shooter.Position, 35, gunshot: true);
-        if (Find(shooter.ReferenceHub)?.ReturningFire == true) return;
-        if (bulletHits.TryGetValue(shooter, out var hits) && hits.Frame == Time.frameCount && hits.Victims.Count > 0)
-        {
-            foreach (var actor in hits.Victims) actor.ShotByAlly(shooter);
-            hits.Victims.Clear();
-            return;
-        }
-        var eye = shooter.Camera;
-        Player? first = null;
-        float nearest = 45f;
-        foreach (var other in scene)
-        {
-            if (shooter == other || !other.IsAlive || other.RoleBase is not IFpcRole) continue;
-            var delta = Agent.AimPoint(other) - eye.position;
-            float along = Vector3.Dot(delta, eye.forward);
-            if (along <= 0 || along >= nearest || (delta - eye.forward * along).sqrMagnitude > .6f) continue;
-            (nearest, first) = (along, other);
-        }
-        if (first != null && Find(first.ReferenceHub) is { } victim && Agent.ClearLine(eye.position, Agent.AimPoint(first)))
-            victim.ShotByAlly(shooter);
     }
     private void HuntNoise(Player player, Vector3 position) => Find(player.ReferenceHub)?.HearAt(position);
     private void SneezeHeard(Player source, float radius) => Hear(source, source.Position, radius);
     private void Hurt(PlayerHurtEventArgs ev)
     {
-        if (ev.Attacker is not { } shooter || Find(ev.Player.ReferenceHub) is not { } victim) return;
-        victim.UnderFire(shooter);
-        if (ev.DamageHandler is not PlayerStatsSystem.FirearmDamageHandler || Find(shooter.ReferenceHub)?.ReturningFire == true) return;
+        if (ev.Attacker is not { } shooter) return;
+        var victim = Find(ev.Player.ReferenceHub);
+        victim?.UnderFire(shooter);
+        if (ev.DamageHandler is not PlayerStatsSystem.FirearmDamageHandler) return;
+        var actor = Find(shooter.ReferenceHub);
+        if (actor?.ReturningFire == true) return;
+        actor?.HitFriendly(ev.Player);
+        if (victim == null) return;
         if (!bulletHits.TryGetValue(shooter, out var hits))
             hits.Victims = new HashSet<Agent>();
         if (hits.Frame != Time.frameCount) hits.Victims.Clear();
-        hits.Victims.Add(victim);
+        if (hits.Victims.Add(victim)) victim.ShotByAlly(shooter);
         bulletHits[shooter] = (Time.frameCount, hits.Victims);
     }
 
@@ -635,6 +616,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         ServerEvents.MapGenerated -= MapGenerated;
         ServerEvents.WaitingForPlayers -= Waiting;
         ServerEvents.RoundRestarted -= Restarted;
+        ServerEvents.WaveRespawned -= HeardWave;
         PlayerEvents.ChangedRole -= RoleChanged;
         PlayerEvents.ChangedItem -= ItemChanged;
         PlayerEvents.Left -= Left;
@@ -645,6 +627,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         Scp096TargetsTracker.OnTargetRemoved -= RageEnded;
         Scp939Events.MimickedEnvironment -= Mimicked;
         PlayerEvents.ShotWeapon -= WeaponHeard;
+        VoiceTransceiver.OnVoiceMessageReceiving -= VoiceHeard;
         RoundParticipants.HeardInHunt -= HuntNoise;
         RoundParticipants.Sneezed -= SneezeHeard;
         DoorEvents.OnDoorAction -= DoorHeard;

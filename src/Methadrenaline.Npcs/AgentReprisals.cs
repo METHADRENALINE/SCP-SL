@@ -8,15 +8,17 @@ namespace Methadrenaline.Npcs;
 
 internal sealed partial class Agent
 {
-    private readonly Dictionary<Player, int> replies = new();
-    private Player? replyTarget;
+    private readonly Dictionary<Player, (int Count, float Expires, float ReactAt)> replies = new();
+    private Player? replyTarget, hitAlly;
+    private float hitAllyUntil;
+    private bool learnedReprisals;
     internal bool ReturningFire { get; private set; }
 
     private bool MayAttack(Player other)
     {
         if (WantsCardRevenge(other)) return true;
         if (Avoids096(other) || !Enemies(Player, other)) return false;
-        if (RoundParticipants.IsCouncilAgent(Player) || RoundParticipants.IsCouncilAgent(other)) return true;
+        if (RoundParticipants.IsCouncilAgent(Player)) return true;
         if (RoundParticipants.Mode is "plain" or "blackout" && Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist &&
             other.Role is RoleTypeId.ClassD or RoleTypeId.Scientist)
             return fightsRivalCivilians || threatenUntil > Time.realtimeSinceStartup;
@@ -26,7 +28,8 @@ internal sealed partial class Agent
     private void ResetReprisals()
     {
         replies.Clear();
-        replyTarget = null;
+        replyTarget = hitAlly = null;
+        hitAllyUntil = 0;
         ReturningFire = false;
     }
 
@@ -34,38 +37,67 @@ internal sealed partial class Agent
     {
         replies.Remove(player);
         if (replyTarget == player) replyTarget = null;
+        if (hitAlly == player) hitAlly = null;
+    }
+
+    internal void HitFriendly(Player ally)
+    {
+        if (!Player.IsHuman || ally == Player || !ally.IsAlive || Enemies(Player, ally) ||
+            !CanSeeTarget(ally) || CanHealByShot(Player, ally)) return;
+        float now = Time.realtimeSinceStartup;
+        if (hitAlly == ally && now < hitAllyUntil) return;
+        hitAlly = ally;
+        hitAllyUntil = now + 5f;
+        bool armed = ally.CurrentItem is FirearmItem;
+        bool facing = Vector3.Dot(ally.Camera.forward, (Player.Position - ally.Position).normalized) > .72f;
+        if (visibleEnemy != null || random.NextDouble() >= PerceptionRules.ReprisalRisk(armed, facing,
+            profile.SelfPreservation, profile.Intelligence, learnedReprisals)) return;
+        friendlyShot = ally.Position;
+        dodgeUntil = now + profile.Range(.8f, 1.9f);
+        partner = null;
+        NextDecision = Mathf.Min(NextDecision, now + profile.Reaction);
     }
 
     internal void ShotByAlly(Player attacker)
     {
         if (!Player.IsHuman || !Player.IsAlive || !attacker.IsHuman || Enemies(Player, attacker) || attacker == Player) return;
-        if (CanHealByShot(attacker, Player)) return;
-        replies.TryGetValue(attacker, out int shots);
-        replies[attacker] = shots + 1;
+        if (!CanSeeTarget(attacker) || CanHealByShot(attacker, Player)) return;
+        float now = Time.realtimeSinceStartup;
+        if (!replies.TryGetValue(attacker, out var debt) || now >= debt.Expires)
+            debt = (0, 0, now + profile.Reaction * profile.Range(.55f, 1.4f));
+        replies[attacker] = (debt.Count + 1, now + 4f + 6f * profile.Boldness, debt.ReactAt);
+        NextDecision = Mathf.Min(NextDecision, debt.ReactAt);
     }
 
-    private bool OwesReply(Player target) => replyTarget == target && replies.ContainsKey(target);
+    private bool OwesReply(Player target) => replyTarget == target && replies.TryGetValue(target, out var debt) && Time.realtimeSinceStartup < debt.Expires;
 
     private void SpendReply(Player target)
     {
-        if (!replies.TryGetValue(target, out int remaining)) return;
-        if (remaining == 1) ForgetAttacker(target);
-        else replies[target] = remaining - 1;
+        if (!replies.TryGetValue(target, out var debt)) return;
+        if (debt.Count == 1) ForgetAttacker(target);
+        else replies[target] = (debt.Count - 1, debt.Expires, debt.ReactAt);
     }
 
     private bool TryReprisal(float now, bool keepRoute = false)
     {
         if (replies.Count == 0 || Player.IsDisarmed || FindGun() == null) return false;
-        foreach (var attacker in replies.Keys)
+        Player? expired = null;
+        bool urgent = visibleEnemy is { } threat && LooksLikeScp(threat) && (Player.Position - threat.Position).sqrMagnitude < 225f;
+        foreach (var pair in replies)
         {
-            if (attacker.IsDestroyed || !attacker.IsAlive || Enemies(Player, attacker)) continue;
+            var attacker = pair.Key;
+            var debt = pair.Value;
+            if (now >= debt.Expires || attacker.IsDestroyed || !attacker.IsAlive || Enemies(Player, attacker))
+            { expired = attacker; continue; }
+            if (!PerceptionRules.AnswerHit(debt.Count, urgent, profile.Boldness, now - debt.ReactAt) ||
+                !CanSeeTarget(attacker)) continue;
             Vector3 point = AimPoint(attacker);
-            if ((point - Player.Camera.position).sqrMagnitude > 45 * 45 || !ClearLine(Player.Camera.position, point)) continue;
             replyTarget = visibleEnemy = attacker;
             observationStart = now;
             if (!keepRoute) Set(Intent.Fight, null, aim: point);
             return true;
         }
+        if (expired != null) ForgetAttacker(expired);
         replyTarget = null;
         return false;
     }

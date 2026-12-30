@@ -8,6 +8,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/Methadrenaline.Npcs/CryMemory.cs" Link="Npcs/CryMemory.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/PerceptionRules.cs" Link="Npcs/PerceptionRules.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/AgentEquipmentRules.cs" Link="Npcs/AgentEquipmentRules.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/DoorTransitPolicy.cs" Link="Npcs/DoorTransitPolicy.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/AgentFacilityDecision.cs" Link="Npcs/AgentFacilityDecision.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/PerkPreference.cs" Link="Npcs/PerkPreference.cs" />
     <EmbeddedResource Include="../../src/Methadrenaline.Server/Localization/catalog.xml" LogicalName="catalog.xml" />
     <EmbeddedResource Include="../../src/Methadrenaline.Server/Localization/catalog.json" LogicalName="catalog-source.json" />

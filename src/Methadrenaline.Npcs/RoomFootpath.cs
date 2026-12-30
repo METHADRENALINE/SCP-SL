@@ -17,7 +17,7 @@ internal sealed class RoomFootpath
     private float spacing = Step;
     private int cursor, closest;
     private bool partial;
-    private float retry;
+    private float retry, searchStarted;
 
     internal bool HasPathTo(Vector3 target) => cursor < path.Count && (goal - target).sqrMagnitude <= 2.25f;
 
@@ -39,6 +39,7 @@ internal sealed class RoomFootpath
             Reset();
             if (!FacilityMap.Floor(position, out origin, 3.5f)) return false;
             goal = target;
+            searchStarted = now;
             spacing = Mathf.Abs(target.y - origin.y) > 1.5f ? .62f : Step;
             Add(origin, -1, 0);
         }
@@ -73,9 +74,12 @@ internal sealed class RoomFootpath
                 Add(to, next.Index, next.Score - Heuristic(floor) + stride.magnitude);
             }
         }
-        if (path.Count == 0 && frontier.Count == 0 &&
-            closest > 0 && Heuristic(nodes[closest]) + 2.5f < Heuristic(origin))
-            Trace(closest, true);
+        if (path.Count == 0 && (frontier.Count == 0 || now - searchStarted >= .85f))
+        {
+            if (closest > 0 && Heuristic(nodes[closest]) + 2.5f < Heuristic(origin))
+                Trace(closest, true);
+            else if (now - searchStarted >= 3f) frontier.Clear();
+        }
         if (path.Count == 0)
         {
             searching = frontier.Count > 0;

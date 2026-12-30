@@ -95,43 +95,47 @@ internal sealed partial class Agent
         }
         if (shy.StateController.RageState == Scp096RageState.Enraged && target != null)
         {
-            Vector3 point = AimPoint(target);
-            bool inSight = ClearLine(Player.Camera.position, point);
-            if (inSight)
+            if (CanSeeTarget(target))
             {
                 observationStart = now;
                 visibleEnemy = target;
+                if (BreakStalemate(target, now)) return true;
+                Set(Intent.Fight, (target.Position - Player.Position).sqrMagnitude > 1.8f ? target.Position : null,
+                    true, aim: AimPoint(target));
+                return true;
             }
-            if (!inSight && area != null && Service.Map.At(target) is { } destination && destination != area)
+            if (now >= nextRageRoute || rageExit != null && rageExit.From != area)
             {
-                if (now >= nextRageRoute || rageExit?.From != area || rageGoal != destination)
+                nextRageRoute = now + profile.Range(.55f, .98f);
+                memory = target.Position;
+                forgetAt = now + 2.2f;
+                rageGoal = Service.Map.At(memory);
+                rageExit = null;
+                if (area != null && rageGoal != null && rageGoal != area)
                 {
-                    nextRageRoute = now + 1f;
-                    rageGoal = destination;
-                    rageExit = Service.Map.Route(area, destination, RoutingCost);
+                    if (KnowsRoom(rageGoal)) rageExit = Service.Map.Route(area, rageGoal, RoutingCost);
                     if (rageExit == null)
                     {
                         float best = float.PositiveInfinity;
                         foreach (var exit in area.Exits)
                         {
-                            float cost = Passable(exit) + Vector3.Distance(exit.To.Center, target.Position);
+                            if (!KnowsEntrance(exit)) continue;
+                            float cost = Passable(exit) + Vector3.Distance(exit.Entrance, memory);
                             if (IsRecentReverse(exit, now)) cost += 24f;
-                            if (visited.TryGetValue(exit.To, out float last) && now - last < 12f) cost += 12f;
+                            if (KnowsPassage(exit) && visited.TryGetValue(exit.To, out float last) && now - last < 12f) cost += 12f;
                             if (cost < best) { best = cost; rageExit = exit; }
                         }
                     }
                 }
-                if (rageExit != null) return FollowPassage(rageExit, now, Intent.Search, true);
             }
-            float distance = (target.Position - Player.Position).sqrMagnitude;
-            Set(inSight ? Intent.Fight : Intent.Search, distance > 1.8f ? target.Position : null,
-                true, aim: inSight ? point : null);
+            if (rageExit != null) return FollowPassage(rageExit, now, Intent.Search, true);
+            Set(Intent.Search, memory, true);
             return true;
         }
         if (shy.StateController.RageState != Scp096RageState.Docile &&
             shy.StateController.RageState != Scp096RageState.Enraged)
         {
-            Set(Intent.Ambush, null, quiet: true, aim: target != null && ClearLine(Player.Camera.position, AimPoint(target)) ? target.Position : null);
+            Set(Intent.Ambush, null, quiet: true, aim: target != null && CanSeeTarget(target) ? target.Position : null);
             return true;
         }
         return false;
@@ -166,7 +170,7 @@ internal sealed partial class Agent
                     if (doctor.SubroutineModule.TryGetSubroutine<Scp049SenseAbility>(out var sense) && sense.Cooldown.IsReady)
                         UseAbility(sense, writer => writer.WriteReferenceHub(enemy.ReferenceHub));
                     if (doctor.SubroutineModule.TryGetSubroutine<Scp049CallAbility>(out var call) && call.Cooldown.IsReady &&
-                        Service.Scene.Any(p => p.Role == RoleTypeId.Scp0492 && (p.Position - Player.Position).sqrMagnitude < 625f))
+                        Service.Scene.Any(p => p.Role == RoleTypeId.Scp0492 && (p.Position - Player.Position).sqrMagnitude < 625f && CanSeeTarget(p)))
                         UseAbility(call);
                     nextAbility = now + 1.15f;
                 }
@@ -375,14 +379,15 @@ internal sealed partial class Agent
                 UseAbility(charge);
                 nextAbility = now + 1.2f;
                 return true;
-            case Scp173Role statue when range is > 2.6f and < 8f &&
+            case Scp173Role statue when range is > .85f and < Scp173TeleportAbility.BlinkDistance &&
+                statue.SubroutineModule.TryGetSubroutine<Scp173ObserversTracker>(out var observers) && observers.IsObserved &&
                 statue.SubroutineModule.TryGetSubroutine<Scp173BlinkTimer>(out var timer) && timer.AbilityReady &&
                 statue.SubroutineModule.TryGetSubroutine<Scp173TeleportAbility>(out var blink):
                 UseAbility(blink, writer =>
                 {
                     writer.WriteByte(2);
                     writer.WriteQuaternion(Player.Camera.rotation);
-                    writer.WriteFloat(Mathf.Max(.8f, Flat(enemy.Position - Player.Position).magnitude - .65f));
+                    writer.WriteFloat(Mathf.Clamp(Flat(enemy.Position - Player.Position).magnitude - .8f, .05f, Scp173TeleportAbility.BlinkDistance));
                     writer.WriteReferenceHub(enemy.ReferenceHub);
                 });
                 nextAbility = now + .75f;
@@ -450,7 +455,7 @@ internal sealed partial class Agent
             if (corpse.Base is not DynamicRagdoll { } body || body.Info.RoleType.GetTeam() == Team.SCPs ||
                 Service.Map.At(corpse.Position) != area || RecentlyFailed(corpse.Position, now)) continue;
             float square = (corpse.Position - Player.Position).sqrMagnitude;
-            if (square >= range || !ClearLine(Player.Camera.position, corpse.Position + Vector3.up * .32f)) continue;
+            if (square >= range || !CanInspect(corpse.Position + Vector3.up * .32f, 15f)) continue;
             (nearest, range) = (corpse, square);
         }
         if (nearest == null) return false;

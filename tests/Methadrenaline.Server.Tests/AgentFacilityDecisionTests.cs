@@ -1,0 +1,85 @@
+using Methadrenaline.Npcs;
+using Xunit;
+
+namespace Methadrenaline.Server.Tests;
+
+public sealed class AgentFacilityDecisionTests
+{
+    [Theory]
+    [InlineData(false, false, 0)]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, 1)]
+    [InlineData(true, true, 2)]
+    public void GeneratorCoverPrecedesEitherSwitch(bool open, bool defend, int button)
+    {
+        Assert.Equal(button, AgentFacilityDecision.GeneratorControl(open, defend));
+    }
+
+    [Fact]
+    public void NoRevengeForAnUnseenDropOrAnUnseenPickup()
+    {
+        const int witnesses = 1 << 2 | 1 << 7;
+        for (int slot = 0; slot < 8; slot++)
+        {
+            Assert.Equal(slot is 2 or 7, AgentFacilityDecision.WitnessedTheft(witnesses, slot, true, true, true));
+            Assert.False(AgentFacilityDecision.WitnessedTheft(witnesses, slot, false, true, true));
+            Assert.False(AgentFacilityDecision.WitnessedTheft(witnesses, slot, true, false, true));
+            Assert.False(AgentFacilityDecision.WitnessedTheft(witnesses, slot, true, true, false));
+        }
+    }
+
+    [Fact]
+    public void APartnerAtAWorkingMachineRaisesTheChanceOfWaitingWithoutForcingIt()
+    {
+        float stranger = AgentFacilityDecision.WatchPartnerChance(.5f, .8f, false, false);
+        float partner = AgentFacilityDecision.WatchPartnerChance(.5f, .8f, true, false);
+        float running = AgentFacilityDecision.WatchPartnerChance(.5f, .8f, true, true);
+        Assert.True(0 < stranger && stranger < partner && partner < running && running < 1);
+        Assert.True(AgentFacilityDecision.WatchPartnerChance(1, 1, true, true) < 1);
+    }
+
+    [Fact]
+    public void PocketPreferenceNeverExcludesAVisiblePassage()
+    {
+        float remembered = AgentFacilityDecision.PocketWeight(1f, 0f, .2f, true);
+        float firstVisit = AgentFacilityDecision.PocketWeight(1f, 0f, .2f, false);
+        float otherSide = AgentFacilityDecision.PocketWeight(.35f, -1f, .2f, false);
+        Assert.True(remembered > firstVisit && firstVisit > otherSide && otherSide > 0);
+    }
+
+    [Fact]
+    public void AccessIsProtectedWhenThereIsAWorseCardToExperimentWith()
+    {
+        Assert.False(AgentFacilityDecision.MayRefine(false, false, false, false));
+        Assert.False(AgentFacilityDecision.MayRefine(true, true, false, true));
+        Assert.False(AgentFacilityDecision.MayRefine(true, false, true, true));
+        Assert.True(AgentFacilityDecision.MayRefine(true, false, false, true));
+        Assert.True(AgentFacilityDecision.MayRefine(true, true, true, false));
+    }
+
+    [Fact]
+    public void RiskierSettingRequiresASpareAndAnEmptyQueue()
+    {
+        Assert.Equal(0f, AgentFacilityDecision.ExperimentChance(false, true, 1, 0));
+        Assert.Equal(0f, AgentFacilityDecision.ExperimentChance(true, false, 1, 0));
+        float chance = AgentFacilityDecision.ExperimentChance(true, true, .9f, .1f);
+        Assert.InRange(chance, .1f, .5f);
+        Assert.True(chance > AgentFacilityDecision.ExperimentChance(true, true, .9f, .9f));
+    }
+
+    [Fact]
+    public void DeniedAttemptsBlockOnlyTheSameControlInTheSameState()
+    {
+        var target = new object();
+        var attempts = new AgentFacilityDecision.Attempts();
+        for (int second = 0; second < 3; second++)
+        {
+            Assert.True(attempts.CanTry(target, 1, second));
+            attempts.Failed(target, 1, second);
+        }
+        Assert.False(attempts.CanTry(target, 1, 3f));
+        Assert.True(attempts.CanTry(target, 2, 3f));
+        Assert.True(attempts.CanTry(new object(), 1, 3f));
+        Assert.True(attempts.CanTry(target, 1, 22f));
+    }
+}

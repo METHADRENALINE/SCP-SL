@@ -75,11 +75,12 @@ internal sealed partial class Agent
             foreach (var edge in area!.Exits)
             {
                 if (edge.Lift == null || surfaceLandings.Contains(edge)) continue;
-                bool deploymentGate = IsAssignedGate(edge);
                 Vector3 point = edge.LiftApproach ?? edge.Across(-1.4f);
-                float gap = (point - position).sqrMagnitude;
-                if (deploymentGate || gap < 16f || gap < 34f * 34f && ClearLine(Player.Camera.position, point + Vector3.up))
+                if (KnowsPassage(edge) || CanInspect(point + Vector3.up, 34f))
+                {
+                    noticed.Add(edge);
                     surfaceLandings.Add(edge);
+                }
             }
             if (evacuating && now >= nextEscapeScan && (!knownEvacuation.HasValue || RecentlyFailed(knownEvacuation.Value, now)))
             {
@@ -122,7 +123,7 @@ internal sealed partial class Agent
                 Vector3 probe = position + direction * reach;
                 if (!NavMesh.SamplePosition(probe, out var hit, 3f, NavMesh.AllAreas) ||
                     Service.Map.At(hit.position + Vector3.up) != area || RecentlyFailed(hit.position, now) ||
-                    !ClearLine(Player.Camera.position, hit.position + Vector3.up)) continue;
+                    !CanInspect(hit.position + Vector3.up, 18f)) continue;
                 surfaceVisits.TryGetValue(StreetCell(hit.position), out float last);
                 float score = (last > 0 ? Mathf.Min(0f, (now - last) * .12f - 12f) : 3f) +
                     Vector3.Dot(direction, Player.Camera.forward) * 2f + profile.Range(0, 2.5f) + reach * .1f;
@@ -138,14 +139,15 @@ internal sealed partial class Agent
             if (approach.sqrMagnitude > 18f * 18f || Mathf.Abs(approach.y) > 2.5f) continue;
             Vector3 inward = Flat(door.transform.forward).normalized;
             if (Vector3.Dot(approach, inward) < 0) inward = -inward;
-            if (!ClearLine(Player.Camera.position, threshold - inward * 1.5f + Vector3.up) ||
+            if (!CanInspect(threshold - inward * 1.5f + Vector3.up, 18f) ||
                 !FacilityMap.StandingFloor(threshold + inward * 2.5f, out var floor)) continue;
             outdoorDoors.Add(door);
             target = floor;
             break;
         }
-        surfaceStep = target ?? RandomPoint(area!, now);
-        surfaceUntil = now + (target.HasValue ? 9f : 3f);
+        if (!target.HasValue) { LookAround(now); return; }
+        surfaceStep = target;
+        surfaceUntil = now + 9f;
         Set(intent, surfaceStep, true);
     }
 
@@ -159,6 +161,8 @@ internal sealed partial class Agent
         float shortest = float.PositiveInfinity;
         foreach (var zone in Escape.EscapeZones)
         {
+            var landmark = zone.ClosestPoint(Player.Camera.position);
+            if (!CanInspect(landmark, 42f) && !CanInspect(zone.center, 42f)) continue;
             for (int i = 0; i < 9; i++)
             {
                 Vector3 probe = zone.center;

@@ -27,6 +27,8 @@ internal sealed class FacilityMap : IDisposable
         internal readonly List<Pickup> Loot = new();
         internal readonly List<LockerChamber> Storage = new();
         internal readonly List<Vector3> PocketExits = new();
+        internal readonly List<Transform> WarheadDisplays = new();
+        internal readonly List<Transform> LightDisplays = new();
         internal TeslaGate? Tesla;
         internal BreakableWindow? RecontainmentGlass;
         internal BreakableWindow? GateWindow;
@@ -45,7 +47,7 @@ internal sealed class FacilityMap : IDisposable
         internal readonly DoorVariant? Door = door;
         internal readonly ElevatorChamber? Lift = lift;
         internal readonly ElevatorDoor? Destination = destination;
-        internal Transform? Opening;
+        internal Transform? Opening, Sign;
         internal Vector3? LiftApproach;
         internal Vector3? LiftExit;
         internal Vector3? PassageNormal;
@@ -252,6 +254,24 @@ internal sealed class FacilityMap : IDisposable
             else if (negative == edge.To && positive != edge.To || positive == area && negative != area)
                 edge.PassageNormal = -forward;
         }
+
+        foreach (var label in LCZ_Label.AllLabels)
+        {
+            if (!label || !label.chRend || !label.numRend || !label.chRend.sharedMaterial) continue;
+            var marker = label.transform;
+            var destination = At(marker.position + marker.forward * 8f);
+            if (destination?.Room.Zone != FacilityZone.LightContainment) continue;
+            foreach (var back in destination.Exits)
+            {
+                if (back.Door == null || (marker.position - back.Entrance).sqrMagnitude > 23f) continue;
+                foreach (var entry in back.To.Exits)
+                    if (entry.To == destination && entry.Door == back.Door) entry.Sign = marker;
+            }
+        }
+        foreach (var display in UnityEngine.Object.FindObjectsByType<AlphaWarheadScreen>(FindObjectsSortMode.None))
+            At(display.transform.position)?.WarheadDisplays.Add(display.transform);
+        foreach (var display in UnityEngine.Object.FindObjectsByType<LightContainmentZoneDecontamination.DecontaminationElevatorScreen>(FindObjectsSortMode.None))
+            At(display.transform.position)?.LightDisplays.Add(display.transform);
 
         foreach (var group in areas.GroupBy(a => a.Room.Zone))
         {
