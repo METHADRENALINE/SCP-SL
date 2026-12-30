@@ -66,6 +66,7 @@ internal sealed partial class Agent
         if (!replies.TryGetValue(attacker, out var debt) || now >= debt.Expires)
             debt = (0, 0, now + profile.Reaction * profile.Range(.55f, 1.4f));
         replies[attacker] = (debt.Count + 1, now + 4f + 6f * profile.Boldness, debt.ReactAt);
+        Journal?.Emit("npc.reprisal", new { shots = debt.Count + 1, reactIn = Mathf.Max(0, debt.ReactAt - now) }, target: attacker);
         NextDecision = Mathf.Min(NextDecision, debt.ReactAt);
     }
 
@@ -94,6 +95,7 @@ internal sealed partial class Agent
             Vector3 point = AimPoint(attacker);
             replyTarget = visibleEnemy = attacker;
             observationStart = now;
+            Journal?.Contact(attacker, point, now, "reprisal");
             if (!keepRoute) Set(Intent.Fight, null, aim: point);
             return true;
         }

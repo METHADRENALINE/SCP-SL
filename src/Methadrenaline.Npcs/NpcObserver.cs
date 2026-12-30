@@ -15,6 +15,16 @@ namespace Methadrenaline.Npcs;
 
 public static class NpcObserver
 {
+    public static event Action<Player, string, Player?, Vector3?, object?>? Trace;
+
+    internal static bool Listening => Trace != null;
+
+    internal static void Emit(Player actor, string kind, Player? target, Vector3? point, object? data)
+    {
+        try { Trace?.Invoke(actor, kind, target, point, data); }
+        catch (Exception) { }
+    }
+
     public static object? Describe(Player player, Func<Player, int> number, Func<Vector3, int> room)
     {
         if (player == null || player.IsDestroyed || !player.IsAlive || !RoundParticipants.IsRegistered(player)) return null;

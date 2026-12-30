@@ -74,6 +74,7 @@ internal sealed partial class Agent
 
     private void EnterRoom(FacilityMap.Area? previous, FacilityMap.Area here, float now)
     {
+        Journal?.Enter(here, previous);
         visited[here] = now;
         scanUntil = now + profile.Range(1.1f, 2.15f);
         bool insideCheckpoint = here.Room.Name == RoomName.HczCheckpointToEntranceZone;
@@ -142,6 +143,7 @@ internal sealed partial class Agent
         else if (now - readingSince > 30f)
         {
             learnedZones.Add(here.Room.Zone);
+            Journal?.Emit("npc.learned_zone", new { zone = here.Room.Zone.ToString() });
             InterruptMapReading();
         }
     }
@@ -346,6 +348,8 @@ internal sealed partial class Agent
         float highest = float.NegativeInfinity;
         bool bestIsQuickReturn = false;
         int bestEvacuationRank = -1;
+        var journal = Journal;
+        journal?.BeginRoute();
         while (roomsToSearch.Count > 0)
         {
             var room = roomsToSearch.Dequeue();
@@ -414,11 +418,13 @@ internal sealed partial class Agent
                 if (room == start)
                     score -= Mathf.Min(14f, Vector3.Distance(Player.Position, exit.Entrance) * .16f);
                 bool quickReturn = !evacuating && first.Lift == null && now - lastPassageAt < 4f && IsRecentReverse(first, now);
+                journal?.Offer(first, exit.To.Index, familiar, route.Steps + 1, score, rank, quickReturn);
                 if (best == null || rank > bestEvacuationRank || rank == bestEvacuationRank &&
                     (bestIsQuickReturn && !quickReturn || bestIsQuickReturn == quickReturn && score > highest))
                     (best, highest, bestIsQuickReturn, bestEvacuationRank) = (first, score, quickReturn, rank);
             }
         }
+        journal?.Route(now, start, best, intent, desiredZone, needsCheckpoint, needsGate, wantsGun);
         return best;
     }
 

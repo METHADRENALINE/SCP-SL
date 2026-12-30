@@ -7,6 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/Methadrenaline.RoundLog/JournalWriter.cs" Link="RoundLog/JournalWriter.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/CryMemory.cs" Link="Npcs/CryMemory.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/PerceptionRules.cs" Link="Npcs/PerceptionRules.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/AgentEquipmentRules.cs" Link="Npcs/AgentEquipmentRules.cs" />

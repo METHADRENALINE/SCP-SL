@@ -106,6 +106,6 @@ internal sealed partial class Agent
         float distanceRatio = Mathf.Sqrt(nearest) / range;
         if (random.NextDouble() < distanceRatio * distanceRatio) return;
         float error = 9f * distanceRatio;
-        HearAt(point + new Vector3(profile.Range(-error, error), 0, profile.Range(-error, error)));
+        HearAt(point + new Vector3(profile.Range(-error, error), 0, profile.Range(-error, error)), "music");
     }
 }

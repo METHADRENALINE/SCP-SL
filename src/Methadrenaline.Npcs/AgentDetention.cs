@@ -68,6 +68,7 @@ internal sealed partial class Agent
         {
             cuffAfter = now + .65f;
             Disarm(Player.ReferenceHub.connectionToClient, new DisarmMessage(target.ReferenceHub, true, false));
+            Journal?.Emit("npc.detain", new { success = target.IsDisarmed }, target: target);
             if (target.IsDisarmed) Service.RecordInteraction();
             else cuffRefusedUntil = now + 3f;
         }

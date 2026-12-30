@@ -246,7 +246,7 @@ internal sealed partial class Agent
                 rescanRoute = repath = stuckSince = 0;
                 return;
             }
-            if (now >= crossUntil) { RejectPassage(step, now); return; }
+            if (now >= crossUntil) { RejectPassage(step, now, "cross_timeout"); return; }
             if (open && !TransitRules.ContinueCrossing(depth, open!.TargetState,
                 open.GetExactState(), DoorIsBroken(open) || CanPhaseDoor(open)))
             {
@@ -339,7 +339,7 @@ internal sealed partial class Agent
             }
             else if (now - passageProgressAt > (gapToDoor < 5f ? 7f : 12f))
             {
-                RejectPassage(passage, now);
+                RejectPassage(passage, now, "no_progress");
                 return;
             }
             Vector3 near = passage.Across(-1.25f);
@@ -387,7 +387,7 @@ internal sealed partial class Agent
             if (!crossing && Flat(Player.Position - target).sqrMagnitude < .32f)
             {
                 if (stuckSince == 0) stuckSince = now;
-                if (now - stuckSince > (checkpoint ? 5f : 4f)) RejectPassage(passage, now);
+                if (now - stuckSince > (checkpoint ? 5f : 4f)) RejectPassage(passage, now, "threshold");
                 return;
             }
         }
@@ -399,7 +399,7 @@ internal sealed partial class Agent
 
         if (passage == null && goalArea != null && goalArea != area)
         {
-            ForgetGoal(target, now);
+            ForgetGoal(target, now, "no_route");
             return;
         }
         if (passage == null && FollowEscapeRoute(target, now)) return;
@@ -460,6 +460,11 @@ internal sealed partial class Agent
         stalledPassage = null;
         if (lastPassage == edge) return;
         bool quickReturn = edge.Lift == null && now - lastPassageAt < 4f && IsRecentReverse(edge, now);
+        Journal?.Emit("npc.crossed", new
+        {
+            from = edge.From.Index, to = edge.To.Index, quickReturn, lift = edge.Lift != null,
+            elapsed = lastPassage == null ? (float?)null : now - lastPassageAt
+        }, edge.Entrance);
         if (quickReturn) Service.RecordQuickDoorReturn();
         if (edge.Lift == null) recentDoors.Record(edge, now);
         lastPassage = edge;
@@ -500,7 +505,7 @@ internal sealed partial class Agent
         }
         if (now - liftSince > (ridingLift ? 35f : 65f))
         {
-            RejectPassage(edge, now);
+            RejectPassage(edge, now, "lift_timeout");
             return;
         }
 
@@ -582,6 +587,7 @@ internal sealed partial class Agent
                     useAfter = now + .85f;
                     if (watchedPanel != null && watchedPanel.AssignedChamber == lift) watchedPanel = null;
                     lift.ServerInteract(Player.ReferenceHub, inside.ColliderId);
+                    Journal?.Emit("npc.lift", new { action = "depart", from = edge.From.Index, to = edge.To.Index, urgent, moving = !lift.IsReadyForUserInput }, panelLook);
                     Service.RecordInteraction();
                 }
             }
@@ -599,6 +605,7 @@ internal sealed partial class Agent
                 useAfter = now + .8f;
                 if (watchedPanel != null && watchedPanel.AssignedChamber == lift) watchedPanel = null;
                 door.ServerInteract(Player.ReferenceHub, panel!.ColliderId);
+                Journal?.Emit("npc.lift", new { action = "call", from = edge.From.Index, to = edge.To.Index, moving = !lift.IsReadyForUserInput }, panelLook);
                 if (!lift.IsReadyForUserInput)
                 {
                     Service.HoldLift(lift, now);
@@ -726,8 +733,13 @@ internal sealed partial class Agent
         return Vector3.Dot(Player.Camera.forward, (panelLook.Value - Player.Camera.position).normalized) >= .97f;
     }
 
-    private void RejectPassage(FacilityMap.Passage edge, float now)
+    private void RejectPassage(FacilityMap.Passage edge, float now, string reason)
     {
+        Journal?.Emit("npc.rejected", new
+        {
+            from = edge.From.Index, to = edge.To.Index, reason, crossing, ridingLift, completePath, approachLocked,
+            stalled = stuckSince > 0 ? now - stuckSince : 0, avoidSeconds = 14
+        }, edge.Entrance);
         footpath.Reset();
         detour = null;
         SetThreshold(null);
@@ -806,8 +818,8 @@ internal sealed partial class Agent
             if (stuckSince == 0) stuckSince = now;
             if (now - stuckSince > 2.7f)
             {
-                if (passage is { } blocked) RejectPassage(blocked, now);
-                else ForgetGoal(target, now);
+                if (passage is { } blocked) RejectPassage(blocked, now, "no_path");
+                else ForgetGoal(target, now, "no_path");
             }
             return;
         }
@@ -820,7 +832,7 @@ internal sealed partial class Agent
         {
             if (TryDetour(position, target, now)) return;
             if (stuckSince == 0) stuckSince = now;
-            if (now - stuckSince > 2.7f && passage is { } blocked) RejectPassage(blocked, now);
+            if (now - stuckSince > 2.7f && passage is { } blocked) RejectPassage(blocked, now, "height");
             return;
         }
         if (!RoundParticipants.BlackoutActive && area?.Tesla is { } tesla &&
@@ -869,8 +881,8 @@ internal sealed partial class Agent
                 return;
             }
             if (!crossing && !liftThreshold && !requirePath && TryDetour(position, target, now)) return;
-            if (passage is { } blocked) RejectPassage(blocked, now);
-            else ForgetGoal(target, now);
+            if (passage is { } blocked) RejectPassage(blocked, now, "stuck");
+            else ForgetGoal(target, now, "stuck");
         }
         else if (now - stuckSince > .8f && now >= nextJump && !stealth && Motor != null && MaySidestep(position))
         {
@@ -942,8 +954,12 @@ internal sealed partial class Agent
         spacing = CanWalkDirect(position, position + side * stride, false, null) ? side : Vector3.zero;
     }
 
-    private void ForgetGoal(Vector3 target, float now)
+    private void ForgetGoal(Vector3 target, float now, string reason)
     {
+        Journal?.Emit("npc.abandoned", new
+        {
+            reason, intent = Intent.ToString(), area = area?.Index, stalled = stuckSince > 0 ? now - stuckSince : 0, avoidSeconds = 7
+        }, target);
         if (Intent == Intent.Loot)
         {
             if (supplies is { IsDestroyed: false }) ignoredLoot[supplies.Serial] = now + 10f;
@@ -1093,12 +1109,12 @@ internal sealed partial class Agent
             }
             if (passage is { } blocked)
             {
-                RejectPassage(blocked, now);
+                RejectPassage(blocked, now, "access");
             }
             else
             {
                 searchCorner = null;
-                if (Goal is { } goal) ForgetGoal(goal, now);
+                if (Goal is { } goal) ForgetGoal(goal, now, "access");
             }
             return true;
         }
@@ -1114,8 +1130,8 @@ internal sealed partial class Agent
         if (now - obstructionSince > 4f)
         {
             obstructingDoor = null;
-            if (passage is { } blocked) RejectPassage(blocked, now);
-            else if (Goal is { } goal) ForgetGoal(goal, now);
+            if (passage is { } blocked) RejectPassage(blocked, now, "obstruction");
+            else if (Goal is { } goal) ForgetGoal(goal, now, "obstruction");
             return true;
         }
         if (ReaderApproach(door, now) is { } stand && CanWalkDirect(position, stand, false, null))
@@ -1153,6 +1169,7 @@ internal sealed partial class Agent
                 break;
             }
         }
+        Journal?.Emit("npc.detour", new { success = detour.HasValue, area = area.Index, stalled = stuckSince > 0 ? now - stuckSince : 0 }, detour);
         if (!detour.HasValue) return false;
         detourGoal = destination;
         detourUntil = now + 2.5f;
@@ -1455,6 +1472,7 @@ internal sealed partial class Agent
             {
                 combat = false;
                 visibleEnemy = null;
+                Journal?.Contact(null, default, now, "occluded");
                 NextDecision = Mathf.Min(NextDecision, now);
             }
             if (Player.IsHuman && Intent == Intent.Fight && !RoundParticipants.IsHunter(Player))

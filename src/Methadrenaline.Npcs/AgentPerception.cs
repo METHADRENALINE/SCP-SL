@@ -70,6 +70,7 @@ internal sealed partial class Agent
 
     private void ForgetRoom(FacilityMap.Area room)
     {
+        Journal?.Emit("npc.forgot", new { area = room.Index });
         recognized.Remove(room);
         sightings.Remove((room, Supply.Access));
         sightings.Remove((room, Supply.Weapon));
@@ -207,6 +208,11 @@ internal sealed partial class Agent
             if (!PerceptionRules.RecognizesRoom(square, offset.y, facing, true, open, glass, signed)) continue;
             identified.Add(edge);
             recognized[edge.To] = now;
+            Journal?.Emit("npc.recognized", new
+            {
+                from = area.Index, to = edge.To.Index, room = edge.To.Room.Name.ToString(), shape = edge.To.Room.Shape.ToString(),
+                facing, open, glass, signed, meters = Mathf.Sqrt(square)
+            }, edge.Entrance);
             if (edge.To.Room.Name == RoomName.Lcz914) observed914 = edge.To;
             foreach (var back in edge.To.Exits)
                 if (back.To == area && back.Door == door && back.Opening == edge.Opening) identified.Add(back);
@@ -220,6 +226,7 @@ internal sealed partial class Agent
             {
                 if (alternative == edge || !KnowsEntrance(alternative) || float.IsPositiveInfinity(Passable(alternative))) continue;
                 avoid[edge] = now + profile.Range(8f, 22f);
+                Journal?.Emit("npc.skip", new { reason = "dead_end", from = area.Index, to = edge.To.Index, seconds = avoid[edge] - now }, edge.Entrance);
                 travel = null;
                 approachLocked = false;
                 wanderAt = 0;
@@ -299,6 +306,7 @@ internal sealed partial class Agent
         var key = (area, kind);
         if (sightings.TryGetValue(key, out var previous) && previous.Type != pickup.Type &&
             now - previous.Seen < 12f && WantsSupply(previous.Type) && !WantsSupply(pickup.Type)) return;
+        Journal?.Supply(pickup, kind);
         sightings[key] = new SupplySighting(pickup.Type, pickup.Position, now);
     }
 

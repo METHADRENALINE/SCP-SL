@@ -96,6 +96,7 @@ internal sealed partial class Agent
 
     internal void SoftReset()
     {
+        traceState = null;
         if (Motor != null) NpcService.Motors.Remove(Motor);
         Motor = null;
         Input = Vector3.zero;
@@ -208,6 +209,7 @@ internal sealed partial class Agent
             memory = lastObservation;
         }
         visibleEnemy = best;
+        Journal?.Contact(best, lastObservation, now, "vision");
         if (best == null && Player.IsHuman) CheckGoggles(now);
     }
 
@@ -222,9 +224,10 @@ internal sealed partial class Agent
         cryOrigin = point + new Vector3(profile.Range(-spread, spread), 0, profile.Range(-spread, spread));
         NextDecision = Mathf.Min(NextDecision, now);
         if (visibleEnemy?.Role == RoleTypeId.Scp096) Cries.Confirm();
+        Journal?.Emit("npc.cry", new { response = Cries.Response.ToString(), Cries.Remembered, Cries.PitchLimit, distance }, cryOrigin);
         if (Cries.Response == CryResponse.Alert)
         {
-            HearAt(cryOrigin);
+            HearAt(cryOrigin, "cry");
             if (visibleEnemy == null && now >= alertUntil)
             {
                 shotBearing = cryOrigin;
@@ -232,7 +235,11 @@ internal sealed partial class Agent
             }
             return;
         }
-        if (visibleEnemy?.Role == RoleTypeId.Scp096) visibleEnemy = null;
+        if (visibleEnemy?.Role == RoleTypeId.Scp096)
+        {
+            visibleEnemy = null;
+            Journal?.Contact(null, default, now, "cry");
+        }
         if (visibleEnemy == null)
         {
             keepAim = false;
@@ -265,7 +272,7 @@ internal sealed partial class Agent
         return estimate;
     }
 
-    internal void Hear(Player source, Vector3 point, bool gunshot = false)
+    internal void Hear(Player source, Vector3 point, bool gunshot = false, string cue = "step")
     {
         if (source == Player || visibleEnemy != null || Submerged(source) || Player.Role is RoleTypeId.Scp079) return;
         float now = Time.realtimeSinceStartup;
@@ -287,17 +294,20 @@ internal sealed partial class Agent
             alertUntil = now + profile.Range(.55f, 1.1f);
             nextShotCue = now + .28f;
             NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * (Soldier ? .25f : .45f));
-            if (now >= forgetAt - 3f) RememberSound(bearing, now);
+            bool remembered = now >= forgetAt - 3f;
+            if (remembered) RememberSound(bearing, now);
+            Journal?.Emit("npc.sound", new { cue = "gunshot", remembered, alert = alertUntil - now }, bearing);
             return;
         }
-        HearAt(point);
+        HearAt(point, cue);
     }
 
-    internal void HearAt(Vector3 point)
+    internal void HearAt(Vector3 point, string cue)
     {
         float now = Time.realtimeSinceStartup;
         if (now < nextHear || visibleEnemy != null || now < forgetAt - 3) return;
         RememberSound(EstimateBearing(point), now);
+        Journal?.Emit("npc.sound", new { cue, remembered = true, duration = forgetAt - now }, memory);
     }
 
     private void RememberSound(Vector3 bearing, float now)
@@ -311,6 +321,7 @@ internal sealed partial class Agent
     {
         if (source == Player) return;
         bool seen = CanSeeTarget(source);
+        Journal?.Emit("npc.under_fire", new { seen }, target: seen ? source : null);
         if (seen && Player.IsHuman && !LooksLikeScp(source) && !Enemies(Player, source))
         {
             float time = Time.realtimeSinceStartup;
@@ -419,7 +430,7 @@ internal sealed partial class Agent
         if (canEvacuate && warhead && onSurface && passage is { Lift: { } lift } pending &&
             pending.From.Room.Zone == FacilityZone.Surface && pending.To.Room.Zone != FacilityZone.Surface &&
             (!ridingLift || lift.IsReadyForUserInput && lift.DestinationDoor == pending.Door))
-            RejectPassage(pending, now);
+            RejectPassage(pending, now, "warhead");
         if (emergency != evacuating)
         {
             evacuating = emergency;

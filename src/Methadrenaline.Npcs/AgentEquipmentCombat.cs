@@ -126,6 +126,7 @@ internal sealed partial class Agent
             {
                 Command(micro.InputSync.ServerProcessCmd, writer => writer.WriteByte((byte)(windUp ? 2 : charging ? 3 : 1)));
                 attackAfter = now + .3f;
+                Journal?.Emit("npc.micro", new { windUp, charging, range, held.Serial }, lookGoal, target);
                 if (!windUp) Service.RecordFight();
             }
             return true;
@@ -169,6 +170,7 @@ internal sealed partial class Agent
             finishSwing = now + BladeDelay(blade);
         }
         else return;
+        Journal?.Emit("npc.melee", new { item = item.Type.ToString(), item.Serial, charge, delay = finishSwing - now }, lookGoal, visibleEnemy);
         chargingClub = charge;
         swing = melee;
         attackAfter = finishSwing;

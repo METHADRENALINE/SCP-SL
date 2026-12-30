@@ -182,6 +182,7 @@ internal sealed partial class Agent
         experimentalRecipe = random.NextDouble() < AgentFacilityDecision.ExperimentChance(group.Solo, backup,
             profile.Curiosity, profile.SelfPreservation) && !Service.Scene.Any(CanSeeTarget);
         group.Submit(member, dropped, now);
+        Journal?.Emit("npc.914_submit", new { item = lastInput.ToString(), dropped.Serial, experimentalRecipe, backup }, center);
         TryExtraItem();
         supplies = null;
         return WaitForRefinement(machine, member.Slot);
@@ -209,6 +210,7 @@ internal sealed partial class Agent
             (!ready || !Service.Refinement.HasAgentInIntake(machine)))
         {
             machine.ServerInteract(Player.ReferenceHub, (byte)(ready ? Scp914InteractCode.Activate : Scp914InteractCode.ChangeMode));
+            Journal?.Emit("npc.914_control", new { activate = ready, desired = setting.ToString(), actual = machine.KnobSetting.ToString() }, control.transform.position);
             nextObjectiveUse = now + .4f;
             Service.RecordInteraction();
         }

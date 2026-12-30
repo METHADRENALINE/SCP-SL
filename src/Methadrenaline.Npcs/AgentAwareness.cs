@@ -67,7 +67,7 @@ internal sealed partial class Agent
         if (LabApi.Features.Wrappers.Player.Get(speaker) is not { IsAlive: true } source) return;
         if (channel == VoiceChatChannel.Proximity)
         {
-            if ((source.Position - Player.Position).sqrMagnitude <= 100f) Hear(source, source.Position);
+            if ((source.Position - Player.Position).sqrMagnitude <= 100f) Hear(source, source.Position, cue: "voice");
             return;
         }
         if (!UsesRadio || Receiver(Player) is not { IsUsable: true } receiver ||
@@ -76,6 +76,7 @@ internal sealed partial class Agent
         if (range < 0 || range >= receiver.Base.Ranges.Length ||
             !receiver.Base.Ranges[range].CheckRange(Player.Position, source.Position, out _)) return;
         listeningUntil = now + profile.Range(1.4f, 3.2f);
+        Journal?.Emit("npc.sound", new { cue = "radio", range, duration = listeningUntil - now });
         NextDecision = Mathf.Min(NextDecision, now + profile.Reaction);
     }
 
