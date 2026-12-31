@@ -21,8 +21,11 @@ internal sealed partial class Agent
     private float nextObjectiveUse;
     private float panelRetryAt, retryControlStand;
     private bool sawLever, sawPanel, returnToPanel, lastLeverArmed, sawPanelUnlocked;
-    private float surfaceSearchUntil, shutdownUntil;
+    private float shutdownUntil, leavePanelUntil, watchPanelExitUntil;
+    private WarheadDecision warheadDecision;
     private AgentFacilityDecision.Attempts generatorAttempts, panelAttempts;
+    private Generator? coverGenerator;
+    private float coverGeneratorUntil;
     private InteractableCollider? plannedControl;
     private Vector3? controlStand;
 
@@ -31,6 +34,20 @@ internal sealed partial class Agent
         if (area?.Room.Zone != FacilityZone.HeavyContainment || Player.IsDisarmed || visibleEnemy != null ||
             Player.IsHuman && (now < threatenUntil || now < forgetAt)) return false;
         bool defend = Player.IsSCP;
+        if (coverGenerator is { } recent)
+        {
+            if (now < coverGeneratorUntil && !defend && recent.Base && now >= alertUntil &&
+                InteractableCollider.TryGetCollider(recent.Base, 0, out var lid) && CanSeeControl(ControlCenter(lid)) &&
+                CanReach(lid) && recent.IsOpen && recent.Activating)
+            {
+                Set(Intent.Objective, null, aim: ControlAim(lid));
+                if (now < nextObjectiveUse || !FacingControl(lid) || !PressControl(lid)) return true;
+                Journal?.Emit("npc.generator", new { defend, button = 0, recent.IsOpen, recent.Activating }, lookGoal);
+                Service.RecordInteraction();
+                nextObjectiveUse = now + .5f;
+            }
+            coverGenerator = null;
+        }
         Generator? best = null;
         float distance = float.PositiveInfinity;
         if (Generator.TryGetFromRoom(Room.Get(area.Room), out var localGenerators))
@@ -86,7 +103,16 @@ internal sealed partial class Agent
             if (!best.Engaged && best.Activating == defend && best.IsUnlocked == (state != 0) && best.IsOpen == (id != 0))
                 generatorAttempts.Failed(control, state, now);
             else generatorAttempts = default;
-            nextObjectiveUse = now + .8f;
+            nextObjectiveUse = now + profile.Range(.35f, .74f);
+            if (!defend && id == 1 && best.Activating)
+            {
+                readyWeaponAt = now + profile.Range(.25f, .65f);
+                if (random.NextDouble() < .15f + .39f * profile.Intelligence)
+                {
+                    coverGenerator = best;
+                    coverGeneratorUntil = now + 1.5f;
+                }
+            }
             Service.RecordInteraction();
         }
         return true;
@@ -106,6 +132,14 @@ internal sealed partial class Agent
         return true;
     }
 
+    private void ResetWarhead()
+    {
+        sawLever = sawPanel = returnToPanel = lastLeverArmed = sawPanelUnlocked = false;
+        panelRetryAt = shutdownUntil = leavePanelUntil = watchPanelExitUntil = 0;
+        panelAttempts = default;
+        warheadDecision = default;
+    }
+
     private bool TryWarhead(float now)
     {
         if (!WarheadWarning) shutdownUntil = 0;
@@ -116,20 +150,45 @@ internal sealed partial class Agent
             AlphaWarheadActivationPanel.Instance is not { } panel) return false;
 
         bool atSurface = area.Room.Zone == FacilityZone.Surface;
+        KeycardItem? card = null;
         if (atSurface)
         {
-            if (InteractableCollider.TryGetCollider(panel, WarheadCardReader(panel), out var reader) && CanSeeControl(ControlCenter(reader)) ||
-                InteractableCollider.TryGetCollider(panel, WarheadStartButton(panel), out var button) && CanSeeControl(ControlCenter(button)))
+            bool inSight = InteractableCollider.TryGetCollider(panel, WarheadCardReader(panel), out var reader) && CanSeeControl(ControlCenter(reader)) ||
+                InteractableCollider.TryGetCollider(panel, WarheadStartButton(panel), out var button) && CanSeeControl(ControlCenter(button));
+            if (inSight)
             {
                 bool unlocked = AlphaWarheadActivationPanel.IsUnlocked;
-                if (sawPanel && sawPanelUnlocked != unlocked) panelRetryAt = 0;
+                if (!sawPanel || sawPanelUnlocked != unlocked)
+                {
+                    panelRetryAt = 0;
+                    warheadDecision.ResetProgress();
+                }
                 sawPanel = true;
                 sawPanelUnlocked = unlocked;
             }
+            if (now < panelRetryAt) return false;
+            if (!sawPanelUnlocked) card = CardFor(panel.PermissionsPolicy, panel);
+            if (sawPanel && !sawPanelUnlocked && card == null)
+            {
+                returnToPanel = false;
+                return false;
+            }
+            if (!returnToPanel)
+            {
+                float distance = SurfaceDistance(area.Room.transform, Player.Position, WarheadEntrance());
+                if (!warheadDecision.CheckPanel(card != null, sawPanel && !sawPanelUnlocked, sawPanelUnlocked,
+                    distance, profile.Curiosity, profile.Boldness, Player.Health / Player.MaxHealth, random)) return false;
+                returnToPanel = true;
+                warheadDecision.ResetProgress();
+                Journal?.Emit("npc.warhead.inspect", new { hasCard = card != null, sawPanel, sawPanelUnlocked }, Player.Position);
+            }
+            if (!sawPanel) return ApproachWarheadPanel(now);
+            if (inSight && card != null) Equip(card, now);
         }
         else if (area.Room.Name == RoomName.HczWarhead && InteractableCollider.TryGetCollider(lever, 2, out var switchControl) &&
             CanSeeControl(ControlCenter(switchControl)))
         {
+            if (!sawLever || lastLeverArmed != lever.Networkenabled) warheadDecision.ResetProgress();
             sawLever = true;
             lastLeverArmed = lever.Networkenabled;
             returnToPanel = lastLeverArmed && now >= panelRetryAt;
@@ -157,28 +216,20 @@ internal sealed partial class Agent
                 FacilityZone.HeavyContainment => FacilityZone.Entrance,
                 _ => FacilityZone.Surface
             };
+            if (nextZone == FacilityZone.Surface && TryFindGateLift(now, Intent.Objective)) return true;
             return Advance(now, nextZone, Intent.Objective, true);
         }
-        if (atSurface && !sawPanel)
+        if (!atSurface)
         {
-            if (!returnToPanel) return false;
-            if (surfaceSearchUntil == 0) surfaceSearchUntil = now + profile.Range(16f, 35f);
-            if (now > surfaceSearchUntil) return PauseWarheadSearch(now);
-            if (TryScoutRoom(RoomTrails.Surface, now)) return true;
-            WalkSurface(now, Intent.Objective, false);
-            return true;
-        }
-        if (!atSurface && (!sawLever || lastLeverArmed || area.Room.Name != RoomName.HczWarhead)) return false;
-        var card = atSurface && !sawPanelUnlocked ? CardFor(panel.PermissionsPolicy, panel) : null;
-        if (atSurface && !sawPanelUnlocked && card == null)
-        {
-            returnToPanel = false;
-            return false;
+            if (LocalTrail() != RoomTrails.Silo || lastLeverArmed) return false;
+            if (!sawLever) return TryScoutRoom(RoomTrails.Silo, now);
         }
         IInteractable target = atSurface ? panel : lever;
         byte id = atSurface ? sawPanelUnlocked ? WarheadStartButton(panel) : WarheadCardReader(panel) : (byte)2;
         if (!InteractableCollider.TryGetCollider(target, id, out var control)) return PauseWarheadSearch(now);
-        if (!panelAttempts.CanTry(control, id, now)) return PauseWarheadSearch(now);
+        if (!panelAttempts.CanTry(control, id, now) ||
+            !warheadDecision.MakingProgress(Vector3.Distance(Player.Position, ControlCenter(control)), now))
+            return PauseWarheadSearch(now);
         bool reachable = CanReach(control);
         var controlRoom = Service.Map.At(ControlCenter(control));
         if (!reachable && (controlRoom == null || controlRoom != area &&
@@ -201,13 +252,21 @@ internal sealed partial class Agent
             if (sawPanelUnlocked)
             {
                 returnToPanel = false;
-                if (AlphaWarheadController.InProgress) knowsCountdown = true;
+                if (AlphaWarheadController.InProgress)
+                {
+                    knowsCountdown = true;
+                    leavePanelUntil = now + profile.Range(4f, 6f);
+                    watchPanelExitUntil = random.NextDouble() < .18f + .46f * profile.SelfPreservation
+                        ? now + profile.Range(.55f, 1.4f) : 0;
+                    warheadDecision.ResetProgress();
+                }
                 else PauseWarheadSearch(now);
             }
             else
             {
                 sawPanelUnlocked = AlphaWarheadActivationPanel.IsUnlocked;
                 if (!sawPanelUnlocked) panelAttempts.Failed(control, id, now);
+                else warheadDecision.ResetProgress();
             }
         }
         else
@@ -215,6 +274,7 @@ internal sealed partial class Agent
             if (!lever.Networkenabled && !PressControl(control)) return true;
             returnToPanel = lastLeverArmed = lever.Networkenabled;
             if (!lastLeverArmed) panelAttempts.Failed(control, id, now);
+            else warheadDecision.ResetProgress();
         }
         Journal?.Emit("npc.warhead", new { atSurface, button = id, lastLeverArmed, sawPanelUnlocked, knowsCountdown }, lookGoal);
         nextObjectiveUse = now + .95f;
@@ -225,7 +285,7 @@ internal sealed partial class Agent
     private bool PauseWarheadSearch(float now)
     {
         panelRetryAt = now + profile.Range(18f, 28f);
-        surfaceSearchUntil = 0;
+        warheadDecision.ResetProgress();
         returnToPanel = false;
         return false;
     }

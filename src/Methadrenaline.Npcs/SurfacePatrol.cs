@@ -30,6 +30,19 @@ internal sealed class SurfacePatrol
         return upper ? -1 : 1;
     }
 
+    internal static bool GateBDrop(TrailPoint here, TrailPoint end, bool canJump, bool escorting) =>
+        canJump && !escorting && UpperLane(here) && end.X < 54f && end.Y < -6f;
+
+    internal static bool LandingReachable(float drop, float gap, float speed, float jump, float gravity,
+        out float flight, out float impact)
+    {
+        flight = impact = 0;
+        if (drop is < 3.5f or > 4.45f || jump <= 0 || gravity <= 0) return false;
+        impact = (float)Math.Sqrt(jump * jump + 2f * gravity * drop);
+        flight = (jump + impact) / gravity;
+        return flight <= 1.25f && speed * flight >= gap - .55f;
+    }
+
     internal static float Distance(TrailPoint here, TrailPoint end)
     {
         if (RampDirection(here, end) == 0) return here.Distance(end);

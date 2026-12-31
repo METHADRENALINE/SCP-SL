@@ -11,9 +11,13 @@ internal sealed class CryMemory
     private readonly float intelligence, instinct, boldness;
     private float experience, quietAt, fleeUntil, reassessAt, nearUntil;
     private bool confirmed, lookingDown;
+    private int reportedScps = -1;
+    private bool identified;
+    private float attackAt, nextBearing;
 
     internal CryResponse Response { get; private set; }
     internal bool Remembered { get; private set; }
+    internal bool Hunting { get; private set; }
     internal float PitchLimit { get; private set; }
     internal bool Careful => Response == CryResponse.AvoidFace || Response == CryResponse.None && lookingDown;
     internal bool Nearby(float now) => now < nearUntil;
@@ -35,9 +39,81 @@ internal sealed class CryMemory
 
     private float Roll() => (float)random.NextDouble();
 
+    internal static int AnnouncedCount(string? message)
+    {
+        if (string.IsNullOrEmpty(message)) return -1;
+        var words = message!.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < words.Length; i++)
+        {
+            if (words[i] == "NOSCPSLEFT") return 0;
+            if (i + 2 < words.Length && words[i] is "AWAITINGRECONTAINMENT" or "XMAS_HASENTERED" &&
+                words[i + 2] is "SCPSUBJECT" or "SCPSUBJECTS" or "XMAS_SCPSUBJECTS" &&
+                int.TryParse(words[i + 1], out int count) && count >= 0) return count;
+        }
+        return -1;
+    }
+
+    internal void HeardCount(int count)
+    {
+        reportedScps = count;
+        if (count <= 0) identified = false;
+        if (count != 1) StandDown();
+    }
+
+    internal void HeardTermination(bool shy)
+    {
+        if (shy) identified = false;
+        if (reportedScps > 0) reportedScps--;
+        if (shy || reportedScps != 1) StandDown();
+    }
+
+    internal void SawShy()
+    {
+        identified = true;
+        Confirm();
+    }
+
+    internal bool BeginHunt(float now, bool detonated, bool onlyShy)
+    {
+        if (!detonated || !onlyShy || !identified || reportedScps != 1)
+        {
+            StandDown();
+            return false;
+        }
+        if (Hunting) return false;
+        if (attackAt == 0)
+        {
+            float hesitation = 1f - boldness;
+            attackAt = now + .7f + 20f * hesitation * hesitation + 2.4f * instinct +
+                3f * Math.Max(0f, experience) + (1f + 2f * hesitation) * Roll();
+        }
+        if (now < attackAt) return false;
+        Hunting = true;
+        quietAt = fleeUntil = reassessAt = nearUntil = nextBearing = 0;
+        confirmed = lookingDown = false;
+        PitchLimit = 0;
+        Response = CryResponse.Alert;
+        return true;
+    }
+
+    private void StandDown()
+    {
+        attackAt = 0;
+        if (!Hunting) return;
+        Hunting = false;
+        Response = CryResponse.None;
+        confirmed = false;
+    }
+
     internal bool Hear(float now, float distance)
     {
         if (distance > Radius) return false;
+        if (Hunting)
+        {
+            if (now < nextBearing) return false;
+            nextBearing = now + 2f + 1.5f * Roll();
+            return true;
+        }
         Update(now);
         bool first = Response == CryResponse.None;
         bool close = distance < 15f;
@@ -71,7 +147,7 @@ internal sealed class CryMemory
 
     internal void WitnessKill()
     {
-        Confirm();
+        SawShy();
         experience = Math.Min(.38f, experience + .16f);
     }
 
@@ -83,6 +159,7 @@ internal sealed class CryMemory
 
     internal void Update(float now)
     {
+        if (Hunting) return;
         if (Response != CryResponse.None && now >= quietAt)
         {
             if (!confirmed) experience = Math.Max(-.2f, experience - .048f * (1f - .55f * instinct));
@@ -102,6 +179,7 @@ internal sealed class CryMemory
 
     internal void ResetLife()
     {
+        HeardCount(-1);
         Response = CryResponse.None;
         quietAt = fleeUntil = reassessAt = nearUntil = 0;
         confirmed = lookingDown = false;

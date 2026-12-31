@@ -79,6 +79,10 @@ internal sealed partial class Agent
 
     private void ResetRoute()
     {
+        silentWatch = default;
+        silentSpot = null;
+        silentDoor = null;
+        nextSilentProbe = 0;
         cellExit = null;
         approachDeadline = landmarkUntil = 0;
         learnedPath = null;
@@ -229,6 +233,19 @@ internal sealed partial class Agent
         ObserveLiftSignal(now);
         walking = false;
         waitingForGlass = false;
+        if (silentSpot.HasValue)
+        {
+            if (decision == nameof(TryShyAmbush) && !evacuating && !ridingLift && !crossing && !approachLocked)
+            {
+                if (trail != null) EndTrail(now, "ambush");
+                steeringOrigin = Player.Position;
+                steeringGoal = silentSpot.Value;
+                walking = Goal.HasValue;
+                stuckSince = 0;
+                return;
+            }
+            LeaveSilentWatch(now);
+        }
         if (trail != null && (trailExit == null
             ? decision != nameof(TryScoutRoom) && Intent != Intent.Loot
             : passage != trailExit || visibleEnemy != null || Intent is Intent.Fight or Intent.Retreat))
@@ -322,6 +339,15 @@ internal sealed partial class Agent
         }
         if (Goal is not { } target) { stuckSince = 0; return; }
         if (area == null) return;
+        if (decision == nameof(MoveDuringTreatment))
+        {
+            if (passage != null) RefreshRoute();
+            if (area.Tesla != null && !RoundParticipants.BlackoutActive && WaitForTesla(area.Tesla, Player.Position, target, now)) return;
+            steeringGoal = target;
+            walking = true;
+            stuckSince = 0;
+            return;
+        }
         if (CombatStep)
         {
             if (passage != null) RefreshRoute();
@@ -1507,7 +1533,7 @@ internal sealed partial class Agent
         Vector3 targetDir = walking ? Flat(steeringGoal - Player.Position) : Vector3.zero;
         if (Vector3.Dot(targetDir, Flat(steeringGoal - steeringOrigin)) <= 0f)
             targetDir = Vector3.zero;
-        Vector3 forward = targetDir.sqrMagnitude > .065f ? targetDir.normalized : Vector3.zero;
+        Vector3 forward = targetDir.sqrMagnitude > (silentSpot.HasValue ? .01f : .065f) ? targetDir.normalized : Vector3.zero;
         bool combat = visibleEnemy is { IsAlive: true } && (inCabin && !panelLook.HasValue ||
             Intent == Intent.Fight && !ridingLift && (!approachLocked && !crossing || ObservedStatue));
         bool chasing = Player.Role == RoleTypeId.Scp096 && CanSwing096() && Intent is Intent.Fight or Intent.Search;
@@ -1532,7 +1558,7 @@ internal sealed partial class Agent
             if (ClearLine(Player.Position, Player.Position + tangent * .75f))
                 dir = (dir * .65f + tangent * .85f).normalized;
         }
-        if (!waitingForGlass && !chasing && spacing != Vector3.zero && openThreshold == null && !crossing && !ridingLift &&
+        if (!silentSpot.HasValue && !waitingForGlass && !chasing && spacing != Vector3.zero && openThreshold == null && !crossing && !ridingLift &&
             !panelLook.HasValue)
         {
             var away = spacing;
@@ -1586,7 +1612,8 @@ internal sealed partial class Agent
         }
         Vector3 look = keepAim && Intent != Intent.Fight && (visibleEnemy == null || CanSeeTarget(visibleEnemy)) &&
             ClearLine(Player.Camera.position, lookGoal) ? lookGoal - Player.Camera.position : forward;
-        if (panelLook.HasValue) look = panelLook.Value - Player.Camera.position;
+        if (silentSpot.HasValue) look = silentFacing;
+        else if (panelLook.HasValue) look = panelLook.Value - Player.Camera.position;
         else if (decision == nameof(LookAround)) look = glanceDirection;
         else if (now < alertUntil && !combat && !ridingLift && !crossing && !approachLocked &&
             ClearLine(Player.Camera.position, shotBearing))
@@ -1618,9 +1645,12 @@ internal sealed partial class Agent
             float speed = panelLook.HasValue ? Mathf.Max(500f, profile.TurnSpeed) : Soldier && (combat || now < alertUntil) ? Mathf.Max(380f, profile.TurnSpeed) : profile.TurnSpeed;
             float goalYaw = Mathf.Atan2(look.x, look.z) * Mathf.Rad2Deg + (focused ? 0f : profile.Scan * (sprint ? .34f : 1f));
             float goalPitch = Mathf.Atan2(look.y, Flat(look).magnitude) * Mathf.Rad2Deg;
+            if (WindupBelowFace) goalPitch = Mathf.Min(goalPitch, -51f - 6f * profile.SelfPreservation);
             Yaw = Mathf.MoveTowardsAngle(Yaw, goalYaw, speed * dt);
             Pitch = Mathf.MoveTowards(Pitch, Mathf.Clamp(goalPitch, -75, 75), speed * dt * .64f);
         }
+        else if (Cries.Hunting && Pitch < 0f)
+            Pitch = Mathf.MoveTowards(Pitch, 0f, profile.TurnSpeed * dt * .64f);
         FinishFlash(now);
         if (combat) Attack(now);
     }

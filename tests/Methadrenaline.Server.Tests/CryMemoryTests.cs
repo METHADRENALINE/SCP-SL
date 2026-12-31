@@ -13,6 +13,111 @@ public sealed class CryMemoryTests
 
     private static CryMemory Listener(params double[] rolls) => new(new Rolls(rolls), .5f, .5f, .5f);
 
+    [Theory]
+    [InlineData("MTFUNIT EPSILON 11 DESIGNATED HOTEL 1 HASENTERED ALLREMAINING AWAITINGRECONTAINMENT 1 SCPSUBJECT", 1)]
+    [InlineData("NINETAILEDFOXBACKUPUNIT HASENTERED AWAITINGRECONTAINMENT 2 SCPSUBJECTS", 2)]
+    [InlineData("XMAS_EPSILON11 ROMEO 1 XMAS_HASENTERED 11 XMAS_SCPSUBJECTS", 11)]
+    [InlineData("XMAS_EPSILON11 ROMEO 7 XMAS_HASENTERED 1 XMAS_SCPSUBJECTS", 1)]
+    [InlineData("NINETAILEDFOXBACKUPUNIT HASENTERED NOSCPSLEFT", 0)]
+    [InlineData("AWAITINGRECONTAINMENT 1", -1)]
+    [InlineData(null, -1)]
+    public void ReadsTheReportedCountInsteadOfTheUnitNumber(string? message, int count) =>
+        Assert.Equal(count, CryMemory.AnnouncedCount(message));
+
+    [Theory]
+    [InlineData(false, true, true, 1)]
+    [InlineData(true, false, true, 1)]
+    [InlineData(true, true, false, 1)]
+    [InlineData(true, true, true, -1)]
+    [InlineData(true, true, true, 0)]
+    [InlineData(true, true, true, 2)]
+    public void ARepeatedCryNeverFillsInTheMissingEvidence(bool detonated, bool onlyShy, bool seen, int count)
+    {
+        var m = Listener(.01);
+        m.HeardCount(count);
+        if (seen) m.SawShy();
+        for (int i = 0; i < 600; i++)
+        {
+            m.Hear(i, 8);
+            Assert.False(m.BeginHunt(i, detonated, onlyShy));
+            Assert.True(m.Careful);
+        }
+        Assert.False(m.Hunting);
+    }
+
+    [Fact]
+    public void WatchingTheSameEnemyDoesNotRestartAnIndividualDecision()
+    {
+        var m = Listener(.02);
+        m.Hear(0, 7);
+        m.HeardCount(2);
+        m.SawShy();
+        m.HeardTermination(false);
+        int transitions = 0;
+        int bearings = 0;
+        for (int i = 1; i < 400; i++)
+        {
+            float now = i * .25f;
+            m.SawShy();
+            if (m.BeginHunt(now, true, true)) transitions++;
+            if (m.Hear(now, 7) && m.Hunting) bearings++;
+            m.Update(now);
+        }
+        Assert.Equal(1, transitions);
+        Assert.InRange(bearings, 20, 50);
+        Assert.True(m.Hunting);
+        Assert.False(m.Careful || m.Fleeing(99f));
+        Assert.Equal(0f, m.LimitPitch(99f, 0f, false));
+        m.Update(300f);
+        Assert.True(m.Hunting);
+        Assert.False(m.Hear(301f, 66f));
+    }
+
+    [Fact]
+    public void DelayStartsWithTheLastPieceOfEvidenceAndVariesWithCourage()
+    {
+        static float ReadyAt(float boldness, double roll)
+        {
+            var m = new CryMemory(new Rolls(roll), .6f, .7f, boldness);
+            m.HeardCount(1);
+            m.SawShy();
+            Assert.False(m.BeginHunt(0, false, true));
+            Assert.False(m.BeginHunt(100, true, false));
+            Assert.False(m.BeginHunt(300, true, true));
+            for (float now = 300.125f; now <= 331; now += .125f)
+                if (m.BeginHunt(now, true, true)) return now;
+            throw new InvalidOperationException();
+        }
+        Assert.True(ReadyAt(.9f, .98) < ReadyAt(.5f, .02));
+        Assert.True(ReadyAt(.5f, .98) < ReadyAt(.1f, .02));
+        Assert.True(ReadyAt(.5f, .1) < ReadyAt(.5f, .9));
+    }
+
+    [Fact]
+    public void AnotherScpBreaksTheDecisionAndANewLifeCannotInheritTheCount()
+    {
+        var m = Listener(.02);
+        m.SawShy();
+        m.HeardCount(1);
+        Assert.False(m.BeginHunt(0, true, true));
+        Assert.False(m.BeginHunt(6, true, false));
+        Assert.False(m.BeginHunt(20, true, true));
+        Assert.True(m.BeginHunt(55, true, true));
+        Assert.False(m.BeginHunt(56, true, false));
+        Assert.False(m.Hunting);
+        m.Hear(57, 8);
+        Assert.True(m.Careful);
+        m.ResetLife();
+        m.SawShy();
+        Assert.False(m.BeginHunt(58, true, true));
+        Assert.False(m.BeginHunt(120, true, true));
+        m.HeardCount(1);
+        m.HeardTermination(true);
+        m.HeardCount(1);
+        Assert.False(m.BeginHunt(122, true, true));
+        Assert.False(m.BeginHunt(222, true, true));
+    }
+
     [Fact]
     public void OneContinuousCryOnlyMakesOneChoice()
     {

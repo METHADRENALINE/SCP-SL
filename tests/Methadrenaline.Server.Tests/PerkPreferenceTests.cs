@@ -47,6 +47,16 @@ public sealed class PerkPreferenceTests
     }
 
     [Fact]
+    public void ExpandingTheLastSlotBeatsTakingAnotherUsefulPerk()
+    {
+        var picker = new PerkPreference(new Rolls(.8, .25, .25), .5f, .6f);
+        float expand = picker.Score(1, PerkTier.Epic, 1, true, true);
+        float current = picker.Score(2, PerkTier.Legendary, 1, false, true);
+        Assert.True(expand > current);
+        Assert.True(picker.Score(1, PerkTier.Epic, 4, true, false) < current);
+    }
+
+    [Fact]
     public void IntelligenceAffectsSelectivityWithoutForcingIt()
     {
         float Score(double roll, float intelligence) =>

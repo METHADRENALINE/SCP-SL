@@ -25,6 +25,10 @@ internal sealed partial class Agent
         favorites.Clear();
         nextPreparation = nextReload = nextCabinAid = nextCharge = nextModeItem = 0f;
         preparing = fightingWith = defensiveItem = 0;
+        recoveryItem = 0;
+        readyWeaponAt = markerUntil = 0;
+        lowWindup = false;
+        recoveryHeading = default;
         bladeTarget = null;
         swing = null;
         chargingClub = false;
@@ -164,6 +168,7 @@ internal sealed partial class Agent
             ItemType.SCP330 => ActivePerk<TrickOrTreater>(Player) != null ? 17f : 10f + profile.SelfPreservation * 6f,
             ItemType.AntiSCP207 => 10f + profile.SelfPreservation * 8f,
             ItemType.SCP207 or ItemType.Scp021J => 11f + profile.Boldness * 5f,
+            ItemType.SCP1344 when HasUsableItem(ItemType.MicroHID) => 16f + 5f * profile.Intelligence,
             ItemType.SCP1853 or ItemType.SCP1344 => FindGun() != null ? 14f : 6f,
             ItemType.SCP1507Tape when RoundParticipants.Mode is "plain" or "blackout" => 5f + profile.Curiosity * 6f,
             ItemType.SCP1576 when Service.Scene.Any(p => !p.IsDestroyed && !p.IsNpc && p.IsHuman &&
@@ -183,7 +188,7 @@ internal sealed partial class Agent
         if (limit == 0) return false;
         bool restricted = Player.Items.Count(i => i.Base.CountsTowardsCategoryLimit && i.Base.Category == category) >= limit;
         if (!restricted && !Player.IsInventoryFull || type == ItemType.Coin) return true;
-        bool rareWeapon = type is ItemType.MicroHID or ItemType.GunSCP127;
+        bool rareWeapon = type is ItemType.MicroHID or ItemType.GunSCP127 or ItemType.ParticleDisruptor;
         var bestGun = rareWeapon ? FindGun() : null;
         Item? replace = null;
         float weakest = float.PositiveInfinity;
@@ -197,6 +202,13 @@ internal sealed partial class Agent
                 ItemType.Flashlight or ItemType.Lantern when !RoundParticipants.BlackoutActive => 2f,
                 ItemType.GrenadeFlash or ItemType.Snowball or ItemType.Coal when rareWeapon || UsefulLoot.IsCard(type) => 4f,
                 ItemType.KeycardJanitor when UsefulLoot.IsCard(type) => 4f,
+                _ when item is KeycardItem card && !card.Base.Customizable && (rareWeapon || type == ItemType.SCP1344) &&
+                    card.Type != ItemType.SurfaceAccessPass && cards.Exists(other => other != card &&
+                        other.Type != ItemType.SurfaceAccessPass && (other.Permissions & card.Permissions) == card.Permissions) => 3f,
+                ItemType.Medkit when type == ItemType.SCP1344 && HasUsableItem(ItemType.MicroHID) &&
+                    Player.Health >= Player.MaxHealth * .7f && Player.Items.Any(spare => spare != item &&
+                        (spare.Type == ItemType.SCP500 || spare.Type == ItemType.Medkit &&
+                            ActivePerk<PizzaMan>(Player)?.Pizzas.Contains(spare.Serial) != true)) => 5f,
                 _ when Exhausted(item) => .5f,
                 _ when item is FirearmItem && category == ItemCategory.Firearm &&
                     Strength(type) + (type == ItemType.GunSCP127 ? 2f + 3f * profile.Curiosity : 0f) >

@@ -114,9 +114,13 @@ internal sealed partial class Agent
                 var spine = route.Spine;
                 int last = spine.Length - 1;
                 int direction = (end - spine[last]).sqrMagnitude < (end - spine[0]).sqrMagnitude ? 1 : -1;
+                if (route == DemonstratedPath.GateBDrop &&
+                    !SurfacePatrol.GateBDrop(new TrailPoint(local.x, local.y, local.z), new TrailPoint(end.x, end.y, end.z),
+                        sprint && CanTakeJump, Intent is Intent.Escort or Intent.Follow)) continue;
                 bool ramp = route == DemonstratedPath.SurfaceRamp;
                 if (ramp)
                 {
+                    if (learnedPath == DemonstratedPath.GateBDrop) break;
                     direction = SurfacePatrol.RampDirection(new TrailPoint(local.x, local.y, local.z),
                         new TrailPoint(end.x, end.y, end.z));
                     if (direction == 0) continue;
@@ -234,13 +238,18 @@ internal sealed partial class Agent
             if (jump)
             {
                 vaultLanding = frame.TransformPoint(path.Spine[next]);
-                if (!FacilityMap.Floor(vaultLanding, out var floor, 2.8f) ||
+                float flight = .72f;
+                if (path == DemonstratedPath.GateBDrop)
+                {
+                    if (!SafeGateBDrop(position, vaultLanding, out flight)) return ReleasePath(now, stalled: true);
+                }
+                else if (!FacilityMap.Floor(vaultLanding, out var floor, 2.8f) ||
                     Mathf.Abs(floor.y + .95f - vaultLanding.y) > 1.1f) return ReleasePath(now, stalled: true);
                 takeoff = position;
                 airbornePath = path;
                 jumpStarted = now;
                 Motor!.JumpController.WantsToJump = true;
-                vaultUntil = now + .72f;
+                vaultUntil = now + flight;
             }
             point = frame.TransformPoint(path.Spine[pathNode]);
         }
@@ -257,6 +266,23 @@ internal sealed partial class Agent
         else if (Flat(point - position).sqrMagnitude > 1f && TryWiderLane(position, stride, side, point)) walking = true;
         else WalkToward(point, now);
         return true;
+    }
+
+    private bool SafeGateBDrop(Vector3 position, Vector3 landing, out float flight)
+    {
+        flight = 0;
+        if (!sprint || !CanTakeJump || Intent is Intent.Escort or Intent.Follow ||
+            Motor is not { } motor || !FacilityMap.StandingFloor(landing, out var floor, 2.8f) ||
+            Mathf.Abs(floor.y + .95f - landing.y) > .3f) return false;
+        foreach (var other in Service.Scene)
+            if (other.IsAlive && other.DisarmedBy == Player) return false;
+        var movement = motor.MainModule;
+        if (!SurfacePatrol.LandingReachable(position.y - floor.y - .95f, Flat(landing - position).magnitude,
+            movement.MaxMovementSpeed, movement.JumpSpeed * motor.JumpController.JumpMultiplier,
+            -motor.GravityController.Gravity.y, out flight, out var impact)) return false;
+        var fall = movement.FallDamageSettings;
+        return !fall.Enabled || impact <= fall.MinVelocity ||
+            fall.CalculateDamage(impact - fall.MinVelocity) < Player.Health * (.18f - .12f * profile.SelfPreservation);
     }
 
     private void CheckJumpLanding(IFpcRole role, float now)

@@ -94,6 +94,29 @@ public sealed class AgentFacilityDecisionTests
     }
 
     [Fact]
+    public void MedicineRequiresSafetyAnAvailableMedkitAndSpaceForTheResult()
+    {
+        Assert.Equal(0f, AgentFacilityDecision.MedicineChance(false, true, true, 1, 1, 1));
+        Assert.Equal(0f, AgentFacilityDecision.MedicineChance(true, false, true, 1, 1, 1));
+        Assert.Equal(0f, AgentFacilityDecision.MedicineChance(true, true, false, 1, 1, 1));
+        float low = AgentFacilityDecision.MedicineChance(true, true, true, 0, 0, 0);
+        float high = AgentFacilityDecision.MedicineChance(true, true, true, 1, 1, 1);
+        Assert.True(low > 0 && low < high && high < 1);
+    }
+
+    [Fact]
+    public void AnExtraCardNeverRisksTheGroupOrTheOnlyBackupAccess()
+    {
+        Assert.Equal(0f, AgentFacilityDecision.SpareCardChance(false, true, true, true, 1, 0));
+        Assert.Equal(0f, AgentFacilityDecision.SpareCardChance(true, false, true, true, 1, 0));
+        Assert.Equal(0f, AgentFacilityDecision.SpareCardChance(true, true, false, true, 1, 0));
+        float ambitious = AgentFacilityDecision.SpareCardChance(true, true, true, true, 1, 0);
+        Assert.InRange(ambitious, .5f, .9f);
+        Assert.True(ambitious > AgentFacilityDecision.SpareCardChance(true, true, true, false, 1, 0));
+        Assert.True(ambitious > AgentFacilityDecision.SpareCardChance(true, true, true, true, 1, 1));
+    }
+
+    [Fact]
     public void DeniedAttemptsBlockOnlyTheSameControlInTheSameState()
     {
         var target = new object();

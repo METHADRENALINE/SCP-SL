@@ -14,6 +14,52 @@ internal sealed partial class Agent
 {
     private ushort defensiveItem;
     private float defendUntil;
+    private ushort recoveryItem;
+    private float readyWeaponAt;
+    private Vector3 recoveryHeading;
+
+    private void MoveDuringTreatment(float now)
+    {
+        var position = Player.Position;
+        if (recoveryItem != 0 && recoveryHeading != Vector3.zero && area != null && !approachLocked &&
+            !crossing && !ridingLift && visibleEnemy == null && !evacuating)
+        {
+            bool wary = now < forgetAt;
+            var threat = Flat(memory - position);
+            var heading = wary && Vector3.Dot(recoveryHeading, threat.normalized) > .25f
+                ? -threat.normalized : recoveryHeading;
+            var step = position + heading * 2.2f;
+            if (Service.Map.At(step) == area && !RecentlyFailed(step, now) && CanWalkDirect(position, step, false, null) &&
+                (!wary || ClearLine(Player.Camera.position, memory + Vector3.up * .5f) ||
+                    !ClearLine(step + Vector3.up * .5f, memory + Vector3.up * .5f)))
+            {
+                recoveryHeading = heading;
+                Set(Intent.Wait, step, aim: wary ? memory : null);
+                return;
+            }
+            recoveryHeading = default;
+        }
+        Set(Intent.Wait, null, quiet: true);
+    }
+
+    private void RestoreSidearm(float now)
+    {
+        if (readyWeaponAt == 0 || now < readyWeaponAt) return;
+        if (now > readyWeaponAt + 3f || Player.IsDisarmed || Player.CurrentItem is not (null or KeycardItem))
+        {
+            readyWeaponAt = 0;
+            return;
+        }
+        if (visibleEnemy != null || crossing || ridingLift || approachLocked || now < healUntil ||
+            now < equipUntil || grenadePrimed || preparing != 0 || Player.CurrentItem != null && Player.CurrentItem == carriedMap ||
+            Intent is not (Intent.Search or Intent.Explore or Intent.Escape or Intent.Patrol or Intent.Follow or Intent.Escort) ||
+            passage?.Door is { TargetState: false } door && (door.transform.position - Player.Position).sqrMagnitude < 16f) return;
+        readyWeaponAt = 0;
+        if (FindGun(ordinaryOnly: true) is not { } gun || !RoundReady(gun) ||
+            !Soldier && now >= forgetAt && random.NextDouble() > .3f + .5f * profile.Boldness) return;
+        Equip(gun, now);
+        nextMapEquip = Mathf.Max(nextMapEquip, now + 2.5f);
+    }
 
     private bool ReadyToUse(Item item) =>
         item.Base is NativeUsable usable && !usable.IsUsing && usable.RemainingCooldown <= 0f &&
@@ -22,6 +68,17 @@ internal sealed partial class Agent
 
     private bool UseSupply(Item item, float now, bool wait)
     {
+        bool medicine = wait && item.Type is ItemType.Medkit or ItemType.Adrenaline or ItemType.Painkillers or ItemType.SCP500;
+        if (medicine && recoveryItem != item.Serial)
+        {
+            recoveryItem = item.Serial;
+            bool wary = now < forgetAt;
+            recoveryHeading = FieldTactics.MoveWhileHealing(walking, wary, profile.SelfPreservation,
+                profile.Boldness, random.NextDouble())
+                ? Flat(walking ? steeringGoal - Player.Position : Player.Position - memory).normalized
+                : default;
+        }
+        if (!medicine) recoveryItem = 0;
         if (!Equip(item, now))
         {
             if (Player.CurrentItem != item) return false;
@@ -42,9 +99,10 @@ internal sealed partial class Agent
                 UsableItemsController.ServerEmulateMessage(item.Serial, StatusMessage.StatusType.Start);
                 if (!usable.IsUsing) return false;
                 healUntil = now + usable.UseTime + (item.Type == ItemType.SCP1344 ? 6.5f : .2f);
+                if (medicine) readyWeaponAt = healUntil + profile.Range(.08f, .44f);
             }
         }
-        if (wait) Set(Intent.Wait, null, quiet: true);
+        if (wait) MoveDuringTreatment(now);
         return true;
     }
 
@@ -61,7 +119,8 @@ internal sealed partial class Agent
             bool pizza = item.Type == ItemType.Medkit && pizzas?.Contains(item.Serial) == true;
             float score = item.Type switch
             {
-                ItemType.Medkit when pizza && cabin && Player.ArtificialHealth < 15f => 10f,
+                ItemType.Medkit when pizza => Player.MaxArtificialHealth - Player.ArtificialHealth < 5f || split
+                    ? 0f : cabin ? 10f : 3f,
                 ItemType.Adrenaline when cabin && Player.ArtificialHealth < 15f => 5f,
                 _ when cabin && missing < .16f => 0f,
                 ItemType.Medkit => missing > .37f ? 8f : 4f,
@@ -105,11 +164,15 @@ internal sealed partial class Agent
             Player.GetEffect<CustomPlayerEffects.AntiScp207>()?.IsEnabled == true;
         bool enhanced = Player.GetEffect<CustomPlayerEffects.Scp1853>()?.IsEnabled == true;
         bool continuing = preparing != 0 && Player.CurrentItem?.Serial == preparing;
+        var pizzas = ActivePerk<PizzaMan>(Player)?.Pizzas;
         foreach (var item in Player.Items)
         {
             if (continuing && preparing != item.Serial) continue;
             float chance = item.Type switch
             {
+                ItemType.Medkit when pizzas?.Contains(item.Serial) == true && now >= forgetAt =>
+                    FieldTactics.PizzaChance(Player.MaxArtificialHealth - Player.ArtificialHealth,
+                        profile.SelfPreservation, profile.Intelligence, Player.StaminaRemaining < .35f),
                 ItemType.SCP1853 when !stimulants && !enhanced && FindGun() != null =>
                     .32f + profile.Boldness * .5f + (now < forgetAt ? .14f : 0f),
                 ItemType.AntiSCP207 when !stimulants && !enhanced && Player.Health < Player.MaxHealth =>
@@ -117,7 +180,8 @@ internal sealed partial class Agent
                 ItemType.SCP207 when !stimulants && !enhanced && Player.Health > Player.MaxHealth * .7f =>
                     .1f + profile.Boldness * .28f + (Player.StaminaRemaining < .35f ? .36f : 0f) + (now < forgetAt ? .15f : 0f),
                 ItemType.SCP1344 when Player.GetEffect<CustomPlayerEffects.Scp1344>()?.IsEnabled != true =>
-                    .08f + profile.Curiosity * .24f + (RoundParticipants.BlackoutActive ? .34f : 0f),
+                    .08f + profile.Curiosity * .24f + (RoundParticipants.BlackoutActive ? .34f : 0f) +
+                    (HasUsableItem(ItemType.MicroHID) && !Cries.Careful ? .2f + .24f * profile.Intelligence : 0f),
                 ItemType.Scp021J => .25f + profile.Curiosity * .46f,
                 ItemType.SCP1507Tape when RoundParticipants.Mode is "plain" or "blackout" => .03f + profile.Curiosity * .08f,
                 ItemType.SCP1576 when Player.GetEffect<CustomPlayerEffects.Scp1576>()?.IsEnabled != true &&

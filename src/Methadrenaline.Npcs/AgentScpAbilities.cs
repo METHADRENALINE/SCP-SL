@@ -68,30 +68,36 @@ internal sealed partial class Agent
     private static bool ActiveBeam(Player user) => user.CurrentItem?.Base is Micro micro &&
         micro.CycleController.Phase is MicroHidPhase.WindingUp or MicroHidPhase.WoundUpSustain or MicroHidPhase.Firing;
 
-    private bool AvoidBeam(Scp096Role shy, Player target, float now)
+    private bool AvoidBeam(Scp096Role shy, Player? target, float now)
     {
         var source = beamUser;
+        bool seen;
         if (source == null || source.IsDestroyed || !source.IsAlive)
         {
             if (source != null) ResetBeamResponse();
             source = visibleEnemy != null && ActiveBeam(visibleEnemy) ? visibleEnemy : target;
-            if (!ActiveBeam(source) || (source.Position - Player.Position).sqrMagnitude > 18f * 18f || !CanSeeTarget(source))
+            if (source == null || !ActiveBeam(source) || (source.Position - Player.Position).sqrMagnitude > 18f * 18f ||
+                !CanSeeTarget(source))
                 return false;
+            seen = true;
             beamUser = source;
             beamResponse.Notice(now, profile.Reaction, profile.Range(0, 1), profile.Intelligence, profile.SelfPreservation, profile.Boldness);
         }
-        bool seen = CanSeeTarget(source);
+        else seen = CanSeeTarget(source);
         if (seen) lastBeamOrigin = source.Position;
         var position = Player.Position;
         var delta = position - lastBeamOrigin;
         bool heard = (source.Position - position).sqrMagnitude < 24f * 24f && Mathf.Abs(source.Position.y - position.y) < 5f;
         bool sensed = seen || heard;
-        float remaining = shy.SubroutineModule.TryGetSubroutine<Scp096RageManager>(out var rage) ? rage.EnragedTimeLeft : 0f;
+        bool enraged = shy.StateController.RageState == Scp096RageState.Enraged;
+        float? remaining = enraged && shy.SubroutineModule.TryGetSubroutine<Scp096RageManager>(out var rage)
+            ? rage.EnragedTimeLeft : null;
         bool retreating = beamResponse.Withdrawing;
         if (!beamResponse.Update(now, sensed && ActiveBeam(source), sensed, delta.magnitude, remaining))
         {
             if (retreating)
             {
+                beamCover = null;
                 nextRageRoute = 0;
                 wanderAt = 0;
                 RefreshRoute();
@@ -102,7 +108,8 @@ internal sealed partial class Agent
         }
         if (!retreating)
         {
-            Journal?.Emit("npc.beam_evade", new { remaining, seen }, lastBeamOrigin);
+            Journal?.Emit("npc.beam_evade", new { remaining, seen, phase = shy.StateController.RageState.ToString() }, lastBeamOrigin);
+            wanderAt = 0;
             RefreshRoute();
             if (seen && TryCover(source, out var cover) && CanWalkDirect(position, cover, false, null))
                 beamCover = cover;
@@ -124,7 +131,7 @@ internal sealed partial class Agent
             return true;
         }
         Flee(lastBeamOrigin, now);
-        if (Goal is { } exit && delta.sqrMagnitude < 10f * 10f && now >= nextAbility &&
+        if (enraged && Goal is { } exit && delta.sqrMagnitude < 10f * 10f && now >= nextAbility &&
             shy.SubroutineModule.TryGetSubroutine<Scp096ChargeAbility>(out var charge) && charge.CanCharge)
         {
             var heading = Flat(Player.Camera.forward).normalized;
@@ -154,41 +161,148 @@ internal sealed partial class Agent
         return best;
     }
 
+    private ShyAmbush silentWatch;
+    private Vector3? silentSpot;
+    private Vector3 silentFacing;
+    private DoorVariant? silentDoor;
+    private float approachSilentUntil, nextSilentProbe;
+
+    private void LeaveSilentWatch(float now, bool contact = false, bool expired = false)
+    {
+        if (Player.RoleBase is Scp096Role shy && shy.StateController.AbilityState == Scp096AbilityState.TryingNotToCry &&
+            shy.SubroutineModule.TryGetSubroutine<Scp096TryNotToCryAbility>(out var silence))
+            UseAbility(silence);
+        if (silentWatch.Holding) Journal?.Emit("npc.ambush_end", new { contact, expired }, silentSpot);
+        silentWatch.Leave(now, contact, expired);
+        silentSpot = null;
+        silentDoor = null;
+        wanderAt = 0;
+        RefreshRoute();
+    }
+
+    private bool FindSilentSpot(Scp096Role shy, float now, bool heard)
+    {
+        if (area == null || now < nextSilentProbe || !silentWatch.Ready(now) || RoomsCrossed == 0 ||
+            !shy.FpcModule.IsGrounded || SightRange() <= 0f || openThreshold != null || spacing.sqrMagnitude > .1f)
+            return false;
+        nextSilentProbe = now + .32f;
+        var eye = Player.Camera;
+        var direction = Flat(eye.forward).normalized;
+        var cue = heard ? Flat(memory - eye.position).normalized : direction;
+        float score = .35f;
+        foreach (var edge in area.Exits)
+        {
+            if (edge.Lift != null || edge.Door == null) continue;
+            var delta = Flat(edge.Entrance - eye.position);
+            if (delta.sqrMagnitude is < .09f or > 12.96f) continue;
+            var heading = delta.normalized;
+            float alignment = Vector3.Dot(heading, eye.forward);
+            if (alignment < .45f) continue;
+            float value = alignment + Vector3.Dot(heading, cue);
+            if (value <= score || !SeesDoorway(edge.Door, edge.Entrance) || edge.Door.TargetState ||
+                DoorIsBroken(edge.Door)) continue;
+            score = value;
+            direction = heading;
+        }
+        bool recovering = Player.HumeShield < Player.MaxHumeShield * .72f;
+        if (!Physics.Raycast(eye.position, direction, out var hit, 3.6f, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) ||
+            Mathf.Abs(hit.normal.y) > .08f || Vector3.Dot(direction, hit.normal) > -.68f) return false;
+        var door = hit.collider.GetComponentInParent<DoorVariant>();
+        if (door != null && (door is Interactables.Interobjects.ElevatorDoor || door.TargetState ||
+            DoorIsBroken(door) || IsAirlockDoor(door))) return false;
+        heard &= Vector3.Dot(cue, direction) > 0;
+        bool busy = now < waveUntil || visited.ContainsKey(area);
+        if (door == null && !recovering && !heard && !busy) return false;
+        var normal = Flat(hit.normal).normalized;
+        var spot = hit.point + normal * (shy.FpcModule.CharController.radius + .05f);
+        spot.y = Player.Position.y;
+        if (RecentlyFailed(spot, now) || Service.Map.At(spot) != area ||
+            (spot - Player.Position).sqrMagnitude > .0225f && !CanWalkDirect(Player.Position, spot, false, null) ||
+            !silentWatch.Choose(now, heard, recovering, busy, profile.Intelligence,
+                profile.SelfPreservation, profile.Boldness, profile.Range(0, 1))) return false;
+        silentSpot = spot;
+        silentFacing = -normal;
+        silentDoor = door;
+        approachSilentUntil = now + 3.6f;
+        RefreshRoute();
+        return true;
+    }
+
+    private bool TryShyAmbush(Scp096Role shy, float now, bool targeted)
+    {
+        bool opened = silentDoor != null && (silentDoor.TargetState || DoorIsBroken(silentDoor));
+        if (targeted || opened || visibleEnemy != null || shy.StateController.RageState != Scp096RageState.Docile ||
+            evacuating || ridingLift || crossing || approachLocked || WarheadWarning || now < threatenUntil)
+        {
+            if (silentSpot.HasValue) LeaveSilentWatch(now, targeted || opened || visibleEnemy != null);
+            return false;
+        }
+        bool heard = now < forgetAt && (memory - Player.Position).sqrMagnitude < 21f * 21f;
+        if (!silentSpot.HasValue && !FindSilentSpot(shy, now, heard)) return false;
+        heard &= Vector3.Dot(Flat(memory - Player.Position), silentFacing) > 0;
+        var aim = Player.Camera.position + silentFacing * .2f;
+        if (silentWatch.Holding)
+        {
+            bool active = shy.StateController.AbilityState == Scp096AbilityState.TryingNotToCry;
+            if (!active || !silentWatch.Wait(now, heard ? forgetAt : 0f, profile.SelfPreservation))
+            {
+                LeaveSilentWatch(now, expired: active);
+                return false;
+            }
+            Set(Intent.Ambush, null, quiet: true, aim: aim);
+            return true;
+        }
+        if (now >= approachSilentUntil ||
+            !shy.SubroutineModule.TryGetSubroutine<Scp096TryNotToCryAbility>(out var silence))
+        {
+            LeaveSilentWatch(now);
+            return false;
+        }
+        var spot = silentSpot.GetValueOrDefault();
+        if (Flat(spot - Player.Position).sqrMagnitude > .0225f)
+        {
+            if (!CanWalkDirect(Player.Position, spot, false, null))
+            {
+                LeaveSilentWatch(now);
+                return false;
+            }
+            Set(Intent.Ambush, spot, quiet: true, aim: aim);
+            return true;
+        }
+        Set(Intent.Ambush, null, quiet: true, aim: aim);
+        if (walking || !shy.FpcModule.IsGrounded || Vector3.Dot(Player.Camera.forward, silentFacing) < .997f) return true;
+        var position = new RelativePosition(shy.FpcModule.Position);
+        var rotation = WaypointBase.GetRelativeRotation(position.WaypointId, Player.Camera.rotation);
+        UseAbility(silence, writer =>
+        {
+            writer.WriteRelativePosition(position);
+            writer.WriteQuaternion(rotation);
+        });
+        if (shy.StateController.AbilityState != Scp096AbilityState.TryingNotToCry)
+        {
+            LeaveSilentWatch(now);
+            return false;
+        }
+        float patience = (profile.SelfPreservation + profile.Intelligence + 1f - profile.Boldness) / 3f;
+        bool expectContact = heard || now < waveUntil;
+        float duration = silentWatch.Hold(now, heard ? forgetAt : 0f, patience, profile.Range(0, 1), expectContact);
+        Journal?.Emit("npc.ambush_start", new { door = silentDoor != null, heard, duration }, spot);
+        return true;
+    }
+
     private bool PlanShy(Scp096Role shy, float now)
     {
         var target = RageTarget(shy);
-        if (target == null || shy.StateController.RageState != Scp096RageState.Enraged) ResetBeamResponse();
+        if (TryShyAmbush(shy, now, target != null || beamResponse.Active)) return true;
         if (shy.StateController.RageState == Scp096RageState.Docile && target != null &&
             now >= nextAbility && shy.SubroutineModule.TryGetSubroutine<Scp096RageCycleAbility>(out var cycle))
         {
             UseAbility(cycle);
             nextAbility = now + .45f;
         }
-        if (shy.StateController.RageState == Scp096RageState.Docile && now >= nextAbility &&
-            shy.SubroutineModule.TryGetSubroutine<Scp096TryNotToCryAbility>(out var hideFace))
-        {
-            bool hiding = target == null && visibleEnemy != null && (visibleEnemy.Position - Player.Position).sqrMagnitude < 49f &&
-                Physics.Raycast(Player.Camera.position, Player.Camera.forward, .78f, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore);
-            bool hidden = shy.StateController.AbilityState == Scp096AbilityState.TryingNotToCry;
-            if (hiding || hidden)
-            {
-                if (hiding && !hidden)
-                {
-                    var position = new RelativePosition(Player.Position);
-                    Quaternion rotation = WaypointBase.GetRelativeRotation(position.WaypointId, Player.Camera.rotation);
-                    UseAbility(hideFace, writer =>
-                    {
-                        writer.WriteRelativePosition(position);
-                        writer.WriteQuaternion(rotation);
-                    });
-                    nextAbility = now + .8f;
-                }
-                else if (!hiding && hidden) UseAbility(hideFace);
-            }
-        }
+        if (AvoidBeam(shy, target, now)) return true;
         if (shy.StateController.RageState == Scp096RageState.Enraged && target != null)
         {
-            if (AvoidBeam(shy, target, now)) return true;
             if (CanSeeTarget(target))
             {
                 observationStart = now;

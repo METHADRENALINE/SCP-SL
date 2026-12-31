@@ -23,6 +23,10 @@ internal sealed class DemonstratedPath(RoomName room, Vector3[] spine, int jumpF
             new(105.4f,-4.3f,-36.4f), new(101.3f,-4.3f,-36.3f), new(94,-4.3f,-36.3f), new(87.2f,-4.3f,-36.4f)],
             jumpFrom: 2);
 
+    internal static readonly DemonstratedPath GateBDrop = new(RoomName.Outside,
+        [new(63.7f,-4.31f,-32f), new(63.3f,-4.31f,-33.95f), new(60.56f,-4.31f,-35.48f),
+            new(56.05f,-8.35f,-37.65f), new(53.6f,-8.35f,-38.78f)], jumpFrom: 2, oneWay: true);
+
     internal static readonly DemonstratedPath[] All =
     {
         new(RoomName.EzGateA, [new(-4.15f,5,-10.9f), new(-4.2f,5,-11), new(-2.6f,5,-8.8f),
@@ -58,6 +62,7 @@ internal sealed class DemonstratedPath(RoomName room, Vector3[] spine, int jumpF
             new(15.6f,94,7), new(15.7f,94,13), new(15,92.6f,16.8f), new(13.7f,92.1f,19.1f),
             new(11.2f,91.5f,19.8f), new(6.1f,90,19.8f), new(-2.1f,90,19.5f), new(-4.5f,90,18.3f)]),
         SurfaceStairs,
+        GateBDrop,
         SurfaceRamp
     };
 }

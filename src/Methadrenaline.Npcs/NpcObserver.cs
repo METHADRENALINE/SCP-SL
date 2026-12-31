@@ -120,7 +120,7 @@ internal sealed partial class Agent
             },
             nameof(TryInspectCandyLab) => "Checking the candy lab",
             nameof(SweepForSupplies) or nameof(TryScoutRoom) => "Checking the room for supplies",
-            nameof(TryHeal) or nameof(TryUseAid) => "Recovering health",
+            nameof(TryHeal) or nameof(TryUseAid) or nameof(MoveDuringTreatment) => "Recovering health",
             nameof(TryCandy) => "Eating candy",
             nameof(TryPerkAid) => "Treating a teammate",
             nameof(TryPerkGrenade) => "Preparing a grenade",

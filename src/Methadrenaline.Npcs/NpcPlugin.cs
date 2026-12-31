@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using Cassie;
 using CommandSystem;
 using CustomPlayerEffects;
 using HarmonyLib;
@@ -146,6 +147,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
     internal readonly CardRefinementGroup Refinement = new();
     internal readonly int DefaultCount;
     internal IReadOnlyList<Player> Scene => scene;
+    internal bool OnlyShyAlive { get; private set; }
     internal IReadOnlyList<Agent> Actors => order;
     internal Player? Computer { get; private set; }
     internal int RoleChanges { get; private set; }
@@ -198,6 +200,8 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         ServerEvents.WaitingForPlayers += Waiting;
         ServerEvents.RoundRestarted += Restarted;
         ServerEvents.WaveRespawned += HeardWave;
+        CassieWaveAnnouncement.OnAnnouncementFinishedPlaying += HeardScpCount;
+        CassieScpTerminationAnnouncement.OnAnnouncementFinishedPlaying += HeardTermination;
         PlayerEvents.ChangedRole += RoleChanged;
         PlayerEvents.ChangedItem += ItemChanged;
         PlayerEvents.Left += Left;
@@ -242,6 +246,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
     private void Restarted()
     {
         sceneReady = false;
+        OnlyShyAlive = false;
         Map.Dispose();
         liftCalls.Clear();
         bulletHits.Clear();
@@ -274,6 +279,13 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
     private void RoleChanged(PlayerChangedRoleEventArgs ev)
     {
         ClearFireHistory(ev.Player);
+        if (ev.NewRole.Team == Team.SCPs)
+        {
+            OnlyShyAlive = false;
+            if (AlphaWarheadController.Detonated)
+                foreach (var listener in order) listener.Cries.HeardCount(-1);
+        }
+        else if (ev.OldRole == RoleTypeId.Scp096) OnlyShyAlive = false;
         if (Find(ev.Player.ReferenceHub) is not { } agent) return;
         if (Refinement.Find(agent) is { Done: false } member) Refinement.Finish(member, Time.realtimeSinceStartup, retry: false);
         RoleChanges++;
@@ -367,13 +379,21 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
     {
         scene.Clear();
         Computer = null;
+        int scps = 0;
+        bool shy = false;
         foreach (var player in Player.List)
             if (!player.IsDestroyed && !player.IsHost && !player.IsDummy &&
                 (!player.IsNpc && player.IsReady || RoundParticipants.IsRegistered(player)))
             {
                 scene.Add(player);
+                if (player.Team == Team.SCPs && player.IsAlive)
+                {
+                    scps++;
+                    shy |= player.Role == RoleTypeId.Scp096;
+                }
                 if (player.Role == RoleTypeId.Scp079 && player.IsAlive) Computer = player;
             }
+        OnlyShyAlive = scps == 1 && shy;
         for (int i = order.Count - 1; i >= 0; i--)
             if (order[i].Player.IsDestroyed) Remove(order[i], false);
     }
@@ -543,6 +563,27 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
                 agent.WitnessKill(ev.OldPosition, attacker);
     }
 
+    private void HeardScpCount(CassieWaveAnnouncement announcement)
+    {
+        if (!Round.IsRoundInProgress || RoundParticipants.BlackoutActive) return;
+        int count = CryMemory.AnnouncedCount(announcement.Payload.Content);
+        if (count < 0) return;
+        foreach (var actor in order)
+            if (actor.Player.IsAlive && actor.Player.IsHuman) actor.Cries.HeardCount(count);
+    }
+
+    private void HeardTermination(CassieScpTerminationAnnouncement announcement)
+    {
+        if (!Round.IsRoundInProgress || RoundParticipants.BlackoutActive) return;
+        foreach (var victim in announcement.Victims)
+        {
+            if (victim.Role == RoleTypeId.Scp0492 || victim.Role.GetTeam() != Team.SCPs) continue;
+            foreach (var actor in order)
+                if (actor.Player.IsAlive && actor.Player.IsHuman)
+                    actor.Cries.HeardTermination(victim.Role == RoleTypeId.Scp096);
+        }
+    }
+
     private void HeardWave(WaveRespawnedEventArgs ev)
     {
         if (RoundParticipants.BlackoutActive || RoundParticipants.Mode != "plain" ||
@@ -619,6 +660,8 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         ServerEvents.WaitingForPlayers -= Waiting;
         ServerEvents.RoundRestarted -= Restarted;
         ServerEvents.WaveRespawned -= HeardWave;
+        CassieWaveAnnouncement.OnAnnouncementFinishedPlaying -= HeardScpCount;
+        CassieScpTerminationAnnouncement.OnAnnouncementFinishedPlaying -= HeardTermination;
         PlayerEvents.ChangedRole -= RoleChanged;
         PlayerEvents.ChangedItem -= ItemChanged;
         PlayerEvents.Left -= Left;

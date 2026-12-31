@@ -27,6 +27,7 @@ internal sealed class PerkPreference
         bool lastSlot = freeSlots == 1 && !expands && tier < PerkTier.Epic;
         double chance = .31 + .15 * (int)tier + .18 * curiosity + (useful ? .2 : 0) - (lastSlot ? .27 : 0);
         if (roll >= Math.Min(.98, chance)) return 0;
-        return 9f + 3f * (int)tier + (useful ? 6f : 0) - (float)roll * 2f;
+        float room = expands && freeSlots <= 1 ? 10f + 5f * curiosity : 0;
+        return 9f + 3f * (int)tier + (useful ? 6f : 0) + room - (float)roll * 2f;
     }
 }

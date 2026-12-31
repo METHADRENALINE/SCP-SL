@@ -7,6 +7,32 @@ namespace Methadrenaline.Server.Tests;
 
 public sealed class SurfacePatrolTests
 {
+    [Fact]
+    public void GateBShortcutIsOnlyForTheDropTowardsTheLowerRoad()
+    {
+        var balcony = new TrailPoint(63.7f, -4.31f, -32);
+        var bunker = new TrailPoint(29.95f, -8.12f, -33.7f);
+        Assert.True(SurfacePatrol.GateBDrop(balcony, bunker, true, false));
+        Assert.False(SurfacePatrol.GateBDrop(balcony, bunker, false, false));
+        Assert.False(SurfacePatrol.GateBDrop(balcony, bunker, true, true));
+        Assert.False(SurfacePatrol.GateBDrop(bunker, balcony, true, false));
+        Assert.False(SurfacePatrol.GateBDrop(balcony, new TrailPoint(105, -8, -39), true, false));
+        Assert.False(SurfacePatrol.GateBDrop(balcony, new TrailPoint(20, .95f, -30), true, false));
+        Assert.Equal(1, SurfacePatrol.RampDirection(bunker, balcony));
+    }
+
+    [Fact]
+    public void JumpNeedsEnoughSpeedAndASuitableLanding()
+    {
+        Assert.True(SurfacePatrol.LandingReachable(4.04f, 5f, 5.4f, 4.9f, 19.62f, out float time, out float impact));
+        Assert.InRange(time, .9f, 1.05f);
+        Assert.InRange(impact, 13f, 14f);
+        Assert.False(SurfacePatrol.LandingReachable(4.04f, 5f, 3f, 4.9f, 19.62f, out _, out _));
+        Assert.False(SurfacePatrol.LandingReachable(4.04f, 5f, 6f, 0, 19.62f, out _, out _));
+        Assert.False(SurfacePatrol.LandingReachable(4.04f, 5f, 6f, 4.9f, 0, out _, out _));
+        Assert.False(SurfacePatrol.LandingReachable(5f, 5f, 6f, 4.9f, 19.62f, out _, out _));
+    }
+
     [Theory]
     [InlineData(-8f, .95f, 0f)]
     [InlineData(125f, -4.5f, -44f)]
