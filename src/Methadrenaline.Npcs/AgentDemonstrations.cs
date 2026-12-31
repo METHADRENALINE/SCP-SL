@@ -24,10 +24,19 @@ internal sealed partial class Agent
 
     private bool TryFindGateLift(float now, Intent intent)
     {
-        if (area == null || area.Room.Name is not (RoomName.EzGateA or RoomName.EzGateB)) return false;
+        if (area == null || area.Room.Name is not (RoomName.EzGateA or RoomName.EzGateB) ||
+            AlphaWarheadController.Detonated) return false;
         bool needsOpenGate = !evacuating && !Carries(DoorPermissionFlags.ExitGates);
+        FacilityMap.Passage? boarding = null;
+        float nearest = float.PositiveInfinity;
         foreach (var edge in area.Exits)
-            if (edge.Lift != null && KnowsEntrance(edge) && !float.IsPositiveInfinity(Passable(edge))) return false;
+        {
+            if (edge.Lift == null || !KnowsEntrance(edge) || float.IsPositiveInfinity(Passable(edge))) continue;
+            if (edge == passage) { boarding = edge; break; }
+            float distance = (edge.Entrance - Player.Position).sqrMagnitude;
+            if (distance < nearest) (boarding, nearest) = (edge, distance);
+        }
+        if (boarding != null) return FollowPassage(boarding, now, intent, true);
 
         var frame = area.Room.transform;
         var local = frame.InverseTransformPoint(Player.Position);
@@ -105,6 +114,20 @@ internal sealed partial class Agent
                 var spine = route.Spine;
                 int last = spine.Length - 1;
                 int direction = (end - spine[last]).sqrMagnitude < (end - spine[0]).sqrMagnitude ? 1 : -1;
+                bool ramp = route == DemonstratedPath.SurfaceRamp;
+                if (ramp)
+                {
+                    direction = SurfacePatrol.RampDirection(new TrailPoint(local.x, local.y, local.z),
+                        new TrailPoint(end.x, end.y, end.z));
+                    if (direction == 0) continue;
+                    if (direction > 0 && local.x is > 34f and < 93f && local.z < -34f ||
+                        direction < 0 && local.x < 84f)
+                    {
+                        nextLearnedPath = 0;
+                        WalkToward(frame.TransformPoint(spine[direction > 0 ? 0 : last]), now);
+                        return true;
+                    }
+                }
                 if (direction < 0 && route.OneWay) continue;
                 if (route.Room is RoomName.EzGateA or RoomName.EzGateB)
                 {
@@ -113,8 +136,9 @@ internal sealed partial class Agent
                 }
                 int start = direction > 0 ? 0 : last;
                 Vector3 entry = spine[start], finish = spine[direction > 0 ? last : 0];
-                if (route.Room == RoomName.Outside && (end - finish).sqrMagnitude >= (end - local).sqrMagnitude) continue;
-                if (Vector3.Distance(end, finish) + 2f >= Vector3.Distance(end, entry) || (local - finish).sqrMagnitude < 4f) continue;
+                if (!ramp && route.Room == RoomName.Outside && (end - finish).sqrMagnitude >= (end - local).sqrMagnitude) continue;
+                if (!ramp && Vector3.Distance(end, finish) + 2f >= Vector3.Distance(end, entry) ||
+                    (local - finish).sqrMagnitude < 4f) continue;
                 bool atEntry = (entry - local).sqrMagnitude <= 25f && Mathf.Abs(local.y - entry.y) <= 1.65f;
                 bool returningToBalcony = route.Room == RoomName.EzGateA && direction < 0;
                 if (!atEntry && route.OneWay) continue;
@@ -130,6 +154,8 @@ internal sealed partial class Agent
                         float gap = (local - spine[j]).sqrMagnitude;
                         if (gap < nearest) { join = j; nearest = gap; }
                     }
+                    if (ramp && direction > 0 && local.z <= -37.7f && (local - spine[route.JumpFrom]).sqrMagnitude < 9f)
+                        join = route.JumpFrom;
                     if (join < 0) continue;
                     start = join;
                 }
@@ -142,7 +168,7 @@ internal sealed partial class Agent
                     if (!CanInspect(opening + (Player.Camera.position - opening).normalized * .35f, 10f)) continue;
                     if (room.GateWindow is null && now >= room.WindowScanAfter) LocateGateWindow(room, opening, now);
                     if (room.GateWindow is null || room.GateWindow && !room.GateWindow.IsBroken &&
-                        (Player.IsDisarmed || FindGun() == null)) continue;
+                        (Cries.Careful || Player.IsDisarmed || FindGun() == null)) continue;
                 }
                 if (random.Next(++candidates) != 0) continue;
                 learnedPath = route;
@@ -174,6 +200,7 @@ internal sealed partial class Agent
         bool jump = path.JumpAt(pathNode, pathDirection);
         if (path.Glass && pathNode == path.JumpFrom && room.GateWindow && !room.GateWindow!.IsBroken)
         {
+            if (Cries.Careful) return ReleasePath(now);
             if (now - progressTime > 5f || FindGun() == null || Player.IsDisarmed) return ReleasePath(now, stalled: true);
             if (HandleRouteGlass(room, room.GateWindow, now)) { waitingForGlass = true; return true; }
             if (distance < .45f) { waitingForGlass = true; return true; }
@@ -185,8 +212,9 @@ internal sealed partial class Agent
             pathNode + 1 < path.Spine.Length && Vector3.Dot(
                 Flat(path.Spine[pathNode] - path.Spine[pathNode - 1]).normalized,
                 Flat(path.Spine[pathNode + 1] - path.Spine[pathNode]).normalized) < .7f;
+        float reach = tightTurn ? now - progressTime > .55f ? .64f : .32f : 1f;
         bool reached = jump ? distance < .58f :
-            Mathf.Abs(nodeDelta.y) <= 1.25f && Flat(nodeDelta).sqrMagnitude <= (tightTurn ? .32f : 1f);
+            Mathf.Abs(nodeDelta.y) <= 1.25f && Flat(nodeDelta).sqrMagnitude <= reach;
         if (!paneClosed && reached)
         {
             if (next < 0 || next >= path.Spine.Length) return ReleasePath(now);
@@ -220,7 +248,7 @@ internal sealed partial class Agent
         if (now < vaultUntil) { steeringGoal = vaultLanding; walking = true; return true; }
         if (now >= useAfter && TryDoorInWay(position, point, now)) return true;
         Vector3 side = Vector3.Cross(Vector3.up, Flat(point - position).normalized);
-        Vector3 lane = point + side * laneOffset;
+        Vector3 lane = point + side * (tightTurn ? laneOffset * .3f : laneOffset);
         if (NavMesh.SamplePosition(lane - Vector3.up * .94f, out var surface, .48f, NavMesh.AllAreas))
             lane = surface.position + Vector3.up * .94f;
         Vector3 stride = Vector3.MoveTowards(position, lane, 1.4f);
@@ -267,7 +295,7 @@ internal sealed partial class Agent
             action = stalled ? "stalled" : "complete", room = learnedArea?.Room.Name.ToString(), pathNode, pathDirection
         }, Player.Position);
         bool retryStairs = learnedPath is { OneWay: false, Room: RoomName.EzGateA or RoomName.EzGateB };
-        if (stalled || learnedPath?.Room == RoomName.Outside)
+        if (stalled)
         {
             failedPath = learnedPath;
             failedPathUntil = now + (retryStairs ? 1.5f : 15f);

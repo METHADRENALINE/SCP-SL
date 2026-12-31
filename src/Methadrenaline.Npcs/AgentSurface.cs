@@ -7,9 +7,12 @@ namespace Methadrenaline.Npcs;
 
 internal sealed partial class Agent
 {
-    private readonly Dictionary<Vector2Int, float> surfaceVisits = new();
-    private readonly Dictionary<Vector2Int, (Vector3 Point, float Seen)> streetOptions = new();
+    private readonly Dictionary<Vector3Int, float> surfaceVisits = new();
+    private readonly Dictionary<Vector3Int, (Vector3 Point, float Seen)> streetOptions = new();
     private readonly HashSet<FacilityMap.Passage> surfaceLandings = new();
+    private readonly SurfacePatrol surfacePatrol = new();
+    private Vector3 patrolPoint;
+    private float patrolAfter;
     private Vector3? surfaceStep, knownEvacuation;
     private readonly NavMeshPath escapePath = new();
     private readonly Vector3[] escapeCorners = new Vector3[128];
@@ -20,8 +23,8 @@ internal sealed partial class Agent
     private float approachBest, approachDeadline;
     private readonly HashSet<Interactables.Interobjects.DoorUtils.DoorVariant> outdoorDoors = new();
 
-    private static Vector2Int StreetCell(Vector3 p) =>
-        new(Mathf.RoundToInt(p.x / 6f), Mathf.RoundToInt(p.z / 6f));
+    private static Vector3Int StreetCell(Vector3 p) =>
+        new(Mathf.RoundToInt(p.x / 6f), Mathf.RoundToInt(p.y / 4f), Mathf.RoundToInt(p.z / 6f));
 
     private bool DeployAtA => (Player.Team == PlayerRoles.Team.ChaosInsurgency) != alternateGate;
 
@@ -45,7 +48,7 @@ internal sealed partial class Agent
         var delta = point - Player.Position;
         if (!escape)
         {
-            float distance = delta.magnitude;
+            float distance = SurfaceDistance(frame, Player.Position, point);
             if (approachDeadline == 0 || distance < approachBest - 2f)
             {
                 approachBest = distance;
@@ -54,7 +57,6 @@ internal sealed partial class Agent
             else if (now >= approachDeadline)
             {
                 ForgetGoal(point, now, "gate_approach");
-                alternateGate = false;
                 approachDeadline = 0;
                 landmarkUntil = 0;
                 surfaceStep = null;
@@ -105,8 +107,11 @@ internal sealed partial class Agent
                 return;
             }
         }
-        if (stepMemory && now < forgetAt && surfaceVisits.TryGetValue(StreetCell(memory), out var visitedAt) &&
-            now - visitedAt < 12f - profile.Curiosity * 7f)
+        if (stepMemory && now < forgetAt &&
+            (surfaceVisits.TryGetValue(StreetCell(memory), out var visitedAt) &&
+             now - visitedAt < 12f - profile.Curiosity * 7f ||
+             DistractingSteps(memory - Player.Position, now) ||
+             !surfacePatrol.InvestigateSteps(now, forgetAt, profile.Curiosity)))
             forgetAt = 0;
         if (now < forgetAt && !RecentlyFailed(memory, now) && Flat(memory - Player.Position).sqrMagnitude > 3f &&
             Service.Map.At(memory) == area)
@@ -115,7 +120,60 @@ internal sealed partial class Agent
             Set(Intent.Search, memory, true);
             return;
         }
-        WalkSurface(now, Intent.Patrol, false);
+        if (!SweepSurface(now)) WalkSurface(now, Intent.Patrol, false);
+    }
+
+    private bool SweepSurface(float now)
+    {
+        if (area?.Room.Name != RoomName.Outside || now < patrolAfter) return false;
+        var position = Player.Position;
+        surfaceVisits[StreetCell(position)] = now;
+        if (surfacePatrol.Active >= 0)
+        {
+            if (RecentlyFailed(patrolPoint, now)) surfacePatrol.Block(now);
+            else if (surfacePatrol.Continue(SurfaceDistance(area.Room.transform, position, patrolPoint), now))
+            {
+                Set(Intent.Patrol, patrolPoint, true);
+                return true;
+            }
+            else
+            {
+                surfaceStep = null;
+                patrolAfter = now + profile.Range(2f, 4f + 3f * profile.Curiosity);
+                return false;
+            }
+        }
+        var frame = area.Room.transform;
+        var local = frame.InverseTransformPoint(position);
+        var here = new TrailPoint(local.x, local.y, local.z);
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            int index = surfacePatrol.Choose(here, now, profile.Curiosity, profile.Boldness, random);
+            if (index < 0) break;
+            var site = SurfacePatrol.Landmarks[index];
+            var probe = frame.TransformPoint(new Vector3(site.X + profile.Range(-1.5f, 1.5f),
+                site.Y - .95f, site.Z + profile.Range(-1.5f, 1.5f)));
+            if (!NavMesh.SamplePosition(probe, out var hit, 3.5f, NavMesh.AllAreas) ||
+                Mathf.Abs(probe.y - hit.position.y) > 1.35f || Service.Map.At(hit.position + Vector3.up) != area ||
+                RecentlyFailed(hit.position + Vector3.up * .95f, now))
+            {
+                surfacePatrol.Block(now);
+                continue;
+            }
+            patrolPoint = hit.position + Vector3.up * .95f;
+            surfaceStep = null;
+            Set(Intent.Patrol, patrolPoint, true);
+            return true;
+        }
+        patrolAfter = now + profile.Range(2f, 4f);
+        return false;
+    }
+
+    private static float SurfaceDistance(Transform frame, Vector3 position, Vector3 target)
+    {
+        var local = frame.InverseTransformPoint(position);
+        var end = frame.InverseTransformPoint(target);
+        return SurfacePatrol.Distance(new TrailPoint(local.x, local.y, local.z), new TrailPoint(end.x, end.y, end.z));
     }
 
     private void WalkSurface(float now, Intent intent, bool evacuating, bool enterFacility = false)
@@ -148,6 +206,9 @@ internal sealed partial class Agent
         if (evacuating && ApproachSurfaceLandmark(now, intent, true)) return;
         if (enterFacility && !WarheadWarning && !AlphaWarheadController.Detonated)
         {
+            if (travel is { Lift: not null } && travel.From == area && travelZone == FacilityZone.Entrance &&
+                now < travelUntil && !float.IsPositiveInfinity(Passable(travel)) &&
+                Advance(now, FacilityZone.Entrance, intent, true)) return;
             FacilityMap.Passage? assigned = null;
             bool blocked = false;
             float nearest = float.PositiveInfinity;
@@ -188,7 +249,7 @@ internal sealed partial class Agent
                 if (!NavMesh.SamplePosition(probe, out var hit, 3f, NavMesh.AllAreas) ||
                     Service.Map.At(hit.position + Vector3.up) != area || RecentlyFailed(hit.position, now) ||
                     !CanInspect(hit.position + Vector3.up, view)) continue;
-                var ahead = StreetCell(hit.position);
+                var ahead = StreetCell(hit.position + Vector3.up * .95f);
                 surfaceVisits.TryGetValue(ahead, out float last);
                 if (patrol && last == 0 && ahead != cell) streetOptions[ahead] = (hit.position, now);
                 float score = (last > 0 ? Mathf.Min(0f, (now - last) * .12f - 12f) : 3f) +

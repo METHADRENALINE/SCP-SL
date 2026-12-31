@@ -4,6 +4,17 @@ namespace Methadrenaline.Npcs;
 
 internal static class AgentEquipmentRules
 {
+    internal static float MicroInterest(float curiosity, float boldness, float caution, bool seeksWeapon,
+        bool wounded, bool escaping) =>
+        Math.Min(.98f, .8f + .11f * curiosity + .08f * boldness + (seeksWeapon ? .05f : 0f)
+            - (wounded ? .24f * caution : 0f) - (escaping ? .1f * caution : 0f));
+
+    internal static float DisplayInterest(float curiosity, float preference, bool needsGun, bool passing) =>
+        Math.Min(.97f, .56f + .2f * curiosity + .18f * preference + (needsGun ? .19f : 0f) - (passing ? .12f : 0f));
+
+    internal static bool InspectingDisplay(float now, float until, float distanceToShelfSquared, float weaponOffsetSquared) =>
+        now < until && distanceToShelfSquared < 9f && weaponOffsetSquared < 1f;
+
     internal static float CabinetInterest(float curiosity, float boldness, bool armament, bool needsGun,
         bool lowAmmo, bool full, bool passing)
     {

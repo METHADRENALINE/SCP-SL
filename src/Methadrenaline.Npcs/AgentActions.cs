@@ -38,6 +38,7 @@ using SwiftArcadeMode.Features.Humans.Perks;
 using SwiftArcadeMode.Features.Humans.Perks.Content;
 using UnityEngine;
 using Utils.Networking;
+using MicroStand = InventorySystem.Items.MicroHID.MicroHIDPedestal;
 using NativeThrowable = InventorySystem.Items.ThrowableProjectiles.ThrowableItem;
 
 namespace Methadrenaline.Npcs;
@@ -87,6 +88,8 @@ internal sealed partial class Agent
     private Vector3 lastSeenSupply;
     private Vector3? openedShelf;
     private float inspectShelfUntil;
+    private bool openedDisplay;
+    private static readonly List<Collider> WeaponShapes = new(4);
     private readonly Dictionary<LockerChamber, float> skippedChambers = new();
     private readonly List<(LockerChamber Chamber, Vector3 Point, float Until, bool Open)> spottedStorage = new();
     private readonly Dictionary<Locker, float> passedCabinets = new();
@@ -120,6 +123,7 @@ internal sealed partial class Agent
         spottedStorage.Clear();
         passedCabinets.Clear();
         openedShelf = null;
+        openedDisplay = false;
         inspectShelfUntil = 0f;
         equipped = 0;
         grenadePrimed = false;
@@ -350,8 +354,11 @@ internal sealed partial class Agent
             if (type == ItemType.SurfaceAccessPass && cards.Any(item => item.Type == type)) return 0;
             if (flags == DoorPermissionFlags.None || cards.Any(i => (i.Permissions & flags) == flags)) return 0;
             float value = 12f;
-            if ((flags & DoorPermissionFlags.ExitGates) != 0) value += 18f;
+            bool unlocksGate = (flags & DoorPermissionFlags.ExitGates) != 0;
+            if (unlocksGate) value += 18f;
             if ((flags & DoorPermissionFlags.Checkpoints) != 0) value += 11f;
+            if (unlocksGate && Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist &&
+                !Carries(DoorPermissionFlags.ExitGates)) return value + 5f * profile.SelfPreservation;
             return needAccess ? value : value * .38f;
         }
         if (type == ItemType.Coin && RoundParticipants.HasPerks && PerkSpawner.PerkPickups.TryGetValue(pickup.Serial, out var perk))
@@ -359,7 +366,33 @@ internal sealed partial class Agent
         return EquipmentInterest(pickup);
     }
 
-    private bool TryLoot(float now, bool needAccess, bool allowAlternative = true)
+    private bool InspectingDisplay(Vector3 weapon, float now) =>
+        openedDisplay && openedShelf is { } shelf && AgentEquipmentRules.InspectingDisplay(now, inspectShelfUntil,
+            (shelf - Player.Position).sqrMagnitude, (weapon - shelf).sqrMagnitude);
+
+    private bool ContinueWeaponSearch(float now)
+    {
+        if (Player.IsDisarmed || visibleEnemy != null || now < threatenUntil || now < dodgeUntil || evacuating) return false;
+        if (supplies is { IsDestroyed: false, Type: ItemType.MicroHID or ItemType.GunSCP127 })
+            return TryLoot(now, false, allowAlternative: false);
+        if (supplies != null || !openedDisplay || now >= inspectShelfUntil || openedShelf is not { } shelf ||
+            (shelf - Player.Position).sqrMagnitude >= 9f) return false;
+        return TryLoot(now, false, displayOnly: true) || TryLocker(now);
+    }
+
+    private bool YieldToOpener(Vector3 weapon, float now)
+    {
+        foreach (var other in Service.Scene)
+        {
+            if (other == Player || other.IsDestroyed || !other.IsNpc || !other.IsHuman || other.IsDisarmed ||
+                other.Faction != Player.Faction || (other.Position - weapon).sqrMagnitude > 16f) continue;
+            if (Service.Find(other.ReferenceHub) is { Intent: Intent.Loot } teammate &&
+                teammate.InspectingDisplay(weapon, now) && CanSeeTarget(other)) return true;
+        }
+        return false;
+    }
+
+    private bool TryLoot(float now, bool needAccess, bool allowAlternative = true, bool displayOnly = false)
     {
         if (Player.IsDisarmed) { CancelSearch(); return false; }
         if (supplies != null && now > lootUntil)
@@ -371,12 +404,13 @@ internal sealed partial class Agent
         if (supplies == null)
         {
             if (!allowAlternative || now < nextLootScan) return false;
-            nextLootScan = now + profile.Range(.32f, .52f);
+            nextLootScan = now + (openedDisplay && now < inspectShelfUntil ? .14f : profile.Range(.32f, .52f));
             float best = 1.5f;
 
             foreach (var pickup in area!.Loot)
             {
                 if (pickup.IsDestroyed || !pickup.IsSpawned ||
+                    displayOnly && pickup.Type is not (ItemType.MicroHID or ItemType.GunSCP127) ||
                     ignoredLoot.TryGetValue(pickup.Serial, out float retry) && retry > now) continue;
                 float square = (pickup.Position - Player.Position).sqrMagnitude;
                 bool accessCard = needAccess && UsefulLoot.IsCard(pickup.Type);
@@ -387,18 +421,29 @@ internal sealed partial class Agent
                     edge.Lift.WorldspaceBounds.Contains(pickup.Position + Vector3.up * .25f))) continue;
                 RememberLoot(pickup, now);
                 if (pickup.IsInUse || pickup.IsLocked || !Service.Refinement.AllowsLoot(this, pickup)) continue;
-                float value = LootScore(pickup, needAccess) - Mathf.Sqrt(square) * .63f;
+                float value = LootScore(pickup, needAccess);
+                if (value <= 0f) continue;
+                if (pickup.Type == ItemType.GunSCP127)
+                {
+                    if (InspectingDisplay(pickup.Position, now)) value += 14f;
+                    else if (YieldToOpener(pickup.Position, now)) continue;
+                }
+                value -= Mathf.Sqrt(square) * .63f;
                 if (value <= best || !MakeRoomFor(pickup.Type, now, false)) continue;
                 best = value;
                 supplies = pickup;
                 lastSeenSupply = pickup.Position;
             }
             lootUntil = now + 9f;
+            if (supplies is { Type: ItemType.MicroHID }) lootUntil += supplies.Base.SearchTimeForPlayer(Player.ReferenceHub);
+            if (supplies?.Type is ItemType.MicroHID or ItemType.GunSCP127)
+                leaveAfter = Mathf.Max(leaveAfter, now + 4f);
             if (supplies != null)
                 Journal?.Emit("npc.loot", new { item = supplies.Type.ToString(), supplies.Serial, score = best, needAccess }, lastSeenSupply);
         }
         if (supplies is not { } target) return false;
-        bool visible = !target.IsDestroyed && target.IsSpawned && SeesPickup(target);
+        var aim = lastSeenSupply;
+        bool visible = !target.IsDestroyed && target.IsSpawned && SeesPickup(target, out aim);
         if (visible) lastSeenSupply = target.Position;
         Vector3 position = lastSeenSupply;
         if (!visible && CanInspect(position + Vector3.up * .06f, SightRange()))
@@ -413,11 +458,11 @@ internal sealed partial class Agent
             CancelSearch();
             bool nearby = (Player.Position - position).sqrMagnitude < 2f;
             if (nearby) lootUntil = Mathf.Min(lootUntil, now + .85f);
-            Set(Intent.Loot, nearby ? null : position, aim: position);
+            Set(Intent.Loot, nearby ? null : position, aim: visible ? aim : position);
             return true;
         }
 
-        Set(Intent.Loot, null, quiet: true, aim: position);
+        Set(Intent.Loot, null, quiet: true, aim: aim);
         if (target.Type == ItemType.Coin && (!RoundParticipants.HasPerks ||
             !PerkSpawner.PerkPickups.TryGetValue(target.Serial, out var offered) || PerkScore(target.Serial, offered) <= 0))
         {
@@ -427,6 +472,8 @@ internal sealed partial class Agent
         }
         if (searching == null)
         {
+            if (target.Type is ItemType.MicroHID or ItemType.GunSCP127 &&
+                Vector3.Dot(Player.Camera.forward, (aim - Player.Camera.position).normalized) < .95f) return true;
             if (target.IsInUse || target.IsLocked || !Service.Refinement.AllowsLoot(this, target) ||
                 Player.ReferenceHub.interCoordinator.AnyBlocker(BlockedInteraction.GrabItems) ||
                 !MakeRoomFor(target.Type, now, true))
@@ -454,7 +501,10 @@ internal sealed partial class Agent
             {
                 search.Complete();
                 if (target.IsDestroyed || !target.IsSpawned || Player.Items.Any(i => i.Serial == serial))
+                {
                     ForgetSupply(position);
+                    if (InspectingDisplay(position, now)) openedShelf = null;
+                }
             }
             CancelSearch();
             ignoredLoot[serial] = now + 10f;
@@ -467,13 +517,51 @@ internal sealed partial class Agent
         delta.sqrMagnitude <= SightRange() * SightRange() &&
         Vector3.Dot(Player.Camera.forward, delta.normalized) > .35f;
 
-    private bool SeesPickup(Pickup pickup)
+    private bool SeesPickup(Pickup pickup) => SeesPickup(pickup, out _);
+
+    private bool SeesPickup(Pickup pickup, out Vector3 aim)
     {
         Vector3 eye = Player.Camera.position;
-        Vector3 point = pickup.Position + Vector3.up * .06f;
-        return CanInspect(point, SightRange()) || InView(point - eye) &&
-            Physics.Linecast(eye, point, out var hit, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
-            hit.collider.transform.IsChildOf(pickup.Base.transform);
+        aim = pickup.Position;
+        var point = aim + Vector3.up * .06f;
+        if (!InView(point - eye)) return false;
+        if (!Physics.Linecast(eye, point, out var hit, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore))
+        {
+            if (pickup.Type is ItemType.MicroHID or ItemType.GunSCP127) aim = point;
+            return true;
+        }
+        if (hit.collider.transform.IsChildOf(pickup.Base.transform))
+        {
+            aim = Vector3.MoveTowards(hit.point, eye, .01f);
+            return true;
+        }
+        if (pickup.Type is not (ItemType.MicroHID or ItemType.GunSCP127)) return false;
+        pickup.Base.GetComponentsInChildren(false, WeaponShapes);
+        bool seen = false;
+        foreach (var shape in WeaponShapes)
+        {
+            if (!shape.enabled || shape.isTrigger) continue;
+            var bounds = shape.bounds;
+            var end = bounds.extents.x > bounds.extents.z
+                ? Vector3.right * bounds.extents.x * .7f : Vector3.forward * bounds.extents.z * .7f;
+            if (SeeShape(shape, bounds.center, out aim) || SeeShape(shape, bounds.center + end, out aim) ||
+                SeeShape(shape, bounds.center - end, out aim))
+            {
+                seen = true;
+                break;
+            }
+        }
+        WeaponShapes.Clear();
+        return seen;
+
+        bool SeeShape(Collider shape, Vector3 sample, out Vector3 surface)
+        {
+            surface = default;
+            if (!shape.Raycast(new Ray(eye, sample - eye), out var contact, SightRange()) ||
+                !InView(contact.point - eye)) return false;
+            surface = Vector3.MoveTowards(contact.point, eye, .01f);
+            return ClearLine(eye, surface);
+        }
     }
 
     private void CancelSearch()
@@ -506,19 +594,30 @@ internal sealed partial class Agent
         {
             foreach (var chamber in room.Storage)
             {
-                if (!chamber.Base || (chamber.Base.transform.position - Player.Position).sqrMagnitude > 400f ||
-                    !InteractableCollider.TryGetCollider(chamber.Locker.Base, chamber.Id, out var handle)) continue;
-                var point = ControlCenter(handle);
-                if (!SeesCabinet(chamber, point) && (!chamber.Base.Spawnpoint ||
+                if (!chamber.Base || (chamber.Base.transform.position - Player.Position).sqrMagnitude > 400f) continue;
+                bool stand = chamber.Locker.Base is MicroStand;
+                Vector3 point;
+                if (stand) point = ShelfPosition(chamber);
+                else if (InteractableCollider.TryGetCollider(chamber.Locker.Base, chamber.Id, out var handle))
+                    point = ControlCenter(handle);
+                else continue;
+                if (!SeesCabinet(chamber, point) && (stand || !chamber.Base.Spawnpoint ||
                     !SeesCabinet(chamber, chamber.Base.Spawnpoint.position))) continue;
                 for (int i = spottedStorage.Count - 1; i >= 0; i--)
                     if (spottedStorage[i].Chamber == chamber) { spottedStorage.RemoveAt(i); break; }
-                spottedStorage.Add((chamber, point, now + 2.5f, chamber.IsOpen));
+                if (stand && chamber.IsOpen) continue;
+                spottedStorage.Add((chamber, point, now + (stand ? 5f : 2.5f), stand || chamber.IsOpen));
             }
         }
     }
 
     private bool CanOpenCabinet(LockerChamber chamber) => HasAccess(chamber.Base.PermissionsPolicy, chamber.Base);
+
+    private bool IsWeaponDisplay(LockerChamber chamber) => area?.Room.Name == RoomName.Hcz127 &&
+        chamber.Locker.Base.GetType() == typeof(MapGeneration.Distributors.Locker);
+
+    private static Vector3 ShelfPosition(LockerChamber target) =>
+        target.Base.Spawnpoint ? target.Base.Spawnpoint.position : target.Base.transform.position;
 
     private bool TryLocker(float now, bool passing = false)
     {
@@ -530,18 +629,24 @@ internal sealed partial class Agent
             return true;
         }
         openedShelf = null;
+        openedDisplay = false;
+        if (passing && area?.Room.Name is RoomName.HczMicroHID or RoomName.Hcz127 &&
+            TryLoot(now, false, displayOnly: true)) return true;
         if (storage == null || !storage.Base || now > lockerUntil)
         {
             if (storage != null && storage.Base && now > lockerUntil)
                 skippedChambers[storage] = now + 30f;
             storage = null;
-            float nearest = passing ? 8f * 8f : 20f * 20f;
+            float radiusSquared = passing ? 8f * 8f : 20f * 20f;
+            float nearest = radiusSquared;
             for (int i = spottedStorage.Count - 1; i >= 0; i--)
             {
                 var (chamber, point, expires, open) = spottedStorage[i];
                 if (now >= expires || !chamber.Base || skippedChambers.TryGetValue(chamber, out var until) && now < until ||
                     passedCabinets.TryGetValue(chamber.Locker, out var skip) && now < skip) continue;
                 float square = (point - Player.Position).sqrMagnitude;
+                if (square > radiusSquared) continue;
+                if (chamber.Locker.Base is MicroStand || IsWeaponDisplay(chamber)) square *= .4f;
                 if (square >= nearest || RecentlyFailed(point, now) || !open && !CanOpenCabinet(chamber)) continue;
                 nearest = square;
                 storage = chamber;
@@ -549,12 +654,26 @@ internal sealed partial class Agent
             spottedStorage.Clear();
             if (storage != null)
             {
-                bool armament = storage.Locker is RifleRackLocker or LargeLocker or ExperimentalWeaponLocker ||
-                    storage.Locker.Base is InventorySystem.Items.MicroHID.MicroHIDPedestal;
+                if (storage.Locker.Base is MicroStand)
+                {
+                    if (WantsSupply(ItemType.MicroHID))
+                    {
+                        lockerUntil = now + (passing ? 2f : 4f);
+                        return InspectMicroStand(storage, now);
+                    }
+                    passedCabinets[storage.Locker] = now + 30f;
+                    storage = null;
+                    return false;
+                }
+                bool display = IsWeaponDisplay(storage);
+                bool armament = display || storage.Locker is RifleRackLocker or LargeLocker or ExperimentalWeaponLocker;
                 var gun = armament ? FindGun() : null;
                 bool lowAmmo = gun != null && gun.Type != ItemType.GunSCP127 && !AmmoAvailable(gun) && gun.StoredAmmo < 8;
-                float chance = AgentEquipmentRules.CabinetInterest(profile.Curiosity, profile.Boldness, armament,
-                    gun == null && (seeksWeapon || Soldier), lowAmmo, Player.IsInventoryFull, passing);
+                float chance = display
+                    ? AgentEquipmentRules.DisplayInterest(profile.Curiosity, Preference(ItemType.GunSCP127),
+                        gun == null || lowAmmo, passing)
+                    : AgentEquipmentRules.CabinetInterest(profile.Curiosity, profile.Boldness, armament,
+                        gun == null && (seeksWeapon || Soldier), lowAmmo, Player.IsInventoryFull, passing);
                 bool inspect = random.NextDouble() < chance;
                 Journal?.Emit("npc.cabinet", new { cabinet = storage.Locker.Base.netId, slot = storage.Id,
                     armament, passing, inspect, chance }, Player.Position);
@@ -571,6 +690,7 @@ internal sealed partial class Agent
             }
         }
         if (storage is not { } target) return !passing && TryCandyBowl(now);
+        if (target.Locker.Base is MicroStand) return InspectMicroStand(target, now);
         if (!InteractableCollider.TryGetCollider(target.Locker.Base, target.Id, out var latch))
         { storage = null; return false; }
         Vector3 position = ControlCenter(latch);
@@ -601,17 +721,27 @@ internal sealed partial class Agent
                 }
                 if (!PressControl(latch)) return true;
                 useAfter = now + .7f;
+                if (target.IsOpen) return InspectShelf(target, now, opened: true);
             }
-            if (target.IsOpen) return InspectShelf(target, now);
+            else return InspectShelf(target, now);
         }
         return true;
     }
 
-    private bool InspectShelf(LockerChamber target, float now)
+    private bool InspectMicroStand(LockerChamber target, float now)
     {
-        openedShelf = target.Base.Spawnpoint ? target.Base.Spawnpoint.position : target.Base.transform.position;
-        inspectShelfUntil = now + profile.Range(.86f, 1.32f);
-        nextLootScan = now + .26f;
+        var point = ShelfPosition(target);
+        if ((point - Player.Position).sqrMagnitude <= 5.2f) return InspectShelf(target, now);
+        Set(Intent.Loot, point, aim: point);
+        return true;
+    }
+
+    private bool InspectShelf(LockerChamber target, float now, bool opened = false)
+    {
+        openedShelf = ShelfPosition(target);
+        openedDisplay = target.Locker.Base is MicroStand || opened && IsWeaponDisplay(target);
+        inspectShelfUntil = now + (openedDisplay ? profile.Range(1.8f, 2.4f) : profile.Range(.86f, 1.32f));
+        nextLootScan = now + (openedDisplay ? .12f : .26f);
         skippedChambers[target] = now + 25f;
         if (target.Locker is RifleRackLocker) passedCabinets[target.Locker] = now + 12f;
         storage = null;
@@ -631,6 +761,7 @@ internal sealed partial class Agent
 
     private void Attack(float now)
     {
+        if (beamResponse.Withdrawing) return;
         var target = visibleEnemy;
         if (target == null || !(MayAttack(target) || OwesReply(target)) || now < observationStart || now < attackAfter ||
             Player.IsDisarmed || Player.GetEffect<Flashed>()?.IsEnabled == true || RoundParticipants.IsCarrier(Player)) return;

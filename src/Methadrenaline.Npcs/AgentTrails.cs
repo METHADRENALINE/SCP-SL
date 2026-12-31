@@ -145,8 +145,9 @@ internal sealed partial class Agent
         if (lastSweep.TryGetValue(area, out float swept) && now - swept < 48f && checkedSpots == 0) return false;
         int start = JoinTrail(map, Player.Position, true);
         if (start < 0) return false;
-        bool gun = seeksWeapon && (FindGun() == null || map == RoomTrails.Laboratory && Preference(ItemType.GunSCP127) > .5f) ||
-            map == RoomTrails.Micro && !HasSpecialWeapon() && WantsSpecialWeapon(ItemType.MicroHID);
+        bool display = map == RoomTrails.Laboratory && WantsSupply(ItemType.GunSCP127) ||
+            map == RoomTrails.Micro && WantsSupply(ItemType.MicroHID);
+        bool gun = display || seeksWeapon && FindGun() == null;
         bool card = !Carries(area.Room.Zone == FacilityZone.LightContainment
             ? DoorPermissionFlags.Checkpoints : DoorPermissionFlags.ExitGates);
         bool hurt = Player.Health < Player.MaxHealth * .7f;
@@ -155,6 +156,7 @@ internal sealed partial class Agent
             hurt && finds.Contains((area.Room.Name, Supply.Medicine));
         float chance = TrailPlan.Interest(profile.Curiosity, profile.SelfPreservation, profile.Intelligence,
             gun || card || hurt, familiar, Crowding(Player.Position) >= 2, Player.IsInventoryFull);
+        if (display && !hurt) chance = Mathf.Max(chance, .62f + .22f * profile.Curiosity);
         if (controls) chance = .8f + profile.Curiosity * .18f;
         else if (landing) chance = Mathf.Max(chance, .42f + .4f * profile.Curiosity);
         triedTrail = true;
@@ -294,6 +296,7 @@ internal sealed partial class Agent
                         FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
                         hit.collider.GetComponentInParent<BreakableWindow>() is { IsBroken: false } window)
                     {
+                        if (Cries.Careful) return EndTrail(now, "caution");
                         if (!InView(pane - eye)) { panelLook = pane; return true; }
                         if (FindGun(ordinaryOnly: true) == null || !HandleRouteGlass(area, window, now))
                             return EndTrail(now, "glass");

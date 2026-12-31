@@ -26,6 +26,7 @@ internal sealed partial class Agent
         AccessTools.FieldRefAccess<FpcMotor, float>("_defaultStepOffset");
     private readonly Dictionary<FacilityMap.Passage, float> avoid = new();
     private readonly DoorTransitPolicy<FacilityMap.Passage> recentDoors = new();
+    private AgentFacilityDecision.Attempts liftCalls;
     private readonly TeslaCrossing teslaCrossing = new();
     private TeslaGate? watchedTesla;
     private float rushTeslaUntil;
@@ -110,6 +111,7 @@ internal sealed partial class Agent
         skipGoalUntil = 0;
         avoid.Clear();
         recentDoors.Reset();
+        liftCalls = default;
         teslaCrossing.Reset();
         watchedTesla = null;
         rushTeslaUntil = 0;
@@ -171,8 +173,8 @@ internal sealed partial class Agent
         bool known = KnowsPassage(edge);
         if (known && edge.From.Room.Zone != FacilityZone.LightContainment && edge.To.Room.Zone == FacilityZone.LightContainment &&
             DecontaminationWarning) return float.PositiveInfinity;
-        if (edge.From.Room.Zone == FacilityZone.Surface && edge.Lift != null &&
-            (WarheadWarning || AlphaWarheadController.Detonated)) return float.PositiveInfinity;
+        if (edge.Lift != null && (edge.From.Room.Zone == FacilityZone.Surface && WarheadWarning ||
+            DestroyedGateLift(edge.Lift))) return float.PositiveInfinity;
         if (edge.Lift != null)
         {
             if (edge.From == area && area.Room.Name is RoomName.HczCheckpointA or RoomName.HczCheckpointB &&
@@ -551,9 +553,18 @@ internal sealed partial class Agent
         return Passable(edge) + (IsRecentReverse(edge, now) ? 25f : 0f) + DoorLoopCost(edge, now, Intent);
     }
 
+    private static bool DestroyedGateLift(ElevatorChamber lift) => AlphaWarheadController.Detonated &&
+        lift.AssignedGroup is ElevatorGroup.GateA01 or ElevatorGroup.GateA02 or ElevatorGroup.GateB;
+
     private void TraverseLift(FacilityMap.Passage edge, float now)
     {
         if (edge.Lift is not { } lift || edge.Door is not ElevatorDoor door || edge.Destination is not { } exit) return;
+        if (DestroyedGateLift(lift))
+        {
+            RejectPassage(edge, now, "lift_destroyed");
+            return;
+        }
+        if (!lift.IsReadyForUserInput || lift.DestinationDoor == door) liftCalls = default;
         Vector3 position = Player.Position;
         bool aboard = lift.WorldspaceBounds.Contains(position);
         Vector3 opening = door.transform.position;
@@ -666,6 +677,11 @@ internal sealed partial class Agent
         Vector3 outside = edge.LiftApproach ?? edge.Across(-1.35f);
         if (lift.DestinationDoor != door || !lift.IsReadyForUserInput)
         {
+            if (lift.IsReadyForUserInput && !liftCalls.CanTry(edge, 0, now))
+            {
+                RejectPassage(edge, now, "lift_unresponsive");
+                return;
+            }
             var panel = LiftButton(lift, door);
             bool reachable = CanReachLiftPanel(panel);
             if (reachable && now >= useAfter && lift.IsReadyForUserInput &&
@@ -679,6 +695,7 @@ internal sealed partial class Agent
                     Service.HoldLift(lift, now);
                     Service.RecordInteraction();
                 }
+                else liftCalls.Failed(edge, 0, now);
             }
             bool nearLanding = Flat(position - outside).sqrMagnitude < 6.25f && Mathf.Abs(position.y - outside.y) < 1.65f;
             if (nearLanding && (reachable || lift.DestinationDoor == door) &&
@@ -792,6 +809,7 @@ internal sealed partial class Agent
     {
         if (!CanReachLiftPanel(panel)) return false;
         panelLook = panel!.transform.position;
+        aimingAtControl = true;
         return Vector3.Dot(Player.Camera.forward, (panelLook.Value - Player.Camera.position).normalized) >= .97f;
     }
 
@@ -1578,7 +1596,7 @@ internal sealed partial class Agent
         if (!panelLook.HasValue && grenadePrimed) look = flashTarget - Player.Camera.position;
         else if (!panelLook.HasValue && combat && visibleEnemy is { IsAlive: true } enemy)
         {
-            var point = inCabin ? AimPoint(enemy) : lookGoal;
+            var point = inCabin || enemy.Role == RoleTypeId.Scp939 ? AimPoint(enemy) : lookGoal;
             if (!CanSeeTarget(enemy) || !ClearLine(Player.Camera.position, point))
             {
                 combat = false;

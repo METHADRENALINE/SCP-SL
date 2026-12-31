@@ -9,6 +9,7 @@ using Methadrenaline.Server;
 using PlayerRoles;
 using PlayerRoles.FirstPersonControl;
 using PlayerRoles.PlayableScps.Scp049.Zombies;
+using PlayerRoles.PlayableScps.Scp939;
 using UnityEngine;
 
 namespace Methadrenaline.Npcs;
@@ -40,6 +41,9 @@ internal sealed partial class Agent
     internal int RoomsCrossed { get; private set; }
     private Vector3 memory, lastObservation;
     private bool stepMemory;
+    private float escapeCommitUntil, listenAgainAt;
+    private float focusUntil;
+    private Player? focusedEnemy;
     private Vector3? hideout;
     private float forgetAt, observationStart, nextHear, threatenUntil, wanderAt, nextSupport, lastProgress, nextPerk;
     private Vector3? towerStart;
@@ -57,10 +61,13 @@ internal sealed partial class Agent
         get
         {
             if (!Cries.Careful) return pitch;
-            float now = Time.realtimeSinceStartup;
-            if (!Cries.Fleeing(now) && (panelLook.HasValue ||
-                !Cries.Nearby(now) && (keepAim || visibleEnemy is { IsAlive: true } || grenadePrimed))) return pitch;
-            return Math.Min(pitch, Cries.PitchLimit);
+            bool fighting = visibleEnemy is { IsAlive: true } enemy && enemy.Role != RoleTypeId.Scp096 &&
+                (Intent == Intent.Fight || ridingLift || enemy.Role == RoleTypeId.Scp173);
+            bool interacting = keepAim && !Goal.HasValue &&
+                Intent is Intent.Loot or Intent.Objective && decision != nameof(TryScoutRoom) &&
+                (lookGoal - Player.Camera.position).sqrMagnitude <= 9f;
+            bool needsAim = panelLook.HasValue ? aimingAtControl : fighting || interacting || grenadePrimed;
+            return Cries.LimitPitch(Time.realtimeSinceStartup, pitch, needsAim);
         }
         private set => pitch = value;
     }
@@ -122,6 +129,10 @@ internal sealed partial class Agent
         climbUntil = nextPerk = 0;
         memory = lastObservation = default;
         stepMemory = false;
+        escapeCommitUntil = listenAgainAt = 0;
+        focusUntil = 0;
+        focusedEnemy = null;
+        microReadyUntil = nextMicroAmbush = 0;
         forgetAt = observationStart = nextHear = threatenUntil = wanderAt = nextSupport = lastProgress = 0;
         ResetRoute();
         evacuating = false;
@@ -157,13 +168,43 @@ internal sealed partial class Agent
     internal static bool ClearLine(Vector3 from, Vector3 to) =>
         !Physics.Linecast(from, to, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore);
 
-    internal static Vector3 AimPoint(Player player)
+    private Vector3 AimPoint(Player player)
     {
         var point = Vector3.Lerp(player.Position, player.Camera.position, .64f);
+        if (player.RoleBase is Scp939Role dog) return DogAimPoint(dog, player.Position, point);
         if (player.RoleBase is ZombieRole zombie &&
             zombie.SubroutineModule.TryGetSubroutine<ZombieConsumeAbility>(out var feeding) && feeding.IsInProgress)
             point.y -= .48f;
         return point;
+    }
+
+    private Vector3 DogAimPoint(Scp939Role dog, Vector3 position, Vector3 fallback)
+    {
+        var model = dog.FpcModule.CharacterModelInstance;
+        if (model != null)
+        {
+            var eye = Player.Camera.position;
+            Vector3? covered = null;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                var part = pass == 0 ? HitboxType.Body : HitboxType.Headshot;
+                foreach (var hitbox in model.Hitboxes)
+                {
+                    if (hitbox == null || hitbox.HitboxType != part) continue;
+                    foreach (var shape in hitbox.TargetColliders)
+                    {
+                        if (shape == null || !shape.enabled || !shape.gameObject.activeInHierarchy) continue;
+                        var center = shape.bounds.center;
+                        if ((center - position).sqrMagnitude > 6.25f) continue;
+                        if (ClearLine(eye, center)) return center;
+                        covered ??= center;
+                    }
+                }
+            }
+            if (covered.HasValue) return covered.Value;
+        }
+        return dog.SubroutineModule.TryGetSubroutine<Scp939FocusAbility>(out var focus)
+            ? Vector3.Lerp(fallback, position - Vector3.up * .32f, focus.State) : fallback;
     }
 
     private void Observe(float now)
@@ -189,7 +230,8 @@ internal sealed partial class Agent
                 RoundParticipants.Mode is "plain" or "blackout" &&
                 !RoundParticipants.IsCouncilAgent(Player)) continue;
             float distance = (other.Position - eye.position).sqrMagnitude;
-            float score = other == visibleEnemy ? distance * .68f : distance;
+            float score = other == focusedEnemy && now < focusUntil ? distance * .45f :
+                other == visibleEnemy ? distance * .68f : distance;
             if (cardRevengeTarget) score *= .5f;
             if (distance > range * range) continue;
             bool recognize = Player.IsHuman && other.Role == RoleTypeId.Scp096;
@@ -203,6 +245,11 @@ internal sealed partial class Agent
 
         if (best != null)
         {
+            if (best != focusedEnemy)
+            {
+                focusedEnemy = best;
+                focusUntil = now + .5f + .72f * profile.Intelligence + profile.Range(0f, .32f);
+            }
             if (visibleEnemy != best) observationStart = now + (Soldier || LooksLikeScp(best) ? profile.Reaction * .35f : profile.Reaction);
             lastObservation = memory = best.Position;
             stepMemory = false;
@@ -283,6 +330,7 @@ internal sealed partial class Agent
         if (now < nextHear && (!gunshot || now < nextShotCue)) return;
         if (!gunshot)
         {
+            if (cue is "door" or "step" && now < listenAgainAt) return;
             if (now < forgetAt || now < alertUntil || (point - Player.Position).sqrMagnitude < 2.25f) return;
             if (cue is "door" or "step" && (now < descendingUntil ||
                 Mathf.Abs(point.y - Player.Position.y) > 3.5f && !ClearLine(Player.Camera.position, point + Vector3.up))) return;
@@ -312,7 +360,7 @@ internal sealed partial class Agent
     {
         float now = Time.realtimeSinceStartup;
         if (now < nextHear || visibleEnemy != null || now < forgetAt - 3) return;
-        RememberSound(EstimateBearing(point), now, cue == "step");
+        RememberSound(EstimateBearing(point), now, cue is "step" or "door");
         Journal?.Emit("npc.sound", new { cue, remembered = true, duration = forgetAt - now }, memory);
     }
 
@@ -357,6 +405,7 @@ internal sealed partial class Agent
     internal void Think(float now)
     {
         panelLook = null;
+        aimingAtControl = false;
         NextDecision = now + profile.Range(.12f, .215f);
         if (turretAim != null && (now >= holdAimUntil || Intent != Intent.Fight || Goal.HasValue ||
             visibleEnemy == null || Player.IsDisarmed || WarheadWarning)) LowerSights();
@@ -710,6 +759,13 @@ internal sealed partial class Agent
         bool armedPrisoner = Player.Team == Team.FoundationForces &&
             visibleEnemy is { Role: RoleTypeId.ClassD, IsDisarmed: false } prisoner && ArmedPrisoner(prisoner);
         if (TryDetain(now) || TryCombat(now, allowFlight: !armedPrisoner)) return;
+        if (visibleEnemy == null && TryPrepareMicro(now)) return;
+        if (visibleEnemy == null && now < escapeCommitUntil && Intent == Intent.Retreat &&
+            Goal is { } away && (away - Player.Position).sqrMagnitude > 2.25f && !RecentlyFailed(away, now))
+        {
+            Set(Intent.Retreat, away, true);
+            return;
+        }
         if (visibleEnemy != null && observationStart > now)
         {
             Set(Intent.Search, walking && !crossing ? steeringGoal : null, sprint, aim: AimPoint(visibleEnemy));
@@ -717,9 +773,12 @@ internal sealed partial class Agent
             return;
         }
         if (TryHeal(now)) return;
+        if (ContinueWeaponSearch(now)) return;
         if (RoundParticipants.BlackoutActive) UseFlashlight(now);
         if (TryLeaveDeploymentGate(now)) return;
-        if (Service.Refinement.Find(this) is { Done: false } && TryUpgradeCard(now)) return;
+        if ((Service.Refinement.Find(this) is { Done: false } ||
+            area.Room.Name == RoomName.Lcz914 && cardGoal == CardGoal.O5 &&
+            Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist) && TryUpgradeCard(now)) return;
         if (CheckReinforcementGate(now) || TryWaitForRefiningPartner(now) || TryRecallSupply(now)) return;
         if (Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist)
         {
@@ -803,6 +862,12 @@ internal sealed partial class Agent
 
     private bool TryFollow(float now)
     {
+        if (partner != null && RepeatingEntrance(now, partnerPosition - Player.Position))
+        {
+            partner = null;
+            nextSupport = now + profile.Range(4f, 9f);
+            return false;
+        }
         if (partner != null && !CanSeeTarget(partner))
         {
             if (now < partnerUntil && (partnerPosition - Player.Position).sqrMagnitude > 4f)
@@ -879,6 +944,8 @@ internal sealed partial class Agent
         if (TrySpecialCombat(target, now, delta, frightened)) return true;
         if (FindGun() == null || frightened || allowFlight && Player.Health < Player.MaxHealth * (.66f - profile.Boldness * .35f))
         {
+            if (anomaly && allowFlight)
+                escapeCommitUntil = now + .7f + 1.2f * profile.SelfPreservation + profile.Range(0f, .6f);
             Flee(target.Position, now, target.Role == RoleTypeId.Scp173 ? AimPoint(target) : null);
             return true;
         }
@@ -949,6 +1016,8 @@ internal sealed partial class Agent
         float bestScore = float.NegativeInfinity;
         foreach (var edge in area!.Exits)
         {
+            if (beamResponse.Withdrawing && (edge.Lift != null ||
+                (edge.Across(2) - threat).sqrMagnitude < (Player.Position - threat).sqrMagnitude)) continue;
             if (!KnowsEntrance(edge) || Passable(edge) >= 70) continue;
             float score = Vector3.Distance(edge.Across(2), threat);
             if (KnowsPassage(edge) && edge.Lift == null) score += Vector3.Distance(edge.To.Center, threat) * .35f;

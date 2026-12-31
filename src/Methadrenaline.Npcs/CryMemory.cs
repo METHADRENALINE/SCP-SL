@@ -19,6 +19,12 @@ internal sealed class CryMemory
     internal bool Nearby(float now) => now < nearUntil;
     internal bool Fleeing(float now) => now < fleeUntil;
 
+    internal float LimitPitch(float now, float pitch, bool needsAim)
+    {
+        if (!Careful || needsAim && !Fleeing(now) && !Nearby(now)) return pitch;
+        return Math.Min(pitch, PitchLimit);
+    }
+
     internal CryMemory(Random random, float intelligence, float instinct, float boldness)
     {
         this.random = random;

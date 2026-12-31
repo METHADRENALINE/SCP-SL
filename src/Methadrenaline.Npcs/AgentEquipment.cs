@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Interactables.Interobjects.DoorUtils;
 using InventorySystem;
 using InventorySystem.Configs;
 using InventorySystem.Items.Firearms.Modules;
 using LabApi.Features.Wrappers;
 using Methadrenaline.Server;
+using PlayerRoles;
 using SwiftArcadeMode.Features.Humans.Perks.Content;
 using UnityEngine;
 using Micro = InventorySystem.Items.MicroHID.MicroHIDItem;
@@ -68,6 +70,8 @@ internal sealed partial class Agent
         item.Base is Micro micro && (micro.BrokenSync.Broken || micro.EnergyManager.Energy <= 0f) ||
         item is FirearmItem gun && gun.Type != ItemType.GunSCP127 && !RoundReady(gun) && !AmmoAvailable(gun);
 
+    private bool HasUsableItem(ItemType type) => Player.Items.Any(item => item.Type == type && !Exhausted(item));
+
     private FirearmItem? FindGun(float range = 15f, bool againstScp = false, bool ordinaryOnly = false)
     {
         FirearmItem? best = null;
@@ -93,6 +97,12 @@ internal sealed partial class Agent
 
     private bool WantsSpecialWeapon(ItemType type)
     {
+        if (type == ItemType.MicroHID)
+        {
+            bool escaping = Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist && Carries(DoorPermissionFlags.ExitGates);
+            return Preference(type) < AgentEquipmentRules.MicroInterest(profile.Curiosity, profile.Boldness,
+                profile.SelfPreservation, seeksWeapon, Player.Health < Player.MaxHealth * .5f, escaping);
+        }
         float chance = .16f + .4f * profile.Curiosity + .35f * profile.Boldness + (seeksWeapon ? .15f : 0);
         float interest = Preference(type);
         return (type == ItemType.SCP1509 ? 1f - interest : interest) <= chance;
@@ -110,7 +120,7 @@ internal sealed partial class Agent
             int limit = InventoryLimits.GetAmmoLimit(type, Player.ReferenceHub);
             return reserve < limit ? 6f + 9f * (1f - (float)reserve / limit) : 0;
         }
-        if (Player.Items.Any(item => item.Type == type && !Exhausted(item))) return 0;
+        if (HasUsableItem(type)) return 0;
         if (category == ItemCategory.Armor)
         {
             int rank = ArmorRank(type);
@@ -120,7 +130,7 @@ internal sealed partial class Agent
         if (type is ItemType.MicroHID or ItemType.ParticleDisruptor or ItemType.Jailbird or ItemType.SCP1509)
         {
             if (!WantsSpecialWeapon(type)) return 0;
-            return 14f + profile.Boldness * 9f + (FindGun() == null ? 6f : 0f);
+            return (type == ItemType.MicroHID ? 23f : 14f) + profile.Boldness * 9f + (FindGun() == null ? 6f : 0f);
         }
         if (category == ItemCategory.Firearm || type == ItemType.GunSCP127)
         {
@@ -173,6 +183,8 @@ internal sealed partial class Agent
         if (limit == 0) return false;
         bool restricted = Player.Items.Count(i => i.Base.CountsTowardsCategoryLimit && i.Base.Category == category) >= limit;
         if (!restricted && !Player.IsInventoryFull || type == ItemType.Coin) return true;
+        bool rareWeapon = type is ItemType.MicroHID or ItemType.GunSCP127;
+        var bestGun = rareWeapon ? FindGun() : null;
         Item? replace = null;
         float weakest = float.PositiveInfinity;
         foreach (var item in Player.Items)
@@ -183,12 +195,14 @@ internal sealed partial class Agent
             {
                 ItemType.Radio when now >= listeningUntil => 1f,
                 ItemType.Flashlight or ItemType.Lantern when !RoundParticipants.BlackoutActive => 2f,
-                ItemType.GrenadeFlash or ItemType.Snowball or ItemType.Coal when UsefulLoot.IsCard(type) => 4f,
+                ItemType.GrenadeFlash or ItemType.Snowball or ItemType.Coal when rareWeapon || UsefulLoot.IsCard(type) => 4f,
                 ItemType.KeycardJanitor when UsefulLoot.IsCard(type) => 4f,
                 _ when Exhausted(item) => .5f,
                 _ when item is FirearmItem && category == ItemCategory.Firearm &&
                     Strength(type) + (type == ItemType.GunSCP127 ? 2f + 3f * profile.Curiosity : 0f) >
                     Strength(item.Type) + 1f => Strength(item.Type),
+                _ when rareWeapon && bestGun != null && item != bestGun && item is FirearmItem &&
+                    item.Type is not (ItemType.GunSCP127 or ItemType.ParticleDisruptor) => 5f + Strength(item.Type),
                 _ => float.PositiveInfinity
             };
             if (cost < weakest && CanLetGoOf(item)) (replace, weakest) = (item, cost);

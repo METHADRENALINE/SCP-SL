@@ -6,6 +6,15 @@ namespace Methadrenaline.Server.Tests;
 public sealed class DoorTransitTests
 {
     [Theory]
+    [InlineData(4f, 8f, true)]
+    [InlineData(4f, 2f, false)]
+    [InlineData(4f, -10f, false)]
+    [InlineData(100f, 110f, false)]
+    [InlineData(.01f, .4f, false)]
+    public void DistinguishesTheFarSideOfANearbyDoor(float distanceSquared, float projection, bool reverse) =>
+        Assert.Equal(reverse, TransitRules.BackThroughDoor(distanceSquared, projection));
+
+    [Theory]
     [InlineData(1.02f, true, 3.9f, true)]
     [InlineData(.96f, true, .1f, true)]
     [InlineData(.68f, true, 0f, false)]

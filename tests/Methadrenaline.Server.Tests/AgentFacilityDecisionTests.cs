@@ -58,6 +58,32 @@ public sealed class AgentFacilityDecisionTests
     }
 
     [Fact]
+    public void AmbitiousPlayersPreferTheLastStepOverStartingOver()
+    {
+        int manager = AgentFacilityDecision.RefinementPriority(1, true, false, false);
+        int coordinator = AgentFacilityDecision.RefinementPriority(2, true, true, true);
+        int scientist = AgentFacilityDecision.RefinementPriority(3, true, true, true);
+        int unknown = AgentFacilityDecision.RefinementPriority(0, true, true, true);
+        Assert.True(manager > coordinator && coordinator > scientist && scientist > unknown);
+    }
+
+    [Fact]
+    public void CautiousPlayersCanKeepTheirOnlyGateCard()
+    {
+        Assert.Equal(0, AgentFacilityDecision.RefinementPriority(1, false, false, false));
+        Assert.True(AgentFacilityDecision.RefinementPriority(3, false, true, false) >
+            AgentFacilityDecision.RefinementPriority(1, false, false, true));
+    }
+
+    [Fact]
+    public void OneMoreCycleIsAttractiveButNeverMandatory()
+    {
+        Assert.True(AgentFacilityDecision.ContinueRefiningChance(.4f, true, true) >
+            AgentFacilityDecision.ContinueRefiningChance(.4f, true, false));
+        Assert.InRange(AgentFacilityDecision.ContinueRefiningChance(1f, true, true), .9f, .99f);
+    }
+
+    [Fact]
     public void RiskierSettingRequiresASpareAndAnEmptyQueue()
     {
         Assert.Equal(0f, AgentFacilityDecision.ExperimentChance(false, true, 1, 0));

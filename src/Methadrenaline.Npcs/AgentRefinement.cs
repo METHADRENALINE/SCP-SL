@@ -68,7 +68,8 @@ internal sealed partial class Agent
         if (++refinementCycles < 5)
         {
             if (refinementCycles > 1 && cardGoal != CardGoal.Checkpoint &&
-                random.NextDouble() > .38f + .44f * profile.Curiosity + (likesRefining ? .16f : 0f))
+                random.NextDouble() > AgentFacilityDecision.ContinueRefiningChance(profile.Curiosity, likesRefining,
+                    cardGoal == CardGoal.O5 && Player.Items.Any(item => item.Type == ItemType.KeycardFacilityManager)))
                 cardGoal = CardGoal.Checkpoint;
             return;
         }
@@ -104,7 +105,11 @@ internal sealed partial class Agent
             Scp914Controller.Singleton is not { } machine) return false;
         var group = Service.Refinement;
         var member = group.Find(this);
-        if (member is { Done: true } || AbandonsRefinement(now)) return false;
+        if (AbandonsRefinement(now)) return false;
+        if (member is { Done: true })
+            return member.Collected && area.Room.Name == RoomName.Lcz914 && now >= refineAgainAt &&
+                !RefinementGoalMet() && CardToRefine() != null &&
+                WaitForRefinement(machine, member.Slot, input: true);
         if (member != null && group.IsActive(member) && area.Room.Name == RoomName.Lcz914)
             return WorkWithRefinementGroup(machine, member, now);
 
@@ -340,18 +345,30 @@ internal sealed partial class Agent
 
     private KeycardItem? CardToRefine()
     {
-        KeycardItem? fallback = null;
+        KeycardItem? best = null;
+        int bestScore = 0;
         bool cautious = profile.SelfPreservation + profile.Intelligence > 1f;
         foreach (var card in cards)
         {
             bool reusable = !card.Base.Customizable && card.Base.AllowDropping &&
                 card.Type is not (ItemType.SurfaceAccessPass or ItemType.KeycardO5);
             if (!reusable) continue;
-            fallback ??= card;
-            if (AgentFacilityDecision.MayRefine(reusable, (card.Permissions & DoorPermissionFlags.ExitGates) != 0,
-                    (card.Permissions & DoorPermissionFlags.Checkpoints) != 0, cautious)) return card;
+            bool expendable = AgentFacilityDecision.MayRefine(reusable, (card.Permissions & DoorPermissionFlags.ExitGates) != 0,
+                (card.Permissions & DoorPermissionFlags.Checkpoints) != 0, cautious);
+            int cycles = card.Type switch
+            {
+                ItemType.KeycardFacilityManager => 1,
+                ItemType.KeycardResearchCoordinator or ItemType.KeycardZoneManager => 2,
+                ItemType.KeycardScientist => 3,
+                ItemType.KeycardJanitor => 4,
+                _ => 0
+            };
+            int score = AgentFacilityDecision.RefinementPriority(cycles, cardGoal == CardGoal.O5, expendable, likesRefining);
+            if (score <= bestScore) continue;
+            bestScore = score;
+            best = card;
         }
-        return likesRefining || cardGoal == CardGoal.O5 ? fallback : null;
+        return best;
     }
 
     private bool RefinementGoalMet() => cardGoal switch

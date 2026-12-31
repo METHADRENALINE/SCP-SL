@@ -221,17 +221,34 @@ internal sealed partial class Agent
     {
         if (now >= forgetAt || area == null) return false;
         Vector3 offset = memory - Player.Position;
+        if (stepMemory)
+            listenAgainAt = Mathf.Max(listenAgainAt, now + 3.5f - 2f * profile.Curiosity);
+        if (RepeatingEntrance(now, offset))
+        {
+            if (stepMemory || !Player.IsHuman || FindGun() == null)
+            {
+                forgetAt = 0;
+                return false;
+            }
+            var entrance = lastPassage!.Entrance + Vector3.up * 1.15f;
+            if (ClearLine(Player.Camera.position, entrance))
+            {
+                forgetAt = Mathf.Min(forgetAt, now + .6f + profile.SelfPreservation);
+                Set(Intent.Ambush, null, aim: entrance);
+                return true;
+            }
+        }
         if (offset.sqrMagnitude < 2f || RecentlyFailed(memory, now) || stepMemory && DistractingSteps(offset, now))
         {
             forgetAt = 0;
             return false;
         }
-        if (CanInspect(memory + Vector3.up * .32f, SightRange()) || Service.Map.At(memory) == area)
+        var end = Service.Map.At(memory);
+        if (end == area || end == null && CanInspect(memory + Vector3.up * .32f, SightRange()))
         {
             Set(Intent.Search, memory, run, !run);
             return true;
         }
-        var end = Service.Map.At(memory);
         if (end != null && KnowsRoom(end) && Service.Map.Route(area, end, RememberedCost) is { } route)
             return FollowPassage(route, now, Intent.Search, run);
         FacilityMap.Passage? selected = null;
@@ -260,9 +277,19 @@ internal sealed partial class Agent
         return true;
     }
 
+    private bool RepeatingEntrance(float now, Vector3 direction)
+    {
+        if (lastPassage is not { Lift: null } entry || entry.To != area || now - lastPassageAt > 4f ||
+            recentDoors.RepeatCost(entry, now) <= 14f) return false;
+        var toward = Flat(entry.Entrance - Player.Position);
+        return TransitRules.BackThroughDoor(toward.sqrMagnitude, Vector3.Dot(toward, Flat(direction)));
+    }
+
     private bool DistractingSteps(Vector3 offset, float now)
     {
         if (checkpointDestination.HasValue || area?.Room.Name == RoomName.LczAirlock) return true;
+        if (travel != null && travel.From == area && now < travelUntil && (travel.Lift != null || approachLocked ||
+            (travel.Entrance - Player.Position).sqrMagnitude < 12.25f)) return true;
         if (now - lastPassageAt < 5f && lastPassage is { } entry && entry.To == area &&
             Vector3.Dot(Flat(offset), Flat(entry.Entrance - Player.Position)) > 0) return true;
         float distance = Flat(offset).magnitude;

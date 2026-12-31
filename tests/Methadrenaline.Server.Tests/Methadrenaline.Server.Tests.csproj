@@ -9,6 +9,8 @@
   <ItemGroup>
     <Compile Include="../../src/Methadrenaline.RoundLog/JournalWriter.cs" Link="RoundLog/JournalWriter.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/CryMemory.cs" Link="Npcs/CryMemory.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/SurfacePatrol.cs" Link="Npcs/SurfacePatrol.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/BeamResponse.cs" Link="Npcs/BeamResponse.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/PerceptionRules.cs" Link="Npcs/PerceptionRules.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/AgentEquipmentRules.cs" Link="Npcs/AgentEquipmentRules.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/DoorTransitPolicy.cs" Link="Npcs/DoorTransitPolicy.cs" />
