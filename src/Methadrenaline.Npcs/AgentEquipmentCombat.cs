@@ -28,23 +28,41 @@ internal sealed partial class Agent
     private float finishSwing;
     private Player? bladeTarget;
     private float bladeRoll, bladeDecisionUntil;
-    private float microReadyUntil, nextMicroAmbush;
-    private Vector3 microBearing;
+    private float microReadyUntil, nextMicroAmbush, markerUntil;
+    private Vector3 microBearing, markerPoint;
+    private bool lowWindup;
+    private string microCue = "vision";
+
+    private bool WindupBelowFace => lowWindup && !Cries.Hunting && !ridingLift && !panelLook.HasValue &&
+        Player.CurrentItem?.Base is Micro micro && micro.InputSync.Secondary && !micro.InputSync.Primary &&
+        micro.CycleController.Phase == MicroHidPhase.WindingUp;
+
+    private void StartWindup(Micro micro, float now, bool suspected)
+    {
+        lowWindup = suspected && random.NextDouble() < .18f + .44f * profile.Intelligence + .31f * profile.SelfPreservation;
+        Command(micro.InputSync.ServerProcessCmd, writer => writer.WriteByte(2));
+        if (!micro.InputSync.Secondary) { lowWindup = false; return; }
+        microReadyUntil = Mathf.Max(microReadyUntil, now + 7.5f);
+    }
 
     private bool TryPrepareMicro(float now)
     {
-        if (Player.IsDisarmed || Cries.Careful || Cries.Fleeing(now) || ridingLift || now < escapeCommitUntil ||
+        if (Player.IsDisarmed || Cries.Careful || Cries.Fleeing(now) || ridingLift || now < escapeCommitUntil || now < healUntil ||
             grenadePrimed || swing != null || now < threatenUntil || defensiveItem != 0) return false;
         if (now >= microReadyUntil)
         {
-            if (now < nextMicroAmbush || Cries.Response != CryResponse.Alert || now - lastCry > 1.6f ||
-                (Player.Position - cryOrigin).sqrMagnitude > 21f * 21f || Mathf.Abs(Player.Position.y - cryOrigin.y) > 4f)
-                return false;
+            if (now < nextMicroAmbush) return false;
+            bool cry = Cries.Response == CryResponse.Alert && now - lastCry <= 1.6f &&
+                (Player.Position - cryOrigin).sqrMagnitude <= 21f * 21f && Mathf.Abs(Player.Position.y - cryOrigin.y) <= 4f;
+            if (!cry && (now >= markerUntil || !FieldTactics.NearMarker((markerPoint - Player.Position).sqrMagnitude,
+                markerPoint.y - Player.Position.y))) return false;
             nextMicroAmbush = now + profile.Range(8f, 16f);
-            if (!HasUsableItem(ItemType.MicroHID) || random.NextDouble() >= BeamResponse.PrepareChance(
-                profile.Intelligence, profile.Boldness, profile.SelfPreservation, Player.Health / Player.MaxHealth,
-                now - lastShy < 3f)) return false;
-            microBearing = cryOrigin;
+            if (!HasUsableItem(ItemType.MicroHID)) return false;
+            float chance = BeamResponse.PrepareChance(profile.Intelligence, profile.Boldness,
+                profile.SelfPreservation, Player.Health / Player.MaxHealth, now - lastShy < 3f);
+            if (random.NextDouble() >= FieldTactics.ChargeChance(chance, cry, now - lastShy, now - lastCry)) return false;
+            microCue = cry ? "cry" : "visor";
+            microBearing = cry ? cryOrigin : markerPoint;
             microReadyUntil = now + profile.Range(6.5f, 8.5f);
         }
         foreach (var item in Player.Items)
@@ -55,8 +73,9 @@ internal sealed partial class Agent
             if (Equip(item, now) && !micro.InputSync.Secondary && Service.TryAttackSlot())
             {
                 fightingWith = item.Serial;
-                Command(micro.InputSync.ServerProcessCmd, writer => writer.WriteByte(2));
-                Journal?.Emit("npc.micro", new { windUp = true, cue = "cry", item.Serial }, microBearing);
+                StartWindup(micro, now, now - lastCry < 7f || now - lastShy < 5f);
+                if (micro.InputSync.Secondary)
+                    Journal?.Emit("npc.micro", new { windUp = true, cue = microCue, lowWindup, item.Serial }, microBearing);
             }
             var step = Player.Position + Flat(microBearing - Player.Position).normalized * 1.75f;
             bool advance = (microBearing - Player.Position).sqrMagnitude > 64f && CanWalkDirect(Player.Position, step, false, null);
@@ -177,8 +196,10 @@ internal sealed partial class Agent
             if (item.Base is Micro micro)
             {
                 bool active = micro.InputSync.Primary || micro.InputSync.Secondary;
+                bool precharge = anomaly && !ridingLift && !Cries.Careful && AgentEquipmentRules.ChargeMicro(
+                    distance, micro.EnergyManager.Energy, health, profile.Intelligence, Preference(item.Type));
                 if (micro.BrokenSync.Broken || micro.EnergyManager.Energy <= 0 ||
-                    distance > AgentEquipmentRules.MicroRange(profile.Boldness, Player.Health / Player.MaxHealth, active) ||
+                    distance > (precharge || active && anomaly ? 17f : AgentEquipmentRules.MicroRange(profile.Boldness, health, active)) ||
                     !anomaly && armed && !active) continue;
                 score = 4f + (anomaly ? 4f : 0f);
             }
@@ -206,6 +227,11 @@ internal sealed partial class Agent
         }
         if (best == null) return false;
         fightingWith = best.Serial;
+        if (best.Base is Micro)
+        {
+            microCue = "vision";
+            microBearing = target.Position;
+        }
         Equip(best, now);
         float standOff = best.Base is Micro beam ? beam.InputSync.Secondary ? 7f : 3.3f + 1.6f * profile.SelfPreservation : 1.4f;
         Vector3? approach = distance > standOff ? target.Position : null;
@@ -213,6 +239,20 @@ internal sealed partial class Agent
         {
             var back = Player.Position - Flat(delta).normalized * 2f;
             if (CanWalkDirect(Player.Position, back, false, null)) approach = back;
+        }
+        if (best.Base is Micro running && (running.InputSync.Secondary || running.InputSync.Primary) &&
+            distance <= standOff + 1.1f && !ridingLift)
+        {
+            if (now >= nextStrafe)
+            {
+                nextStrafe = now + profile.Range(.68f, 1.34f);
+                strafeSide = -strafeSide;
+            }
+            var forward = Flat(delta).normalized;
+            var step = Player.Position + Vector3.Cross(Vector3.up, forward) * (strafeSide * 1.45f)
+                - forward * Mathf.Clamp(standOff - distance, 0f, 1.6f);
+            if (CanWalkDirect(Player.Position, step, false, null) && ClearLine(step + Vector3.up * .5f, AimPoint(target)))
+                approach = step;
         }
         Set(Intent.Fight, approach, distance > standOff + 1f, aim: AimPoint(target));
         return true;
@@ -229,14 +269,16 @@ internal sealed partial class Agent
         {
             if (micro.BrokenSync.Broken || micro.EnergyManager.Energy <= 0f) return false;
             bool charging = micro.InputSync.Secondary;
-            if (micro.InputSync.Primary || range >= 14f || charging &&
+            if (micro.InputSync.Primary || charging &&
                 (micro.CycleController.Phase != MicroHidPhase.WoundUpSustain || range > 9.8f)) return true;
             bool windUp = !charging && !ridingLift && LooksLikeScp(target) &&
                 AgentEquipmentRules.ChargeMicro(range, micro.EnergyManager.Energy, Player.Health / Player.MaxHealth,
                     profile.Intelligence, Preference(held.Type));
+            if (range >= 14f && !windUp) return true;
             if (SafeToFire(target, Mathf.Max(charging || windUp ? 10f : 6f, range)) && Service.TryAttackSlot())
             {
-                Command(micro.InputSync.ServerProcessCmd, writer => writer.WriteByte((byte)(windUp ? 2 : charging ? 3 : 1)));
+                if (windUp) StartWindup(micro, now, target.Role == RoleTypeId.Scp096);
+                else Command(micro.InputSync.ServerProcessCmd, writer => writer.WriteByte((byte)(charging ? 3 : 1)));
                 attackAfter = now + .3f;
                 Journal?.Emit("npc.micro", new { windUp, charging, range, held.Serial }, lookGoal, target);
                 if (!windUp)
@@ -349,10 +391,12 @@ internal sealed partial class Agent
                 micro.CycleController.Phase == MicroHidPhase.WoundUpSustain && micro.CycleController.CurrentPhaseElapsed > 4f)
                 Command(micro.InputSync.ServerProcessCmd, writer => writer.WriteByte(0));
         }
-        if (now < nextReload || Player.IsDisarmed || visibleEnemy != null || now < threatenUntil || now < equipUntil) return;
+        if (now < nextReload || Player.IsDisarmed || visibleEnemy != null || now < threatenUntil || now < equipUntil ||
+            now < alertUntil || crossing || grenadePrimed || Cries.Fleeing(now)) return;
         nextReload = now + profile.Range(1.5f, 3f);
         if (Player.CurrentItem is FirearmItem gun && AmmoAvailable(gun) &&
-            gun.StoredAmmo < gun.MaxAmmo * (.3f + .45f * profile.SelfPreservation) && gun.CanReload)
+            FieldTactics.ShouldReload(gun.StoredAmmo, gun.MaxAmmo, profile.SelfPreservation,
+                Soldier && walking && now >= forgetAt && !evacuating, profile.Intelligence) && gun.CanReload)
             gun.Reload();
     }
 }

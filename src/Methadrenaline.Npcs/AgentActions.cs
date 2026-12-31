@@ -93,6 +93,8 @@ internal sealed partial class Agent
     private readonly Dictionary<LockerChamber, float> skippedChambers = new();
     private readonly List<(LockerChamber Chamber, Vector3 Point, float Until, bool Open)> spottedStorage = new();
     private readonly Dictionary<Locker, float> passedCabinets = new();
+    private Locker? checkingLocker;
+    private float checkCompartmentsUntil;
     private ISearchCompletor? search;
     private float finishSearch;
     private ushort equipped;
@@ -122,6 +124,8 @@ internal sealed partial class Agent
         skippedChambers.Clear();
         spottedStorage.Clear();
         passedCabinets.Clear();
+        checkingLocker = null;
+        checkCompartmentsUntil = 0;
         openedShelf = null;
         openedDisplay = false;
         inspectShelfUntil = 0f;
@@ -131,9 +135,9 @@ internal sealed partial class Agent
         equipUntil = attackAfter = flashAfter = healUntil = lootUntil = 0;
         lockerUntil = nextLootScan = nextLockerScan = 0;
         nextAbility = nextObjectiveUse = finishCloud = finishDance = 0;
-        panelRetryAt = refineAgainAt = 0;
+        refineAgainAt = 0;
         refinementCycles = 0;
-        sawLever = sawPanel = returnToPanel = false;
+        ResetWarhead();
         plannedControl = null;
         controlStand = null;
         scannedZone = null;
@@ -309,6 +313,8 @@ internal sealed partial class Agent
         }, door.transform.position);
         if (door.TargetState)
         {
+            if (permissions.RequiredPermissions != 0 && Player.CurrentItem is KeycardItem)
+                readyWeaponAt = now + profile.Range(.32f, .85f);
             NoteDoorUse(door, now);
             Service.RecordDoorOpened();
             TrackOpenedDoor(door, now);
@@ -318,7 +324,17 @@ internal sealed partial class Agent
 
     private bool TryHeal(float now)
     {
-        if (now < healUntil) { Set(Intent.Wait, null, quiet: true); return true; }
+        if (now < healUntil)
+        {
+            if (recoveryItem == 0 || Player.CurrentItem is { } held && held.Serial == recoveryItem &&
+                held.Base is InventorySystem.Items.Usables.UsableItem { IsUsing: true })
+            {
+                MoveDuringTreatment(now);
+                return true;
+            }
+            healUntil = 0;
+        }
+        if (preparing != recoveryItem) recoveryItem = 0;
         if (Player.IsDisarmed || threatenUntil > now) return false;
         if (Player.Health <= Player.MaxHealth * (.56f + .27f * profile.SelfPreservation) && TryUseAid(now)) return true;
         if (RoundParticipants.HasPerks && TryPerkAid(now)) return true;
@@ -338,6 +354,8 @@ internal sealed partial class Agent
         var type = pickup.Type;
         if (RoundParticipants.Mode == "hideandseek")
             return type == ItemType.SCP268 && !Player.Items.Any(item => item.Type == type) ? 18f : 0f;
+        if (Cries.Hunting && type is not (ItemType.MicroHID or ItemType.ParticleDisruptor) &&
+            UsefulLoot.Category(type) is not (ItemCategory.Firearm or ItemCategory.Ammo)) return 0f;
         if (RoundParticipants.IsSiteMap(type, pickup.Serial))
         {
             if (carriedMap != null || Player.IsInventoryFull) return 0;
@@ -623,6 +641,9 @@ internal sealed partial class Agent
     {
         if (Player.IsDisarmed || !Player.IsHuman || SightRange() <= 0 ||
             now < threatenUntil && Intent == Intent.Retreat) return false;
+        if (now >= checkCompartmentsUntil || passing || visibleEnemy != null || now < threatenUntil ||
+            evacuating || now < alertUntil || WarheadWarning || DecontaminationWarning)
+            checkingLocker = null;
         if (openedShelf is { } shelf && now < inspectShelfUntil && (shelf - Player.Position).sqrMagnitude < 12f)
         {
             Set(Intent.Loot, null, quiet: true, aim: shelf);
@@ -646,6 +667,7 @@ internal sealed partial class Agent
                     passedCabinets.TryGetValue(chamber.Locker, out var skip) && now < skip) continue;
                 float square = (point - Player.Position).sqrMagnitude;
                 if (square > radiusSquared) continue;
+                if (chamber.Locker == checkingLocker && square <= 9f) square *= .28f;
                 if (chamber.Locker.Base is MicroStand || IsWeaponDisplay(chamber)) square *= .4f;
                 if (square >= nearest || RecentlyFailed(point, now) || !open && !CanOpenCabinet(chamber)) continue;
                 nearest = square;
@@ -674,6 +696,7 @@ internal sealed partial class Agent
                         gun == null || lowAmmo, passing)
                     : AgentEquipmentRules.CabinetInterest(profile.Curiosity, profile.Boldness, armament,
                         gun == null && (seeksWeapon || Soldier), lowAmmo, Player.IsInventoryFull, passing);
+                if (checkingLocker == storage.Locker) chance = Mathf.Max(chance, .96f);
                 bool inspect = random.NextDouble() < chance;
                 Journal?.Emit("npc.cabinet", new { cabinet = storage.Locker.Base.netId, slot = storage.Id,
                     armament, passing, inspect, chance }, Player.Position);
@@ -684,6 +707,14 @@ internal sealed partial class Agent
                 }
                 else
                 {
+                    if (!passing && !display && checkingLocker != storage.Locker && storage.Locker is not RifleRackLocker &&
+                        now >= forgetAt && now >= threatenUntil && now >= alertUntil && !evacuating &&
+                        !WarheadWarning && !DecontaminationWarning && !Player.IsInventoryFull &&
+                        random.NextDouble() < .18f + .44f * profile.Curiosity + (armament && gun == null ? .23f : 0f))
+                    {
+                        checkingLocker = storage.Locker;
+                        checkCompartmentsUntil = now + profile.Range(4f, 8f);
+                    }
                     lockerUntil = now + (passing ? 3f : 6f);
                     leaveAfter = Mathf.Max(leaveAfter, lockerUntil);
                 }
@@ -720,7 +751,7 @@ internal sealed partial class Agent
                     if (!Equip(card, now)) return true;
                 }
                 if (!PressControl(latch)) return true;
-                useAfter = now + .7f;
+                useAfter = now + (checkingLocker == target.Locker ? profile.Range(.35f, .62f) : .7f);
                 if (target.IsOpen) return InspectShelf(target, now, opened: true);
             }
             else return InspectShelf(target, now);
@@ -740,7 +771,8 @@ internal sealed partial class Agent
     {
         openedShelf = ShelfPosition(target);
         openedDisplay = target.Locker.Base is MicroStand || opened && IsWeaponDisplay(target);
-        inspectShelfUntil = now + (openedDisplay ? profile.Range(1.8f, 2.4f) : profile.Range(.86f, 1.32f));
+        inspectShelfUntil = now + (openedDisplay ? profile.Range(1.8f, 2.4f) :
+            checkingLocker == target.Locker ? profile.Range(.43f, .68f) : profile.Range(.86f, 1.32f));
         nextLootScan = now + (openedDisplay ? .12f : .26f);
         skippedChambers[target] = now + 25f;
         if (target.Locker is RifleRackLocker) passedCabinets[target.Locker] = now + 12f;

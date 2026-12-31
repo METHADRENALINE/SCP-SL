@@ -5,6 +5,9 @@ internal static class AgentFacilityDecision
     internal static byte GeneratorControl(bool open, bool defend) =>
         !open ? (byte)0 : defend ? (byte)2 : (byte)1;
 
+    internal static bool TimeToEnter(float distance, float closingIn, float processingIn, float reaction) =>
+        closingIn > distance / 3.5f + reaction + .7f && processingIn > closingIn + .5f;
+
     internal static float WatchPartnerChance(float curiosity, float caution, bool partner, bool working) =>
         .08f + .2f * curiosity + .12f * caution + (partner ? .34f : 0f) + (working ? .2f : 0f);
 
@@ -29,6 +32,15 @@ internal static class AgentFacilityDecision
 
     internal static float ExperimentChance(bool solo, bool hasBackup, float curiosity, float caution) =>
         solo && hasBackup ? .38f * curiosity * (1f - .85f * caution) : 0f;
+
+    internal static float MedicineChance(bool safe, bool hasMedkit, bool canCollect, float curiosity,
+        float intelligence, float caution) =>
+        !safe || !hasMedkit || !canCollect ? 0f : .23f + .2f * curiosity + .32f * intelligence + .16f * caution;
+
+    internal static float SpareCardChance(bool solo, bool safe, bool protectsAccess, bool ambitious,
+        float curiosity, float caution) =>
+        !solo || !safe || !protectsAccess ? 0f :
+            (.18f + .33f * curiosity + (ambitious ? .28f : 0f)) * (1f - .65f * caution);
 
     internal struct Attempts
     {

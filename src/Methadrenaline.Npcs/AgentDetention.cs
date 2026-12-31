@@ -6,6 +6,7 @@ using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Disarming;
 using InventorySystem.Items;
 using LabApi.Features.Wrappers;
+using MapGeneration;
 using Methadrenaline.Server;
 using Mirror;
 using PlayerRoles;
@@ -51,25 +52,70 @@ internal sealed partial class Agent
             RoundParticipants.Mode is "escort" or "hideandseek" or "paravoz" ||
             visibleEnemy is not { Role: RoleTypeId.ClassD, IsDisarmed: false } target ||
             observationStart > now || RoundParticipants.IsCouncilAgent(Player) ||
-            !CanSeeTarget(target) || ArmedPrisoner(target)) return false;
+            !CanSeeTarget(target) || ArmedPrisoner(target) || WantsCardRevenge(target)) return false;
+        int prisoners = 0;
+        Player? threat = null;
+        float nearest = Mathf.Min(18f, SightRange());
+        foreach (var other in Service.Scene)
+        {
+            if (other == target || other == Player || !other.IsAlive) continue;
+            if (other.DisarmedBy == Player)
+            {
+                if (RoundParticipants.BraceletSequenceStarted(other) && CanSeeTarget(other))
+                    return EscortPrisoner(now);
+                prisoners++;
+                continue;
+            }
+            if (other.IsDisarmed || !MayAttack(other)) continue;
+            var range = Vector3.Distance(Player.Position, other.Position);
+            if (range > nearest || !CanSeeTarget(other) ||
+                other.Role == RoleTypeId.ClassD && !ArmedPrisoner(other)) continue;
+            threat = other;
+            nearest = range;
+        }
+        if (threat != null)
+        {
+            visibleEnemy = focusedEnemy = threat;
+            focusUntil = now + .75f;
+            lastObservation = memory = threat.Position;
+            return false;
+        }
+        float distance = Vector3.Distance(Player.Position, target.Position);
+        if (!DetentionPolicy.CanAdd(prisoners, distance, Player.Health / Player.MaxHealth,
+                now < threatenUntil || now < guardFlightUntil, profile.Boldness, profile.SelfPreservation))
+            return EscortPrisoner(now);
         var tool = Player.CurrentItem?.Base is IDisarmingItem { AllowDisarming: true }
             ? Player.CurrentItem : Player.Items.FirstOrDefault(item => item.Base is IDisarmingItem { AllowDisarming: true });
         if (tool == null) return false;
-        if (!Equip(tool, now)) return true;
+        if (!Equip(tool, now))
+        {
+            Set(Intent.Escort, distance > 2.6f ? target.Position : null, true, aim: AimPoint(target));
+            return true;
+        }
         if (!DisarmedPlayers.CanStartDisarming(Player.ReferenceHub, target.ReferenceHub)) return false;
 
-        if ((Player.Position - target.Position).sqrMagnitude > 7)
+        if (distance > 2.6f)
         {
             Set(Intent.Escort, target.Position, true, aim: AimPoint(target));
             return true;
         }
         Set(Intent.Escort, null, aim: AimPoint(target));
-        if (now >= cuffAfter)
+        var toward = Flat(target.Position - Player.Position);
+        if (now >= cuffAfter && (toward.sqrMagnitude < .04f ||
+            Vector3.Dot(Flat(Player.Camera.forward).normalized, toward.normalized) > .93f))
         {
-            cuffAfter = now + .65f;
+            cuffAfter = now + DetentionPolicy.CuffInterval;
             Disarm(Player.ReferenceHub.connectionToClient, new DisarmMessage(target.ReferenceHub, true, false));
-            Journal?.Emit("npc.detain", new { success = target.IsDisarmed }, target: target);
-            if (target.IsDisarmed) Service.RecordInteraction();
+            bool success = target.IsDisarmed && target.DisarmedBy == Player;
+            Journal?.Emit("npc.detain", new { success, prisoners }, target: target);
+            if (success)
+            {
+                lastPrisoner = target.Position;
+                prisonerSeenAt = now;
+                lookBackUntil = 0;
+                lookBackAt = now + 2f;
+                Service.RecordInteraction();
+            }
             else cuffRefusedUntil = now + 3f;
         }
         return true;
@@ -82,6 +128,7 @@ internal sealed partial class Agent
     private bool bolts, turnsBack, strandsPrisoner;
     private float panicAt, panicUntil, guardFlightUntil;
     private Vector3? lastCaptor, lastPrisoner;
+    private Vector3 regroupLook, flightOrigin;
     private float captorSeenAt, prisonerSeenAt, lookBackAt, lookBackUntil;
 
     private void TrackOpenedDoor(DoorVariant door, float now)
@@ -139,8 +186,50 @@ internal sealed partial class Agent
             else SearchForCaptor(now, committed);
             return;
         }
-        var behind = point - Flat(guard.Camera.forward).normalized * 2f + guard.Camera.right * profile.Bias * .5f;
-        Set(Intent.Follow, rush ? point : gap < 2.7f ? null : behind, rush || gap > 4f, aim: AimPoint(guard));
+        if (rush)
+        {
+            Set(Intent.Follow, point, true, aim: AimPoint(guard));
+            return;
+        }
+        if (FollowThroughLift(point, guard)) return;
+        float desired = DetentionPolicy.FollowGap(profile.SelfPreservation, profile.Boldness, now < threatenUntil);
+        var radial = Flat(Player.Position - point).normalized;
+        var side = Vector3.Cross(Vector3.up, radial) * profile.Bias;
+        Vector3? goal = null;
+        if (gap > desired + .6f)
+        {
+            var lane = point + radial * (desired - .5f) + side;
+            goal = CanWalkDirect(Player.Position, lane, false, null) ? lane : point;
+        }
+        else if (gap < desired - 1.3f && area?.Room.Name != RoomName.Outside)
+        {
+            var step = Player.Position + radial * 1.25f + side * .65f;
+            if (CanWalkDirect(Player.Position, step, false, null)) goal = step;
+        }
+        Set(Intent.Follow, goal, gap > desired + 1.5f, aim: AimPoint(guard));
+    }
+
+    private bool FollowThroughLift(Vector3 point, Player guard)
+    {
+        if (area == null) return false;
+        foreach (var edge in area.Exits)
+        {
+            if (edge.Lift is not { IsReadyForUserInput: true } lift || lift.DestinationDoor != edge.Door) continue;
+            var cabin = lift.WorldspaceBounds;
+            bool inside = cabin.Contains(Player.Position);
+            if (!cabin.Contains(point) && !inside) continue;
+            Vector3? goal = point;
+            if (cabin.Contains(point))
+            {
+                var center = cabin.Bounds.center;
+                center.y = point.y;
+                goal = inside && Flat(center - Player.Position).sqrMagnitude < 1f
+                    ? null : center + edge.Door!.transform.right * profile.Bias * .75f;
+            }
+            Set(Intent.Follow, goal, true, aim: AimPoint(guard));
+            return true;
+        }
+        return false;
     }
 
     private void SearchForCaptor(float now, bool committed)
@@ -181,6 +270,7 @@ internal sealed partial class Agent
             if (!PressControl(button.Value)) continue;
             if (!door.TargetState && trailing)
             {
+                flightOrigin = lastPrisoner!.Value;
                 guardFlightUntil = now + 9f;
                 strandsPrisoner = false;
             }
@@ -200,38 +290,63 @@ internal sealed partial class Agent
         Player? trailing = null;
         float farthest = -1;
         bool linked = false;
+        bool atCrossing = area?.Room.Name is RoomName.LczCheckpointA or RoomName.LczCheckpointB or
+            RoomName.HczCheckpointA or RoomName.HczCheckpointB or RoomName.HczCheckpointToEntranceZone or
+            RoomName.EzGateA or RoomName.EzGateB;
         foreach (var other in Service.Scene)
         {
             if (!other.IsAlive || other.DisarmedBy != Player) continue;
             linked = true;
             if (!CanSeeTarget(other)) continue;
             float distance = (other.Position - Player.Position).sqrMagnitude;
+            if (RoundParticipants.BraceletSequenceStarted(other))
+            {
+                if (distance < 144f)
+                {
+                    flightOrigin = other.Position;
+                    guardFlightUntil = now + 1.8f;
+                    Flee(other.Position, now);
+                    return true;
+                }
+                continue;
+            }
             if (distance > farthest) (trailing, farthest) = (other, distance);
         }
         if (!linked) { lastPrisoner = null; return false; }
+        if (now < guardFlightUntil) { Flee(flightOrigin, now); return true; }
         if (trailing != null)
         {
             lastPrisoner = trailing.Position;
             prisonerSeenAt = now;
-            lookBackUntil = 0;
-            lookBackAt = now + 3f;
-            if (now < guardFlightUntil) { Flee(trailing.Position, now); return true; }
-            if (farthest <= 81f) return false;
-            Set(Intent.Escort, trailing.Position, true, aim: AimPoint(trailing));
+            bool waiting = now < lookBackUntil;
+            if (!DetentionPolicy.Regroup(Mathf.Sqrt(farthest), atCrossing, waiting, now < threatenUntil ? 3f : 0f))
+            {
+                lookBackUntil = 0;
+                lookBackAt = now + (atCrossing ? 1.2f : 3f);
+                return false;
+            }
+            if (!waiting && now < lookBackAt && farthest < 144f) return false;
+            if (!waiting)
+            {
+                lookBackUntil = now + profile.Range(1.2f, 2.6f);
+                lookBackAt = lookBackUntil + 2.5f;
+            }
+            regroupLook = AimPoint(trailing);
+            Set(Intent.Escort, farthest > 144f && !RecentlyFailed(trailing.Position, now) ? trailing.Position : null,
+                farthest > 144f, aim: regroupLook);
             return true;
         }
-        if (now < guardFlightUntil && lastPrisoner is { } left) { Flee(left, now); return true; }
         if (now >= lookBackAt)
         {
-            lookBackAt = now + profile.Range(4f, 8f);
+            lookBackAt = now + (atCrossing ? profile.Range(2.5f, 4f) : profile.Range(4f, 8f));
             lookBackUntil = now + profile.Range(.8f, 1.6f);
+            Vector3 eye = Player.Camera.position;
+            regroupLook = lastPrisoner is { } seen && now - prisonerSeenAt < 6f && ClearLine(eye, seen)
+                ? seen : eye - Flat(Player.Camera.forward).normalized * 2f + Player.Camera.right * profile.Bias;
         }
         if (now < lookBackUntil)
         {
-            Vector3 eye = Player.Camera.position;
-            var look = lastPrisoner is { } seen && now - prisonerSeenAt < 6f
-                ? seen : eye + Player.Camera.right * profile.Bias;
-            Set(Intent.Escort, null, aim: look);
+            Set(Intent.Escort, null, aim: regroupLook);
             return true;
         }
         return false;

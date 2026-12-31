@@ -20,10 +20,14 @@ internal sealed class CardRefinementGroup
         internal readonly float WaitUntil = now + agent.RefinementPatience();
         internal readonly float Initiative = agent.MachineInitiative();
         internal ItemPickupBase? Source;
+        internal ItemPickupBase? ExtraSource;
+        internal Pickup? ExtraOutput;
         internal Pickup? Card;
         internal ushort Serial;
         internal ushort Target;
         internal bool Submitted;
+        internal bool ConsideredEarlyStart, EnteringCycle;
+        internal float StartBy;
         internal bool Processed;
         internal bool Done;
         internal bool Collected;
@@ -66,7 +70,7 @@ internal sealed class CardRefinementGroup
     {
         if (Find(agent) is { } member) return member;
         if (waiting.Count == 0 && Phase == Stage.Gathering && Members.Count < MaximumMembers &&
-            (Members.Count == 0 || deadline - now > 3f))
+            (Members.Count == 0 || deadline - now > 3f && !Members.Values.Any(m => m.EnteringCycle)))
         {
             if (Members.Count == 0) deadline = now + 18f;
             return Add(active, agent, now);
@@ -225,8 +229,14 @@ internal sealed class CardRefinementGroup
     internal void Upgraded(Scp914Result result, Scp914KnobSetting _)
     {
         if (ReferenceEquals(result.SourcePickup, null)) return;
-        var member = Members.Values.FirstOrDefault(m => m.Submitted && !m.Done && ReferenceEquals(m.Source, result.SourcePickup));
+        var member = Members.Values.FirstOrDefault(m => m.Submitted && !m.Done &&
+            (ReferenceEquals(m.Source, result.SourcePickup) || ReferenceEquals(m.ExtraSource, result.SourcePickup)));
         if (member == null) return;
+        if (ReferenceEquals(member.ExtraSource, result.SourcePickup))
+        {
+            member.ExtraOutput = result.ResultingPickups?.Where(p => p).Select(Pickup.Get).FirstOrDefault();
+            return;
+        }
         member.Processed = true;
         member.Track(result.ResultingPickups?.Where(p => p && UsefulLoot.IsCard(p.Info.ItemId)).Select(Pickup.Get).FirstOrDefault());
     }
@@ -285,7 +295,7 @@ internal sealed class CardRefinementGroup
         if (agent != null && Members.TryGetValue(agent, out var recipient) && !recipient.Done)
         {
             recipient.Collected = owner.Processed;
-            if (recipient.Collected) agent.CollectedRefinedCard(serial, now);
+            if (recipient.Collected) agent.CollectedRefinedCard(recipient, serial, now);
             Finish(recipient, now, retry: !recipient.Collected);
         }
     }

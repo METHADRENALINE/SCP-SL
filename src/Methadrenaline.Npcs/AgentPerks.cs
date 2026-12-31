@@ -57,7 +57,7 @@ internal sealed partial class Agent
             (type == typeof(Regeneration) || type == typeof(SuperRegeneration)) &&
                 Player.Health < Player.MaxHealth * .7f ||
             (type == typeof(Medic) || type == typeof(Turret) || type == typeof(Resupplier) ||
-                type == typeof(FastHands)) && FindGun(ordinaryOnly: true) != null ||
+                type == typeof(FastHands) || type == typeof(MicroMissiles)) && FindGun(ordinaryOnly: true) != null ||
             type == typeof(Sharpshooter) && Player.Items.Any(item => item.Type == ItemType.GunRevolver) ||
             type == typeof(TrickOrTreater) && Player.Items.Any(item => item.Type == ItemType.SCP330) ||
             type == typeof(PizzaMan) && (Player.Health < Player.MaxHealth || profile.SelfPreservation > .55f) ||

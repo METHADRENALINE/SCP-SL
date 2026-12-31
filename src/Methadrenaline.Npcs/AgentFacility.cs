@@ -9,16 +9,14 @@ internal sealed partial class Agent
     private void ResetFacilityMemory()
     {
         lastPocketExit = null;
-        generatorAttempts = panelAttempts = default;
-        lastLeverArmed = false;
-        surfaceSearchUntil = shutdownUntil = 0;
-        sawPanelUnlocked = false;
+        generatorAttempts = default;
+        coverGenerator = null;
         lastCaptor = lastPrisoner = null;
         lastWeaponCarrier = null;
         forgetWeaponAt = lookBackAt = lookBackUntil = 0;
         risksRelease = random.NextDouble() < .04f + .16f * profile.Boldness * (1f - profile.Intelligence);
         refiningAlly = null;
-        triedExtraItem = false;
+        ResetRefinementExtras();
         waitForAllyUntil = checkAllyAt = 0;
     }
 

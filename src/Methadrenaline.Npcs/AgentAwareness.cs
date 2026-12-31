@@ -1,4 +1,6 @@
 using CustomPlayerEffects;
+using HarmonyLib;
+using InventorySystem.Items.Usables.Scp1344;
 using LabApi.Features.Wrappers;
 using MapGeneration;
 using InventorySystem.Items.Radio;
@@ -14,6 +16,8 @@ namespace Methadrenaline.Npcs;
 internal sealed partial class Agent
 {
     private float scanUntil, nextGlance, nextMarker, waveUntil, watchUntil;
+    private static readonly AccessTools.FieldRef<Scp1344, Scp1344XrayProviderBase[]> VisorProviders =
+        AccessTools.FieldRefAccess<Scp1344, Scp1344XrayProviderBase[]>("_xrayProviders");
     private Vector3 glanceDirection, glanceOrigin, glanceAnchor;
     private Vector3? glanceStep;
     private int glanceCount;
@@ -161,8 +165,13 @@ internal sealed partial class Agent
 
     private void CheckGoggles(float now)
     {
-        if (now < nextMarker || Player.GetEffect<Scp1344>()?.IsEnabled != true || SightRange() <= 0f) return;
+        if (now < nextMarker || Player.GetEffect<Scp1344>() is not { IsEnabled: true } visor || SightRange() <= 0f) return;
         nextMarker = now + 1f / 3f;
+        if (!FieldTactics.MarkerTracking(Mirror.NetworkTime.time)) return;
+        Scp1344HumanXrayProvider? provider = null;
+        foreach (var source in VisorProviders(visor))
+            if (source is Scp1344HumanXrayProvider human) { provider = human; break; }
+        if (provider == null) return;
         var eye = Player.Camera;
         float limit = float.PositiveInfinity;
         Vector3 point = default;
@@ -172,12 +181,14 @@ internal sealed partial class Agent
                 Submerged(target) || !MayAttack(target)) continue;
             var delta = target.Position - eye.position;
             float square = delta.sqrMagnitude;
-            float radius = target.Room?.Zone == FacilityZone.Surface ? 44f : 22f;
-            if (square >= limit || square > radius * radius || Vector3.Dot(delta.normalized, eye.forward) < .41f) continue;
+            if (square >= limit || Vector3.Dot(delta.normalized, eye.forward) < .41f ||
+                !provider.GetVisibilityForTarget(target.ReferenceHub)) continue;
             point = target.Position;
             limit = square;
         }
         if (float.IsPositiveInfinity(limit)) return;
+        markerPoint = point;
+        markerUntil = now + .55f;
         stepMemory = false;
         memory = point;
         forgetAt = now + 1.1f;

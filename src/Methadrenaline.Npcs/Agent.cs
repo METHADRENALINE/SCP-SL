@@ -234,10 +234,12 @@ internal sealed partial class Agent
                 other == visibleEnemy ? distance * .68f : distance;
             if (cardRevengeTarget) score *= .5f;
             if (distance > range * range) continue;
+            if (Player.Role == RoleTypeId.Scp096 && distance <= 18f * 18f && ActiveBeam(other)) score *= .015f;
             bool recognize = Player.IsHuman && other.Role == RoleTypeId.Scp096;
+            if (recognize && Cries.Hunting) score *= .15f;
             bool candidate = score < bestScore && MayAttack(other);
             if ((!candidate && !recognize) || !CanNotice(other, eye.position, eye.forward, range)) continue;
-            if (recognize) { lastShy = now; Cries.Confirm(); }
+            if (recognize) { lastShy = now; Cries.SawShy(); }
             if (!candidate) continue;
             best = other;
             bestScore = score;
@@ -421,7 +423,17 @@ internal sealed partial class Agent
             return;
         }
         if (Player.RoleBase is not IFpcRole fpc || !fpc.FpcModule.ModuleReady) return;
-        if (Player.IsHuman) Cries.Update(now);
+        if (Player.IsHuman)
+        {
+            float previousPitch = Pitch;
+            if (Cries.BeginHunt(now, AlphaWarheadController.Detonated, Service.OnlyShyAlive))
+            {
+                pitch = previousPitch;
+                escapeCommitUntil = 0;
+                Journal?.Emit("npc.shy_hunt", new { profile.Boldness, profile.SelfPreservation });
+            }
+            Cries.Update(now);
+        }
         if (Motor != fpc.FpcModule.Motor)
         {
             Motor = fpc.FpcModule.Motor;
@@ -566,6 +578,7 @@ internal sealed partial class Agent
                 (Intent != Intent.Loot || Goal.HasValue && supplies is { } loot && !UsefulLoot.IsCard(loot.Type)))
                 LeaveRoom(now);
         }
+        RestoreSidearm(now);
         ReadWhileWalking(now);
         UpdateRoute(now);
     }
@@ -938,6 +951,7 @@ internal sealed partial class Agent
     {
         if (visibleEnemy is not { } target || observationStart > now) return false;
         Vector3 delta = target.Position - Player.Position;
+        if (Cries.Hunting && target.Role == RoleTypeId.Scp096) allowFlight = false;
         bool anomaly = LooksLikeScp(target);
         bool frightened = anomaly && allowFlight && profile.Boldness < (Soldier ? .34f : .72f);
         if (TryPerkGrenade(target, now, delta)) return true;

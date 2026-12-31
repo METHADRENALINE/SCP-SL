@@ -33,6 +33,17 @@ internal sealed partial class Agent
         if (visibleEnemy != null || Player.IsDisarmed || now < threatenUntil ||
             WarheadWarning && AlphaWarheadController.TimeUntilDetonation < 13f) return;
         var cabin = lift.WorldspaceBounds;
+        if (Player.Team == Team.FoundationForces && !strandsPrisoner && now >= guardFlightUntil &&
+            (Intent == Intent.Escort || RoundParticipants.IsEscortGuard(Player)))
+        {
+            foreach (var captive in Service.Scene)
+            {
+                if (!captive.IsAlive || captive.DisarmedBy != Player || RoundParticipants.BraceletSequenceStarted(captive)) continue;
+                if (CanSeeTarget(captive) ? cabin.Contains(captive.Position) : now - prisonerSeenAt > 6f) continue;
+                waitForBoarding = now + DetentionPolicy.BoardingTime(profile.Intelligence, profile.SelfPreservation, evacuating);
+                return;
+            }
+        }
         bool friend = partner != null && now < partnerUntil &&
             (partnerPosition - Player.Position).sqrMagnitude <= 81f && !cabin.Contains(partnerPosition);
         allyBehind = friend;

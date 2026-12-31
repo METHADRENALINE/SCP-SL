@@ -6,6 +6,32 @@ namespace Methadrenaline.Server.Tests;
 public sealed class BeamResponseTests
 {
     [Fact]
+    public void VisibleWindupMattersDuringCalmingDocileAndDistress()
+    {
+        var response = new BeamResponse();
+        response.Notice(992.5f, .18f, .76f, .6f, .6f, .8f);
+        Assert.False(response.Update(992.56f, true, true, 8f, null));
+        Assert.True(response.Update(992.75f, true, true, 8f, null));
+        Assert.True(response.Update(995f, true, true, 11f, null));
+        Assert.True(response.Update(999.4f, true, true, 16f, null));
+        Assert.False(response.Update(1000f, false, true, 17f, null));
+        Assert.False(response.Active);
+    }
+
+    [Fact]
+    public void ReturningToAttackOnlyMakesSenseWhileEnraged()
+    {
+        var response = new BeamResponse();
+        response.Notice(0f, .15f, .24f, .8f, .9f, .4f);
+        Assert.True(response.Update(.25f, true, true, 10f, null));
+        Assert.True(response.Update(.6f, true, true, 12f, 4f));
+        Assert.False(response.Update(3f, true, true, 14f, 1.6f));
+        Assert.True(response.Update(4.7f, true, true, 7f, null));
+        Assert.False(response.Update(5.5f, false, false, 9f, null));
+        Assert.False(response.Active);
+    }
+
+    [Fact]
     public void RetreatEndsWithTheBeamBeforeRageExpires()
     {
         var response = new BeamResponse();

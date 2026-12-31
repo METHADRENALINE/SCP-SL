@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using LabApi.Features.Wrappers;
 using MapGeneration;
 using UnityEngine;
 using UnityEngine.AI;
@@ -84,8 +85,42 @@ internal sealed partial class Agent
         return true;
     }
 
+    private Vector3 WarheadEntrance()
+    {
+        var entry = RoomTrails.Surface.Points[0];
+        return area!.Room.transform.TransformPoint(new Vector3(entry.X + .32f * profile.Bias, entry.Y, entry.Z));
+    }
+
+    private bool ApproachWarheadPanel(float now)
+    {
+        var entry = WarheadEntrance();
+        var frame = area!.Room.transform;
+        float distance = SurfaceDistance(frame, Player.Position, entry);
+        if (distance < 12f && TryScoutRoom(RoomTrails.Surface, now)) return true;
+        if (triedTrail || RecentlyFailed(entry, now) || !warheadDecision.MakingProgress(distance, now))
+            return PauseWarheadSearch(now);
+        Set(Intent.Objective, entry, true, aim: distance < 3f ? entry + frame.forward * 4f : null);
+        return true;
+    }
+
+    private bool LeaveWarheadPanel(float now)
+    {
+        if (now >= leavePanelUntil || Player.IsDisarmed || visibleEnemy != null || now < threatenUntil)
+            return false;
+        if (Player.CurrentItem is null or KeycardItem && FindGun() is { } gun) Equip(gun, now);
+        var entry = WarheadEntrance();
+        if ((Player.Position - entry).sqrMagnitude < 3f || RecentlyFailed(entry, now))
+        {
+            leavePanelUntil = 0;
+            return false;
+        }
+        Set(Intent.Retreat, entry, true, aim: now < watchPanelExitUntil ? entry + area!.Room.transform.forward * 11f : null);
+        return true;
+    }
+
     private void ThinkSurfaceSurvivor(float now)
     {
+        returnToPanel = false;
         if (TryReprisal(now)) return;
         if (Player.IsHuman && !Player.IsDisarmed && ContinueDefense(now)) return;
         if (Player.IsSCP)
@@ -99,8 +134,14 @@ internal sealed partial class Agent
         }
         else
         {
-            if (TryCombat(now, allowFlight: true) || TryHeal(now)) return;
-            if (Player.Role is PlayerRoles.RoleTypeId.ClassD or PlayerRoles.RoleTypeId.Scientist &&
+            if (TryCombat(now, allowFlight: true)) return;
+            if (Cries.Hunting && visibleEnemy == null && !Player.IsDisarmed)
+            {
+                if (TryPrepareMicro(now)) return;
+                if (FindGun(againstScp: true) == null && !HasSpecialWeapon() && TryLoot(now, false)) return;
+            }
+            if (TryHeal(now) || LeaveWarheadPanel(now)) return;
+            if (!Cries.Hunting && Player.Role is PlayerRoles.RoleTypeId.ClassD or PlayerRoles.RoleTypeId.Scientist &&
                 !Methadrenaline.Server.RoundParticipants.IsCouncilAgent(Player))
             {
                 WalkSurface(now, Intent.Escape, true);
@@ -113,7 +154,8 @@ internal sealed partial class Agent
              DistractingSteps(memory - Player.Position, now) ||
              !surfacePatrol.InvestigateSteps(now, forgetAt, profile.Curiosity)))
             forgetAt = 0;
-        if (now < forgetAt && !RecentlyFailed(memory, now) && Flat(memory - Player.Position).sqrMagnitude > 3f &&
+        if (now < forgetAt && !RecentlyFailed(memory, now) &&
+            (Flat(memory - Player.Position).sqrMagnitude > 3f || Cries.Hunting && Mathf.Abs(memory.y - Player.Position.y) > 2f) &&
             Service.Map.At(memory) == area)
         {
             surfaceVisits[StreetCell(Player.Position)] = now;
