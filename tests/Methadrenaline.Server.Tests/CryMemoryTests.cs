@@ -121,6 +121,35 @@ public sealed class CryMemoryTests
     }
 
     [Fact]
+    public void NavigationPreservesCautionBeforeAndAfterInteracting()
+    {
+        var m = Listener(.1);
+        m.Hear(0, 40);
+        m.Update(8);
+        Assert.True(m.Careful && m.Remembered);
+        Assert.Equal(m.PitchLimit, m.LimitPitch(8, 24, false));
+        Assert.Equal(-80f, m.LimitPitch(8, -80, false));
+        Assert.Equal(-12f, m.LimitPitch(8.1f, -12, true));
+        Assert.Equal(m.PitchLimit, m.LimitPitch(8.2f, -12, false));
+        Assert.True(m.Careful);
+    }
+
+    [Fact]
+    public void NearbyCriesAndFlightOverrideEvenExplicitAim()
+    {
+        var m = Listener(.1);
+        Assert.Equal(15f, m.LimitPitch(0, 15, false));
+        m.Hear(0, 60);
+        Assert.True(m.Fleeing(1) && !m.Nearby(1));
+        Assert.Equal(m.PitchLimit, m.LimitPitch(1, 15, true));
+        m.Hear(4, 8);
+        Assert.True(m.Nearby(4));
+        Assert.Equal(m.PitchLimit, m.LimitPitch(4, 15, true));
+        m.ResetRound();
+        Assert.Equal(15f, m.LimitPitch(5, 15, false));
+    }
+
+    [Fact]
     public void RememberedRiskAllowsOccasionalGlances()
     {
         var m = new CryMemory(new Random(117), 1, 1, .5f);

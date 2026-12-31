@@ -6,6 +6,39 @@ namespace Methadrenaline.Server.Tests;
 public sealed class AgentEquipmentRulesTests
 {
     [Fact]
+    public void MicroIsPopularButWoundedEscapeesMayPass()
+    {
+        static float Interest(bool seeks = false, bool wounded = false, bool escape = false, float caution = .8f) =>
+            AgentEquipmentRules.MicroInterest(.6f, .5f, caution, seeks, wounded, escape);
+
+        Assert.InRange(Interest(), .85f, .98f);
+        Assert.True(Interest(seeks: true) > Interest());
+        Assert.True(Interest(escape: true) < Interest());
+        Assert.True(Interest(wounded: true) < Interest());
+        Assert.True(Interest(wounded: true, escape: true, caution: .1f) > Interest(wounded: true, escape: true));
+        Assert.InRange(AgentEquipmentRules.MicroInterest(1f, 1f, 0f, true, false, false), .9f, .99f);
+    }
+
+    [Fact]
+    public void DisplayInterestRewardsNeedWithoutForcingAnInspection()
+    {
+        float armed = AgentEquipmentRules.DisplayInterest(.6f, .5f, false, false);
+        Assert.True(AgentEquipmentRules.DisplayInterest(.6f, .5f, true, false) > armed);
+        Assert.True(AgentEquipmentRules.DisplayInterest(.6f, .5f, false, true) < armed);
+        Assert.True(AgentEquipmentRules.DisplayInterest(.6f, .8f, false, false) > armed);
+        Assert.InRange(AgentEquipmentRules.DisplayInterest(1f, 1f, true, false), .8f, .99f);
+    }
+
+    [Theory]
+    [InlineData(1.3f, 2f, .2f, true)]
+    [InlineData(2f, 2f, .2f, false)]
+    [InlineData(.3f, 10f, .2f, false)]
+    [InlineData(.3f, 2f, 1.5f, false)]
+    public void DisplayCourtesyEndsWhenOpenerLeavesOrAnotherItemIsSeen(float now,
+        float distanceSquared, float offsetSquared, bool expected) =>
+        Assert.Equal(expected, AgentEquipmentRules.InspectingDisplay(now, 2f, distanceSquared, offsetSquared));
+
+    [Fact]
     public void SeeingARifleRackDoesNotForceADetour()
     {
         static float Interest(bool unarmed, bool lowAmmo, bool full = false, bool passing = false) =>

@@ -4,6 +4,8 @@ using HarmonyLib;
 using Interactables.Interobjects;
 using BreakableDoor = Interactables.Interobjects.BreakableDoor;
 using Interactables.Interobjects.DoorUtils;
+using InventorySystem.Items.MicroHID.Modules;
+using Micro = InventorySystem.Items.MicroHID.MicroHIDItem;
 using LabApi.Features.Wrappers;
 using Methadrenaline.Server;
 using Mirror;
@@ -51,6 +53,90 @@ internal sealed partial class Agent
     private FacilityMap.Passage? rageExit;
     private FacilityMap.Area? rageGoal;
     private float nextRageRoute;
+    private BeamResponse beamResponse;
+    private Player? beamUser;
+    private Vector3 lastBeamOrigin;
+    private Vector3? beamCover;
+
+    private void ResetBeamResponse()
+    {
+        beamResponse = default;
+        beamUser = null;
+        beamCover = null;
+    }
+
+    private static bool ActiveBeam(Player user) => user.CurrentItem?.Base is Micro micro &&
+        micro.CycleController.Phase is MicroHidPhase.WindingUp or MicroHidPhase.WoundUpSustain or MicroHidPhase.Firing;
+
+    private bool AvoidBeam(Scp096Role shy, Player target, float now)
+    {
+        var source = beamUser;
+        if (source == null || source.IsDestroyed || !source.IsAlive)
+        {
+            if (source != null) ResetBeamResponse();
+            source = visibleEnemy != null && ActiveBeam(visibleEnemy) ? visibleEnemy : target;
+            if (!ActiveBeam(source) || (source.Position - Player.Position).sqrMagnitude > 18f * 18f || !CanSeeTarget(source))
+                return false;
+            beamUser = source;
+            beamResponse.Notice(now, profile.Reaction, profile.Range(0, 1), profile.Intelligence, profile.SelfPreservation, profile.Boldness);
+        }
+        bool seen = CanSeeTarget(source);
+        if (seen) lastBeamOrigin = source.Position;
+        var position = Player.Position;
+        var delta = position - lastBeamOrigin;
+        bool heard = (source.Position - position).sqrMagnitude < 24f * 24f && Mathf.Abs(source.Position.y - position.y) < 5f;
+        bool sensed = seen || heard;
+        float remaining = shy.SubroutineModule.TryGetSubroutine<Scp096RageManager>(out var rage) ? rage.EnragedTimeLeft : 0f;
+        bool retreating = beamResponse.Withdrawing;
+        if (!beamResponse.Update(now, sensed && ActiveBeam(source), sensed, delta.magnitude, remaining))
+        {
+            if (retreating)
+            {
+                nextRageRoute = 0;
+                wanderAt = 0;
+                RefreshRoute();
+                Journal?.Emit("npc.beam_return", new { remaining, seen }, lastBeamOrigin);
+            }
+            if (!beamResponse.Active) ResetBeamResponse();
+            return false;
+        }
+        if (!retreating)
+        {
+            Journal?.Emit("npc.beam_evade", new { remaining, seen }, lastBeamOrigin);
+            RefreshRoute();
+            if (seen && TryCover(source, out var cover) && CanWalkDirect(position, cover, false, null))
+                beamCover = cover;
+        }
+        if (beamCover is { } spot)
+        {
+            if (ClearLine(lastBeamOrigin + Vector3.up * .5f, spot + Vector3.up * .5f) || RecentlyFailed(spot, now))
+                beamCover = null;
+            else
+            {
+                Set(Intent.Retreat, (position - spot).sqrMagnitude > .45f ? spot : null, true, aim: lastBeamOrigin);
+                return true;
+            }
+        }
+        if (delta.sqrMagnitude > 16f * 16f || delta.sqrMagnitude > 5f * 5f &&
+            !ClearLine(Player.Camera.position, lastBeamOrigin + Vector3.up * .5f))
+        {
+            Set(Intent.Ambush, null, aim: lastBeamOrigin);
+            return true;
+        }
+        Flee(lastBeamOrigin, now);
+        if (Goal is { } exit && delta.sqrMagnitude < 10f * 10f && now >= nextAbility &&
+            shy.SubroutineModule.TryGetSubroutine<Scp096ChargeAbility>(out var charge) && charge.CanCharge)
+        {
+            var heading = Flat(Player.Camera.forward).normalized;
+            if (Vector3.Dot(heading, Flat(exit - position).normalized) > .95f && Vector3.Dot(heading, Flat(delta).normalized) > .3f &&
+                CanWalkDirect(position, position + heading * 6f, false, null))
+            {
+                UseAbility(charge);
+                nextAbility = now + 1.2f;
+            }
+        }
+        return true;
+    }
 
     private Player? RageTarget(Scp096Role shy)
     {
@@ -61,6 +147,8 @@ internal sealed partial class Agent
         {
             if (!Enemies(Player, target) || !tracker.HasTarget(target.ReferenceHub)) continue;
             float square = (target.Position - Player.Position).sqrMagnitude;
+            if (target == visibleEnemy) square *= .65f;
+            if (target == beamUser && beamResponse.Withdrawing) return target;
             if (square < distance) (best, distance) = (target, square);
         }
         return best;
@@ -69,6 +157,7 @@ internal sealed partial class Agent
     private bool PlanShy(Scp096Role shy, float now)
     {
         var target = RageTarget(shy);
+        if (target == null || shy.StateController.RageState != Scp096RageState.Enraged) ResetBeamResponse();
         if (shy.StateController.RageState == Scp096RageState.Docile && target != null &&
             now >= nextAbility && shy.SubroutineModule.TryGetSubroutine<Scp096RageCycleAbility>(out var cycle))
         {
@@ -99,6 +188,7 @@ internal sealed partial class Agent
         }
         if (shy.StateController.RageState == Scp096RageState.Enraged && target != null)
         {
+            if (AvoidBeam(shy, target, now)) return true;
             if (CanSeeTarget(target))
             {
                 observationStart = now;
@@ -397,8 +487,8 @@ internal sealed partial class Agent
         if (now < nextAbility) return false;
         switch (Player.RoleBase)
         {
-            case Scp096Role shy when CanSwing096() && range is > 3.2f and < 10f &&
-                shy.SubroutineModule.TryGetSubroutine<Scp096ChargeAbility>(out var charge) && charge.Duration.IsReady:
+            case Scp096Role shy when CanSwing096() && !beamResponse.AvoidingCharge && range is > 3.2f and < 10f &&
+                shy.SubroutineModule.TryGetSubroutine<Scp096ChargeAbility>(out var charge) && charge.CanCharge:
                 UseAbility(charge);
                 nextAbility = now + 1.2f;
                 return true;

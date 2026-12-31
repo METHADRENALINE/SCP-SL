@@ -34,6 +34,9 @@ internal sealed class DoorTransitPolicy<T> where T : class
 
 internal static class TransitRules
 {
+    internal static bool BackThroughDoor(float doorDistanceSquared, float projectedDistance) =>
+        doorDistanceSquared is > .04f and < 49f && projectedDistance > doorDistanceSquared;
+
     internal static float SearchExtension(float repeatCost) => Math.Min(7f, Math.Max(0f, (repeatCost - 14f) * .5f));
 
     internal static bool LeaveLight(double remaining, bool knowsDeadline, float caution, float intelligence) =>

@@ -273,9 +273,11 @@ internal sealed partial class Agent
         if (!Player.IsHuman) return deadEnd ? profile.Curiosity * 5f - 6f * roll : 0f;
         bool checkpoint = !Carries(DoorPermissionFlags.Checkpoints);
         bool gate = !Carries(DoorPermissionFlags.ExitGates);
-        bool gun = seeksWeapon && FindGun() == null;
-        bool heal = Player.Health < Player.MaxHealth * .7f;
         var name = room.Room.Name;
+        bool interestedInMicro = name == RoomName.HczMicroHID && WantsSupply(ItemType.MicroHID);
+        bool interestedIn127 = name == RoomName.Hcz127 && WantsSupply(ItemType.GunSCP127);
+        bool gun = interestedInMicro || interestedIn127 || seeksWeapon && FindGun() == null;
+        bool heal = Player.Health < Player.MaxHealth * .7f;
         float chance = name switch
         {
             RoomName.Lcz914 when likesRefining && cards.Count > 0 && (checkpoint || gate) => .94f,
@@ -284,7 +286,10 @@ internal sealed partial class Agent
             RoomName.HczServers when gate || heal => .24f + .2f * profile.Curiosity,
             RoomName.Hcz096 when gate && Carries(DoorPermissionFlags.ContainmentLevelTwo) => .9f,
             RoomName.LczArmory or RoomName.HczArmory when gun && Carries(DoorPermissionFlags.ArmoryLevelOne) => .92f,
-            RoomName.Hcz127 or RoomName.HczMicroHID when seeksWeapon => .42f + .38f * profile.Boldness,
+            RoomName.HczMicroHID when interestedInMicro => .48f + .24f * profile.Boldness +
+                (Carries(DoorPermissionFlags.ArmoryLevelThree) ? .22f : 0f),
+            RoomName.Hcz127 when interestedIn127 => .42f + .29f * profile.Curiosity +
+                (Carries(DoorPermissionFlags.ContainmentLevelThree) ? .22f : 0f),
             RoomName.HczMicroHID when gate => .32f + .21f * profile.Curiosity,
             RoomName.HczWarhead when willArmWarhead && !sawLever => .83f,
             RoomName.LczComputerRoom or RoomName.LczToilets or RoomName.LczGlassroom or RoomName.LczGreenhouse
@@ -314,6 +319,9 @@ internal sealed partial class Agent
 
     private bool WantsSupply(ItemType type) => type switch
     {
+        ItemType.MicroHID => WantsSpecialWeapon(type) && !HasUsableItem(type),
+        ItemType.GunSCP127 => !HasUsableItem(type) &&
+            (seeksWeapon || FindGun() == null || Preference(type) > .55f - .3f * profile.Curiosity),
         ItemType.Medkit or ItemType.Painkillers or ItemType.SCP500 or ItemType.Adrenaline => Player.Health < Player.MaxHealth * .68f,
         ItemType.KeycardZoneManager => !Carries(DoorPermissionFlags.Checkpoints),
         ItemType.KeycardMTFCaptain or ItemType.KeycardMTFOperative or ItemType.KeycardChaosInsurgency or
@@ -352,7 +360,8 @@ internal sealed partial class Agent
     private bool TryRecallSupply(float now)
     {
         if (area == null || visibleEnemy != null || now < threatenUntil || evacuating || Player.IsDisarmed ||
-            now < forgetAt || approachLocked || area.Room.Zone == FacilityZone.Surface) return false;
+            now < forgetAt && !(stepMemory && recalledRoom != null) || approachLocked ||
+            area.Room.Zone == FacilityZone.Surface) return false;
         if (recalledRoom != null && (now > supplyUntil || recalledRoom.Room.Zone != area.Room.Zone ||
             !sightings.TryGetValue((recalledRoom, recalledKind), out var item) || !WantsSupply(item.Type))) recalledRoom = null;
         if (recalledRoom == null)
@@ -394,8 +403,9 @@ internal sealed partial class Agent
             nextLootScan = 0;
             return TryLoot(now, false);
         }
-        var step = Service.Map.Route(area, recalledRoom, RememberedCost);
-        if (step != null) return FollowPassage(step, now, Intent.Loot, false);
+        var step = Service.Map.Route(area, recalledRoom, RoutingCost);
+        if (step != null && !(IsRecentReverse(step, now) && recentDoors.RepeatCost(step, now) > 14f))
+            return FollowPassage(step, now, Intent.Loot, false);
         recalledRoom = null;
         return false;
     }

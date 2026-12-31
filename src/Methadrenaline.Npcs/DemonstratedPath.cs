@@ -13,7 +13,16 @@ internal sealed class DemonstratedPath(RoomName room, Vector3[] spine, int jumpF
     internal bool JumpAt(int node, int direction) => direction > 0
         ? node == JumpFrom || node == secondJump || node == thirdJump : node == ReverseJumpFrom || node == reverseSecondJump;
 
-    // Room-local positions at walk height. Elevator rides stay with the native lift controller.
+    internal static readonly DemonstratedPath SurfaceStairs = new(RoomName.Outside,
+        [new(2.7f,.95f,-2.3f), new(2.7f,.95f,-10.6f), new(2.8f,.95f,-13.7f), new(5.6f,0,-13.9f),
+            new(8.8f,-2f,-13.9f), new(10.6f,-2.5f,-13.9f), new(10.9f,-2.5f,-17.5f), new(10.9f,-2.5f,-31.5f),
+            new(11.5f,-2.5f,-34.6f), new(15.2f,-4.5f,-35.2f), new(19.2f,-7f,-35.4f), new(22.5f,-8.1f,-36f)]);
+
+    internal static readonly DemonstratedPath SurfaceRamp = new(RoomName.Outside,
+        [new(96.4f,-6.4f,-39.4f), new(101.7f,-5.5f,-39.1f), new(104.3f,-5,-38.9f),
+            new(105.4f,-4.3f,-36.4f), new(101.3f,-4.3f,-36.3f), new(94,-4.3f,-36.3f), new(87.2f,-4.3f,-36.4f)],
+            jumpFrom: 2);
+
     internal static readonly DemonstratedPath[] All =
     {
         new(RoomName.EzGateA, [new(-4.15f,5,-10.9f), new(-4.2f,5,-11), new(-2.6f,5,-8.8f),
@@ -48,8 +57,7 @@ internal sealed class DemonstratedPath(RoomName room, Vector3[] spine, int jumpF
             new(5.5f,90,-.8f), new(11,90,-.3f), new(13.4f,91,.2f), new(15.2f,91.7f,2.2f),
             new(15.6f,94,7), new(15.7f,94,13), new(15,92.6f,16.8f), new(13.7f,92.1f,19.1f),
             new(11.2f,91.5f,19.8f), new(6.1f,90,19.8f), new(-2.1f,90,19.5f), new(-4.5f,90,18.3f)]),
-        new(RoomName.Outside, [new(96.4f,-6.4f,-39.4f), new(101.7f,-5.5f,-39.1f), new(104.3f,-5,-38.9f),
-            new(105.4f,-4.3f,-36.4f), new(101.3f,-4.3f,-36.3f), new(94,-4.3f,-36.3f), new(87.2f,-4.3f,-36.4f)],
-            jumpFrom: 2)
+        SurfaceStairs,
+        SurfaceRamp
     };
 }

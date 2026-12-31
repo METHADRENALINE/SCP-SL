@@ -22,6 +22,7 @@ internal sealed partial class Agent
     private DoorVariant? lastDoorAim;
     private float aimExpires;
     private bool preferButton;
+    private bool aimingAtControl;
     private static readonly RaycastHit[] ControlHits = new RaycastHit[16];
 
     private bool PreferButton(DoorVariant door, float now)
@@ -85,9 +86,11 @@ internal sealed partial class Agent
     {
         if (control.Target is not NetworkBehaviour target || target is not IServerInteractable receiver) return false;
         panelLook = point;
+        aimingAtControl = true;
         if (!ControlRay(Player.Camera.position, Player.Camera.forward, out var hit) ||
             HitControl(hit.collider) != control ||
             !(receiver.VerificationRule ?? StandardDistanceVerification.Default).ClientCanInteract(control, hit)) return false;
+        aimingAtControl = false;
         if (target is DoorVariant door && door is not Interactables.Interobjects.ElevatorDoor &&
             !door.AllowInteracting(Player.ReferenceHub, control.ColliderId)) return false;
         Press(Player.ReferenceHub.interCoordinator, target.netIdentity, control.ColliderId);

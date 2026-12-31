@@ -17,6 +17,16 @@ internal static class AgentFacilityDecision
     internal static bool MayRefine(bool reusable, bool hasGateAccess, bool hasCheckpointAccess, bool preserveAccess) =>
         reusable && (!preserveAccess || !hasGateAccess && !hasCheckpointAccess);
 
+    internal static int RefinementPriority(int cyclesToO5, bool wantsO5, bool expendable, bool likesRefining)
+    {
+        if (wantsO5 && cyclesToO5 > 0) return 7 - cyclesToO5;
+        if (expendable) return 2;
+        return likesRefining || wantsO5 ? 1 : 0;
+    }
+
+    internal static float ContinueRefiningChance(float curiosity, bool likesRefining, bool lastStep) =>
+        System.Math.Min(.98f, .38f + .44f * curiosity + (likesRefining ? .16f : 0f) + (lastStep ? .22f : 0f));
+
     internal static float ExperimentChance(bool solo, bool hasBackup, float curiosity, float caution) =>
         solo && hasBackup ? .38f * curiosity * (1f - .85f * caution) : 0f;
 

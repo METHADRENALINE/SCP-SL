@@ -62,6 +62,8 @@ internal sealed partial class Agent
         jumpsRailings = random.NextDouble() < .27f + .53f * profile.Boldness - .18f * profile.SelfPreservation;
         closesGates = random.NextDouble() < .1f + .3f * profile.SelfPreservation;
         double ambition = random.NextDouble() + .2f * (profile.Curiosity + profile.Intelligence - 1.1f);
+        if (Player.Role == RoleTypeId.ClassD)
+            ambition += .14f * profile.Intelligence + .09f * profile.Boldness;
         cardGoal = ambition < .48 ? CardGoal.Checkpoint : ambition < .85 ? CardGoal.Gate : CardGoal.O5;
         candyRoom = null;
         nextCandyVisit = 0;
@@ -77,6 +79,8 @@ internal sealed partial class Agent
         surveyBlockedAt = surveyDoorGap = 0;
         surfaceUntil = surfaceScan = nextEscapeScan = 0;
         surfaceStep = null;
+        surfacePatrol.Reset();
+        ResetBeamResponse();
         routes.Clear();
         roomsToSearch.Clear();
         travel = null;
@@ -87,6 +91,11 @@ internal sealed partial class Agent
         travelClosest = float.PositiveInfinity;
         seeksWeapon = random.NextDouble() < .12f + .39f * profile.Boldness + .18f * profile.SelfPreservation;
         likesRefining = random.NextDouble() < .22f + .4f * profile.Curiosity + .18f * profile.Intelligence;
+        if (Player.Role == RoleTypeId.ClassD && cardGoal == CardGoal.O5)
+        {
+            likesRefining |= random.NextDouble() < .5f + .35f * profile.Intelligence;
+            seeksWeapon |= random.NextDouble() < .36f + .5f * profile.Boldness;
+        }
         willArmWarhead = RoundParticipants.Mode is not ("hideandseek" or "paravoz" or "escort") &&
             random.NextDouble() < .07f + .24f * profile.Boldness + .1f * profile.Curiosity;
         fightsRivalCivilians = random.NextDouble() < .15f + .52f * profile.Boldness - .18f * profile.SelfPreservation;
@@ -144,7 +153,7 @@ internal sealed partial class Agent
                 {
                     if (back.To != previous || (used.Lift != null ? used.Lift != back.Lift : used.Door != back.Door)) continue;
                     travelled.Add(back);
-                    if (Intent == Intent.Retreat && !evacuating && here.Room.Shape != RoomShape.Endroom)
+                    if (Intent == Intent.Retreat && !beamResponse.Withdrawing && !evacuating && here.Room.Shape != RoomShape.Endroom)
                     {
                         float caution = TransitRules.RetreatDelay(profile.SelfPreservation, profile.Boldness,
                             recentDoors.RepeatCost(back, now), profile.Range(0, 1));
@@ -228,10 +237,33 @@ internal sealed partial class Agent
 
     private bool VisitKnownArmory(float now)
     {
-        if (!seeksWeapon || !Carries(DoorPermissionFlags.ArmoryLevelOne) || FindGun() != null ||
-            area == null || evacuating || now < threatenUntil) return false;
+        if (area == null || evacuating || now < threatenUntil || DecontaminationWarning &&
+            area.Room.Zone == FacilityZone.LightContainment) return false;
+        if (area.Room.Zone == FacilityZone.HeavyContainment && now >= nextArmorySearch &&
+            armoryDetour == null && Player.Health >= Player.MaxHealth * .5f && !WarheadWarning)
+        {
+            foreach (var edge in area.Exits)
+            {
+                if (!KnowsPassage(edge) || edge.To.Room.Name is not (RoomName.Hcz127 or RoomName.HczMicroHID) ||
+                    IsRecentReverse(edge, now) || float.IsPositiveInfinity(Passable(edge)) ||
+                    lastSweep.TryGetValue(edge.To, out float swept) && now - swept < 48f) continue;
+                bool micro = edge.To.Room.Name == RoomName.HczMicroHID;
+                if (!WantsSupply(micro ? ItemType.MicroHID : ItemType.GunSCP127) ||
+                    !Carries(micro ? DoorPermissionFlags.ArmoryLevelThree : DoorPermissionFlags.ContainmentLevelThree) ||
+                    InterestIn(edge, now) <= 0f) continue;
+                armoryDetour = edge.To;
+                armoryUntil = now + 22f;
+                nextArmorySearch = now + 36f;
+                break;
+            }
+        }
+        if (armoryDetour?.Room.Name is not (RoomName.Hcz127 or RoomName.HczMicroHID) &&
+            (!seeksWeapon || !Carries(DoorPermissionFlags.ArmoryLevelOne) || FindGun() != null)) return false;
         if (armoryDetour != null && (now >= armoryUntil || armoryDetour.Room.Zone != area.Room.Zone))
+        {
             armoryDetour = null;
+            return false;
+        }
         if (armoryDetour == null)
         {
             if (now < nextArmorySearch) return false;
