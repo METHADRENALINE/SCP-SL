@@ -67,7 +67,7 @@ internal sealed partial class Agent
         return join;
     }
 
-    private bool CanTakeJump => Motor?.JumpController != null && !Player.IsDisarmed && jumpsRailings &&
+    private bool CanTakeJump => !MoveQuietly(Time.realtimeSinceStartup) && Motor?.JumpController != null && !Player.IsDisarmed && jumpsRailings &&
         Player.StaminaRemaining > .18f;
 
     private bool CanPassObservedDoor(DoorVariant door)

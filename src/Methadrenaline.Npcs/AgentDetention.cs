@@ -40,7 +40,8 @@ internal sealed partial class Agent
 
     private bool CanLetGoOf(Item item)
     {
-        if (item.Base is not IDisarmingItem { AllowDisarming: true } || risksRelease) return true;
+        if (item.Base is not IDisarmingItem { AllowDisarming: true } ||
+            risksRelease && companion?.Player.DisarmedBy != Player) return true;
         if (!Service.Scene.Any(p => p.IsAlive && p.DisarmedBy == Player)) return true;
         return Player.Items.Any(other => other.Serial != item.Serial &&
             other.Base is IDisarmingItem { AllowDisarming: true });
@@ -48,6 +49,7 @@ internal sealed partial class Agent
 
     private bool TryDetain(float now)
     {
+        if (companion != null && TryProtectFriend(now)) return true;
         if (now < cuffRefusedUntil || Player.Team != Team.FoundationForces || !prefersDetention || Player.IsDisarmed ||
             RoundParticipants.Mode is "escort" or "hideandseek" or "paravoz" ||
             visibleEnemy is not { Role: RoleTypeId.ClassD, IsDisarmed: false } target ||
@@ -84,6 +86,11 @@ internal sealed partial class Agent
         if (!DetentionPolicy.CanAdd(prisoners, distance, Player.Health / Player.MaxHealth,
                 now < threatenUntil || now < guardFlightUntil, profile.Boldness, profile.SelfPreservation))
             return EscortPrisoner(now);
+        return Cuff(target, distance, prisoners, now);
+    }
+
+    private bool Cuff(Player target, float distance, int prisoners, float now)
+    {
         var tool = Player.CurrentItem?.Base is IDisarmingItem { AllowDisarming: true }
             ? Player.CurrentItem : Player.Items.FirstOrDefault(item => item.Base is IDisarmingItem { AllowDisarming: true });
         if (tool == null) return false;
@@ -100,6 +107,8 @@ internal sealed partial class Agent
             return true;
         }
         Set(Intent.Escort, null, aim: AimPoint(target));
+        if (companion?.Player == target && target.CurrentItem?.Base is { } held &&
+            (!held.AllowHolster || held.TierFlags != ItemTierFlags.Common)) return true;
         var toward = Flat(target.Position - Player.Position);
         if (now >= cuffAfter && (toward.sqrMagnitude < .04f ||
             Vector3.Dot(Flat(Player.Camera.forward).normalized, toward.normalized) > .93f))
@@ -107,9 +116,11 @@ internal sealed partial class Agent
             cuffAfter = now + DetentionPolicy.CuffInterval;
             Disarm(Player.ReferenceHub.connectionToClient, new DisarmMessage(target.ReferenceHub, true, false));
             bool success = target.IsDisarmed && target.DisarmedBy == Player;
-            Journal?.Emit("npc.detain", new { success, prisoners }, target: target);
+            bool rescue = companion?.Player == target;
+            Journal?.Emit("npc.detain", new { success, prisoners, rescue }, target: target);
             if (success)
             {
+                if (rescue) strandsPrisoner = false;
                 lastPrisoner = target.Position;
                 prisonerSeenAt = now;
                 lookBackUntil = 0;
@@ -154,10 +165,11 @@ internal sealed partial class Agent
         if (boundTo != guard)
         {
             boundTo = guard;
-            lastCaptor = null;
-            captorSeenAt = now;
-            bolts = random.NextDouble() < .06f + .2f * profile.Boldness + (now < threatenUntil ? .14f : 0f);
-            turnsBack = random.NextDouble() < .2f + .42f * profile.Boldness;
+            bool trusted = companion?.Player == guard;
+            lastCaptor = trusted && partner == guard && now < partnerUntil ? partnerPosition : null;
+            captorSeenAt = lastCaptor.HasValue ? companionSeenAt : now;
+            bolts = !trusted && random.NextDouble() < .06f + .2f * profile.Boldness + (now < threatenUntil ? .14f : 0f);
+            turnsBack = !trusted && random.NextDouble() < .2f + .42f * profile.Boldness;
             panicAt = now + profile.Range(4f, 18f);
             panicUntil = panicAt + profile.Range(4f, 9f);
         }
@@ -258,7 +270,7 @@ internal sealed partial class Agent
 
     private void CloseBehind(DoorVariant door, Vector3 outward, bool gate, float now)
     {
-        if (IsAirlockDoor(door)) return;
+        if (IsAirlockDoor(door) || companion?.Player.DisarmedBy == Player) return;
         if (!Player.IsHuman || Player.IsDisarmed || !door.TargetState || door.ActiveLocks != 0 ||
             DoorIsBroken(door) || Service.Map.ReaderFor(door) != door) return;
         bool trailing = strandsPrisoner && lastPrisoner is { } seen && now - prisonerSeenAt < 3f &&

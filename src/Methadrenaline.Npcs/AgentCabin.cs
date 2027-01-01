@@ -304,6 +304,7 @@ internal sealed partial class Agent
     {
         Yaw += Mathf.DeltaAngle(0f, rotation.eulerAngles.y);
         Input = rotation * Input;
+        hitDirection = rotation * hitDirection;
     }
 
     private void RememberShot(Vector3 source, Vector3 estimate)
@@ -354,14 +355,17 @@ internal sealed partial class Agent
             target = bounds.LocalToWorld(new Vector3(Mathf.Clamp(local.x, -x, x), local.y, Mathf.Clamp(local.z, -z, z)));
         }
         var delta = Flat(target - position);
-        module.CurrentMovementState = PlayerMovementState.Walking;
+        module.CurrentMovementState = !combat && MoveQuietly(now) ? QuietState(module) : PlayerMovementState.Walking;
         Input = !ObservedStatue && delta.sqrMagnitude > .025f ? Vector3.ClampMagnitude(delta * 2f, 1f) : Vector3.zero;
-        if (!combat)
+        bool reacting = !combat && !grenadePrimed && hitReaction.Active(now);
+        if (reacting) look = hitDirection;
+        else if (!combat)
             look = now < alertUntil && alertCabin == cabin
                 ? Flat(bounds.LocalToWorld(localShot) - position)
                 : CabinDoorLook(cabin);
         if (look.sqrMagnitude < .01f) return;
-        float turn = (combat && Soldier ? Mathf.Max(380f, profile.TurnSpeed) : profile.TurnSpeed) * Time.fixedDeltaTime;
+        float speed = reacting ? HitReaction.TurnSpeed(profile.Reaction) : combat && Soldier ? Mathf.Max(380f, profile.TurnSpeed) : profile.TurnSpeed;
+        float turn = speed * Time.fixedDeltaTime;
         Yaw = Mathf.MoveTowardsAngle(Yaw, Mathf.Atan2(look.x, look.z) * Mathf.Rad2Deg, turn);
         float pitchGoal = Mathf.Atan2(look.y, Flat(look).magnitude) * Mathf.Rad2Deg;
         Pitch = Mathf.MoveTowards(Pitch, Mathf.Clamp(pitchGoal, -75f, 75f), turn * .64f);

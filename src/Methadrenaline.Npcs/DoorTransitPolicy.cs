@@ -34,6 +34,24 @@ internal sealed class DoorTransitPolicy<T> where T : class
 
 internal static class TransitRules
 {
+    internal static bool CanBoard(bool ready, bool atDoor, bool opening, float aperture) =>
+        ready && atDoor && opening && aperture >= .96f;
+
+    internal static bool HoldAtLanding(float horizontalSquared, float height) =>
+        horizontalSquared < 2f && Math.Abs(height) < 1.8f;
+
+    internal static bool WaitForArrival(bool arrivingHere, bool reachable, float standDistanceSquared) =>
+        arrivingHere || reachable && standDistanceSquared < 1.25f;
+
+    internal static bool LeftApproach(bool inRoute, float distanceSquared) =>
+        !inRoute && distanceSquared > 16f;
+
+    internal static bool NewApproach(float elapsed, float bestGap, float gap) =>
+        elapsed > 1.25f || gap + .6f < bestGap;
+
+    internal static bool InPhaseLane(float depth, float sideSquared) =>
+        depth is >= -1.85f and < 1.1f && sideSquared < .58f;
+
     internal static bool BackThroughDoor(float doorDistanceSquared, float projectedDistance) =>
         doorDistanceSquared is > .04f and < 49f && projectedDistance > doorDistanceSquared;
 
@@ -55,10 +73,7 @@ internal static class TransitRules
         depth >= .55f || bypass || opened && aperture >= .78f;
 
     internal static bool ClearedDoor(float depth, bool crossing, float remaining) =>
-        depth >= 1.65f || crossing && remaining <= 4f && depth >= .85f;
-
-    internal static bool WaitAtAirlock(float now, float cycleUntil, float aperture) =>
-        aperture > .02f || now < cycleUntil;
+        depth >= 1.65f || crossing && remaining <= 4f && depth >= .75f;
 
     internal static bool DriftingIntoLift(float depth, float sideSquared, float forward) =>
         forward > 0f && depth is >= -1.15f and < .75f && sideSquared < 2.25f;
@@ -68,6 +83,49 @@ internal static class TransitRules
         if (!inDanger && risk < .55f) return 0f;
         float danger = inDanger ? 1f : Math.Min(.82f, risk);
         return Math.Min(.97f, danger * (.5f + .5f * instinct - .28f * boldness));
+    }
+}
+
+internal sealed class AirlockCycle
+{
+    private float until;
+
+    internal void Reserve(int linkedRooms, float end)
+    {
+        if (linkedRooms == 1) until = Math.Max(until, end);
+    }
+
+    internal bool Wait(int linkedRooms, float now, float aperture) =>
+        linkedRooms == 1 && (aperture > .02f || now < until);
+}
+
+internal struct ThresholdApproach
+{
+    private bool tracking;
+    private float furthest, progressAt, lane;
+    private int retries;
+
+    internal bool Blocked => retries >= 5;
+
+    internal (float Depth, float Lane) Aim(float depth, float lateral, float clear, float bias, float now)
+    {
+        if (!tracking || depth > furthest + .12f)
+        {
+            tracking = true;
+            furthest = depth;
+            progressAt = now;
+            retries = 0;
+        }
+        else if (now - progressAt >= .55f)
+        {
+            progressAt = now;
+            retries++;
+            if (retries == 1) lane = (Math.Abs(lateral) > .1f ? -Math.Sign(lateral) : Math.Sign(bias)) * .28f;
+            else lane = -lane;
+        }
+        if (depth < .1f && Math.Abs(lateral - lane) > (retries > 0 ? .26f : .4f))
+            return (Math.Max(depth, -.72f), lane);
+        return (clear, lane);
     }
 }
 

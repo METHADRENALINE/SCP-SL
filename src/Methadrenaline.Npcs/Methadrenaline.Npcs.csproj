@@ -17,7 +17,7 @@
   <ItemGroup>
     <Reference Include="Methadrenaline.Server" HintPath="$(MethadrenalineServerAssembly)" Private="false" />
     <EmbeddedResource Include="MotionCalibration.txt" />
-    <Reference Include="mscorlib;System;System.Core;netstandard;LabApi;Assembly-CSharp;Assembly-CSharp-firstpass;Mirror;CommandSystem.Core;Pooling;UnityEngine.CoreModule;UnityEngine.PhysicsModule;UnityEngine.AIModule;UnityEngine.AnimationModule">
+    <Reference Include="mscorlib;System;System.Core;netstandard;LabApi;Assembly-CSharp;Assembly-CSharp-firstpass;Mirror;CommandSystem.Core;Pooling;UnityEngine.CoreModule;UnityEngine.PhysicsModule;UnityEngine.AIModule;UnityEngine.AnimationModule;UnityEngine.AudioModule">
       <HintPath>$(ServerManagedPath)/%(Identity).dll</HintPath>
       <Private>false</Private>
     </Reference>

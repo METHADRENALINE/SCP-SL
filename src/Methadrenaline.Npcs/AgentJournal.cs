@@ -69,7 +69,7 @@ internal sealed partial class Agent
                 Emit("npc.profile", new
                 {
                     a.UnitNumber, role = a.Player.Role.ToString(), p.Boldness, p.Curiosity, p.Reaction, p.AimError, p.Bias,
-                    p.Intelligence, p.SelfPreservation, a.prefersDetention, a.strandsPrisoner, a.StealsRefinedCards,
+                    p.Intelligence, p.SelfPreservation, p.Hearing, p.Recognition, a.prefersDetention, a.strandsPrisoner, a.StealsRefinedCards,
                     a.seeksWeapon, a.likesRefining, a.fightsRivalCivilians, a.willArmWarhead, a.tunesWeapons,
                     a.jumpsRailings, a.alternateGate, a.closesGates, patrol = a.patrolZone.ToString(), card = a.cardGoal.ToString()
                 });

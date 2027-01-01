@@ -35,7 +35,7 @@ public sealed class CryMemoryTests
     {
         var m = Listener(.01);
         m.HeardCount(count);
-        if (seen) m.SawShy();
+        if (seen) m.SawShy(0);
         for (int i = 0; i < 600; i++)
         {
             m.Hear(i, 8);
@@ -51,14 +51,14 @@ public sealed class CryMemoryTests
         var m = Listener(.02);
         m.Hear(0, 7);
         m.HeardCount(2);
-        m.SawShy();
+        m.SawShy(0);
         m.HeardTermination(false);
         int transitions = 0;
         int bearings = 0;
         for (int i = 1; i < 400; i++)
         {
             float now = i * .25f;
-            m.SawShy();
+            m.SawShy(now);
             if (m.BeginHunt(now, true, true)) transitions++;
             if (m.Hear(now, 7) && m.Hunting) bearings++;
             m.Update(now);
@@ -70,7 +70,7 @@ public sealed class CryMemoryTests
         Assert.Equal(0f, m.LimitPitch(99f, 0f, false));
         m.Update(300f);
         Assert.True(m.Hunting);
-        Assert.False(m.Hear(301f, 66f));
+        Assert.False(m.Hear(301f, 31f));
     }
 
     [Fact]
@@ -80,7 +80,7 @@ public sealed class CryMemoryTests
         {
             var m = new CryMemory(new Rolls(roll), .6f, .7f, boldness);
             m.HeardCount(1);
-            m.SawShy();
+            m.SawShy(0);
             Assert.False(m.BeginHunt(0, false, true));
             Assert.False(m.BeginHunt(100, true, false));
             Assert.False(m.BeginHunt(300, true, true));
@@ -97,7 +97,7 @@ public sealed class CryMemoryTests
     public void AnotherScpBreaksTheDecisionAndANewLifeCannotInheritTheCount()
     {
         var m = Listener(.02);
-        m.SawShy();
+        m.SawShy(0);
         m.HeardCount(1);
         Assert.False(m.BeginHunt(0, true, true));
         Assert.False(m.BeginHunt(6, true, false));
@@ -108,7 +108,7 @@ public sealed class CryMemoryTests
         m.Hear(57, 8);
         Assert.True(m.Careful);
         m.ResetLife();
-        m.SawShy();
+        m.SawShy(58);
         Assert.False(m.BeginHunt(58, true, true));
         Assert.False(m.BeginHunt(120, true, true));
         m.HeardCount(1);
@@ -119,21 +119,71 @@ public sealed class CryMemoryTests
     }
 
     [Fact]
+    public void AVisualDeathOnlyReassuresTheWitnessEvenWithoutCassie()
+    {
+        var witness = Listener(.01);
+        var other = Listener(.01);
+        foreach (var m in new[] { witness, other }) m.Hear(2f, 6f);
+        witness.ConfirmDeath();
+        Assert.False(witness.Fleeing(2.1f));
+        Assert.False(witness.Careful);
+        Assert.False(witness.Remembered);
+        Assert.False(witness.Hear(10f, 4f));
+        Assert.True(other.Careful);
+        Assert.True(other.Fleeing(2.1f));
+        Assert.True(other.CanLearnFromBody(2.1));
+        other.ConfirmDeath();
+        Assert.False(other.CanLearnFromBody(2.1));
+        Assert.False(other.Careful);
+    }
+
+    [Fact]
+    public void ABodyCannotOverrideALaterLiveSighting()
+    {
+        var m = Listener(.01);
+        m.ConfirmDeath();
+        m.SawShy(21);
+        Assert.False(m.CanLearnFromBody(20));
+        Assert.True(m.Hear(22, 5));
+        m.ResetLife();
+        Assert.False(m.CanLearnFromBody(20));
+        m.WitnessKill(33);
+        Assert.False(m.CanLearnFromBody(32));
+        Assert.True(m.CanLearnFromBody(34));
+        m.ResetRound();
+        Assert.True(m.CanLearnFromBody(1));
+    }
+
+    [Fact]
+    public void SeeingDeathBeforeCassieDoesNotDecrementTheAnnouncedCountTwice()
+    {
+        var m = Listener(.01);
+        m.HeardCount(2);
+        m.ConfirmDeath();
+        m.HeardTermination(true);
+        m.SawShy(5);
+        Assert.False(m.BeginHunt(5, true, true));
+        Assert.True(m.BeginHunt(45, true, true));
+        m.ConfirmDeath();
+        Assert.False(m.Hunting);
+    }
+
+    [Fact]
     public void OneContinuousCryOnlyMakesOneChoice()
     {
         var m = Listener(.4, .1, .2, .5, .99);
-        Assert.False(m.Hear(0, 65.01f));
-        Assert.True(m.Hear(0, 65));
+        Assert.False(m.Hear(0, 30.01f));
+        Assert.True(m.Hear(0, 30));
         Assert.Equal(CryResponse.AvoidFace, m.Response);
         Assert.True(m.Fleeing(1));
-        for (int i = 1; i < 400; i++) Assert.False(m.Hear(i * .25f, 35));
+        for (int i = 1; i < 400; i++) Assert.False(m.Hear(i * .25f, 17));
         Assert.False(m.Fleeing(100));
         Assert.True(m.Hear(101, 9));
         Assert.Equal(CryResponse.AvoidFace, m.Response);
         Assert.True(m.Fleeing(101));
         Assert.InRange(m.PitchLimit, -88, -81);
         Assert.False(m.Hear(102, 14));
-        Assert.True(m.Hear(108, 40));
+        Assert.True(m.Hear(108, 19));
     }
 
     [Theory]
@@ -144,7 +194,7 @@ public sealed class CryMemoryTests
     public void FearAndSelfPreservationAreIndependent(float intelligence, float instinct, float boldness, string expected)
     {
         var m = new CryMemory(new Rolls(.5, .48), intelligence, instinct, boldness);
-        m.Hear(0, 40);
+        m.Hear(0, 19);
         Assert.Equal(expected, m.Response.ToString());
         Assert.Equal(m.Response == CryResponse.AvoidFace, m.Careful);
         Assert.Equal(m.Response != CryResponse.Alert, m.Fleeing(0));
@@ -159,7 +209,7 @@ public sealed class CryMemoryTests
         Assert.True(m.Fleeing(8));
         Assert.True(m.Careful);
         Assert.InRange(m.PitchLimit, -88, -81);
-        for (int t = 9; t < 20; t++) m.Hear(t, 35);
+        for (int t = 9; t < 20; t++) m.Hear(t, 17);
         Assert.False(m.Nearby(19) || m.Fleeing(19));
         Assert.InRange(m.PitchLimit, -62, -49);
     }
@@ -170,11 +220,11 @@ public sealed class CryMemoryTests
         var far = Listener(.5);
         var near = Listener(.5);
         var confirmed = Listener(.1, .99, .5, .5, .47);
-        far.Hear(0, 60);
+        far.Hear(0, 28);
         near.Hear(0, 4);
-        confirmed.Hear(0, 60);
+        confirmed.Hear(0, 28);
         confirmed.Confirm();
-        confirmed.Hear(10, 60);
+        confirmed.Hear(10, 28);
         Assert.False(far.Careful);
         Assert.True(near.Careful);
         Assert.True(confirmed.Careful);
@@ -184,7 +234,7 @@ public sealed class CryMemoryTests
     public void HearingAloneCanTeachCautionAcrossLivesButNeverAcrossRounds()
     {
         var m = Listener(.1);
-        m.Hear(1, 45);
+        m.Hear(1, 21);
         m.Update(8);
         Assert.True(m.Remembered && m.Careful);
         Assert.False(m.Fleeing(8));
@@ -202,12 +252,12 @@ public sealed class CryMemoryTests
     {
         var m = Listener(.1, .99, .5, .5, .45);
         var fresh = Listener(.45);
-        fresh.Hear(10, 40);
+        fresh.Hear(10, 19);
         Assert.True(fresh.Careful);
-        m.Hear(0, 40);
+        m.Hear(0, 19);
         Assert.True(m.Careful);
         Assert.False(m.Remembered);
-        m.Hear(10, 40);
+        m.Hear(10, 19);
         Assert.False(m.Careful);
     }
 
@@ -217,9 +267,9 @@ public sealed class CryMemoryTests
         var naive = Listener(.6);
         var witness = Listener(.6);
         var survivor = Listener(.6);
-        witness.WitnessKill();
+        witness.WitnessKill(10);
         survivor.SurvivedRage();
-        foreach (var m in new[] { naive, witness, survivor }) m.Hear(20, 40);
+        foreach (var m in new[] { naive, witness, survivor }) m.Hear(20, 19);
         Assert.False(naive.Careful);
         Assert.True(witness.Careful);
         Assert.True(survivor.Careful);
@@ -229,7 +279,7 @@ public sealed class CryMemoryTests
     public void NavigationPreservesCautionBeforeAndAfterInteracting()
     {
         var m = Listener(.1);
-        m.Hear(0, 40);
+        m.Hear(0, 19);
         m.Update(8);
         Assert.True(m.Careful && m.Remembered);
         Assert.Equal(m.PitchLimit, m.LimitPitch(8, 24, false));
@@ -244,7 +294,7 @@ public sealed class CryMemoryTests
     {
         var m = Listener(.1);
         Assert.Equal(15f, m.LimitPitch(0, 15, false));
-        m.Hear(0, 60);
+        m.Hear(0, 28);
         Assert.True(m.Fleeing(1) && !m.Nearby(1));
         Assert.Equal(m.PitchLimit, m.LimitPitch(1, 15, true));
         m.Hear(4, 8);

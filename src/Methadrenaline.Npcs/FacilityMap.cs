@@ -23,7 +23,8 @@ internal sealed class FacilityMap : IDisposable
         internal readonly int Index = index;
         internal readonly List<Passage> Exits = new();
         internal readonly List<DoorVariant> InternalDoors = new();
-        internal DoorVariant? CandyLabDoor;
+        internal DoorVariant? CandyLabDoor, CheckpointArmory;
+        internal BreakableWindow? CheckpointWindow;
         internal readonly List<Pickup> Loot = new();
         internal readonly List<LockerChamber> Storage = new();
         internal readonly List<Vector3> PocketExits = new();
@@ -46,6 +47,7 @@ internal sealed class FacilityMap : IDisposable
         internal readonly Area From = from, To = to;
         internal readonly DoorVariant? Door = door;
         internal readonly ElevatorChamber? Lift = lift;
+        internal readonly bool OpenShaft = lift != null && lift.GetComponent<ElevatorSquish>() != null;
         internal readonly ElevatorDoor? Destination = destination;
         internal Transform? Opening, Sign;
         internal Vector3? LiftApproach;
@@ -186,6 +188,17 @@ internal sealed class FacilityMap : IDisposable
             {
                 var owner = adjacent[0]!;
                 owner.InternalDoors.Add(door);
+                if (owner.Room.Name == RoomName.HczCheckpointToEntranceZone && door is BreakableDoor &&
+                    ReaderFor(door) == door && door.PermissionsPolicy.RequiredPermissions != 0)
+                {
+                    owner.CheckpointArmory = door;
+                    foreach (var window in Window.List)
+                        if (!window.IsDestroyed && At(window.Base.CenterOfMass) == owner)
+                        {
+                            owner.CheckpointWindow = window.Base;
+                            break;
+                        }
+                }
                 if (owner.Room.Name == RoomName.Lcz330 && wrapper.DoorName == LabApi.Features.Enums.DoorName.Lcz330)
                     owner.CandyLabDoor = door;
                 if (owner.Room.Name == RoomName.HczRampTunnel && door is BreakableDoor shortcut)
@@ -479,6 +492,7 @@ internal sealed class FacilityMap : IDisposable
                 position = sample.position;
             else if (!StandingFloor(position, out position)) return;
             if (At(position + Vector3.up) != area || area.Places.Any(p => (p - position).sqrMagnitude < 2.25f)) return;
+            if (Agent.InOpenShaft(area, position)) return;
             area.Places.Add(position);
             area.Concealment.Add(ConcealmentAt(area, position));
         }

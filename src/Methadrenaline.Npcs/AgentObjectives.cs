@@ -24,7 +24,8 @@ internal sealed partial class Agent
     private float shutdownUntil, leavePanelUntil, watchPanelExitUntil;
     private WarheadDecision warheadDecision;
     private AgentFacilityDecision.Attempts generatorAttempts, panelAttempts;
-    private Generator? coverGenerator;
+    private Generator? workingGenerator, coverGenerator;
+    private float workUntil;
     private float coverGeneratorUntil;
     private InteractableCollider? plannedControl;
     private Vector3? controlStand;
@@ -54,8 +55,9 @@ internal sealed partial class Agent
         {
             foreach (var candidate in localGenerators)
             {
-                if (!candidate.Base || !InteractableCollider.TryGetCollider(candidate.Base, 0, out var cover)) continue;
-                var location = ControlCenter(cover);
+                if (!candidate.Base || !InteractableCollider.TryGetCollider(candidate.Base,
+                    AgentFacilityDecision.GeneratorControl(candidate.IsOpen, defend), out var part)) continue;
+                var location = ControlCenter(part);
                 bool visible = CanSeeControl(location);
                 if (!visible && (defend || !seenGenerators.Contains(candidate))) continue;
                 if (visible && (candidate.Engaged || candidate.Activating != defend))
@@ -65,6 +67,7 @@ internal sealed partial class Agent
                 }
                 if (!defend) seenGenerators.Add(candidate);
                 float gap = (location - Player.Position).sqrMagnitude;
+                if (candidate == workingGenerator && now < workUntil) { best = candidate; break; }
                 if (gap < distance) (best, distance) = (candidate, gap);
             }
         }
@@ -73,15 +76,6 @@ internal sealed partial class Agent
         if (!defend && !sawComputer) return false;
         if (!defend && TryBreakRecontainmentGlass(now)) return true;
         if (best == null || RecentlyFailed(best.Base.transform.position, now)) return false;
-        if (!InteractableCollider.TryGetCollider(best.Base, 0, out var panel)) return false;
-        if (!CanSeeControl(ControlCenter(panel)))
-        {
-            if (!generatorAttempts.CanTry(panel, -1, now)) return false;
-            if (FindControlStand(panel, now) is not { } spot) return false;
-            Set(Intent.Objective, spot, aim: ControlAim(panel));
-            if ((Player.Position - spot).sqrMagnitude < 3f) generatorAttempts.Failed(panel, -1, now);
-            return true;
-        }
         byte id = AgentFacilityDecision.GeneratorControl(best.IsOpen, defend);
         if (!InteractableCollider.TryGetCollider(best.Base, id, out var control)) return false;
         int state = best.IsUnlocked ? id + 1 : 0;
@@ -92,18 +86,24 @@ internal sealed partial class Agent
         if (!CanReach(control))
         {
             if (FindControlStand(control, now) is not { } stand) return false;
+            if ((Player.Position - stand).sqrMagnitude < 3f) generatorAttempts.Failed(control, state, now);
             Set(Intent.Objective, stand, aim: ControlAim(control));
             return true;
         }
         Set(Intent.Objective, null, quiet: true, aim: ControlAim(control));
         if (now >= nextObjectiveUse && FacingControl(control) && (card == null || Equip(card, now)))
         {
-            if (!PressControl(control)) return true;
+            if (best.Engaged || best.Activating != defend || !PressControl(control)) return true;
             Journal?.Emit("npc.generator", new { defend, button = id, best.IsUnlocked, best.IsOpen, best.Activating, best.Engaged }, lookGoal);
             if (!best.Engaged && best.Activating == defend && best.IsUnlocked == (state != 0) && best.IsOpen == (id != 0))
                 generatorAttempts.Failed(control, state, now);
-            else generatorAttempts = default;
-            nextObjectiveUse = now + profile.Range(.35f, .74f);
+            else
+            {
+                generatorAttempts = default;
+                workingGenerator = id == 0 ? best : null;
+                workUntil = now + 4f;
+            }
+            nextObjectiveUse = now + profile.Range(.5f, .74f);
             if (!defend && id == 1 && best.Activating)
             {
                 readyWeaponAt = now + profile.Range(.25f, .65f);

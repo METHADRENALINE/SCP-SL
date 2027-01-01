@@ -40,6 +40,7 @@ internal sealed partial class Agent
     internal bool RemembersCardThief(Agent other) => knownCardThieves.Contains(other);
     internal void ReactToCardTheft(Player thief, Agent? actor)
     {
+        if (companion?.Player == thief) return;
         if (actor != null) knownCardThieves.Add(actor);
         if (Player.IsAlive && random.NextDouble() < .2f + .62f * profile.Boldness - .14f * profile.SelfPreservation)
             cardRevenge[thief] = thief.LifeId;
@@ -468,7 +469,8 @@ internal sealed partial class Agent
             Player? candidate = null;
             foreach (var ally in Service.Scene)
             {
-                if (ally == Player || !ally.IsAlive || ally.Faction != Player.Faction || !CanSeeTarget(ally)) continue;
+                if (ally == Player || !ally.IsAlive ||
+                    (ally.Faction != Player.Faction && companion?.Player != ally) || !CanSeeTarget(ally)) continue;
                 if (Flat(ally.Position - input).sqrMagnitude > 9f && Flat(ally.Position - output).sqrMagnitude > 12f) continue;
                 if (!machine.IsUpgrading && ally.CurrentItem is not KeycardItem && ally != partner) continue;
                 candidate = ally;

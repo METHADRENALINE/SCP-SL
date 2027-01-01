@@ -9,19 +9,20 @@ namespace Methadrenaline.Npcs;
 internal sealed partial class Agent
 {
     private readonly Dictionary<Player, (int Count, float Expires, float ReactAt)> replies = new();
-    private Player? replyTarget, hitAlly;
-    private float hitAllyUntil;
+    private Player? replyTarget, hitAlly, witnessedAttacker;
+    private float hitAllyUntil, witnessedUntil;
     private bool learnedReprisals;
     internal bool ReturningFire { get; private set; }
 
     private bool MayAttack(Player other)
     {
+        if (companion?.Player == other) return false;
         if (WantsCardRevenge(other)) return true;
         if (Avoids096(other) || !Enemies(Player, other)) return false;
         if (RoundParticipants.IsCouncilAgent(Player)) return true;
         if (RoundParticipants.Mode is "plain" or "blackout" && Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist &&
             other.Role is RoleTypeId.ClassD or RoleTypeId.Scientist)
-            return threatenUntil > Time.realtimeSinceStartup ||
+            return witnessedAttacker == other && Time.realtimeSinceStartup < witnessedUntil ||
                 fightsRivalCivilians && (FindGun() != null || HasSpecialWeapon()) ||
                 other.CurrentItem is { } held && UsefulLoot.Category(held.Type) is ItemCategory.Firearm or ItemCategory.SpecialWeapon &&
                 CanSeeTarget(other);
@@ -30,9 +31,10 @@ internal sealed partial class Agent
 
     private void ResetReprisals()
     {
+        ResetFriendship();
         replies.Clear();
-        replyTarget = hitAlly = null;
-        hitAllyUntil = 0;
+        replyTarget = hitAlly = witnessedAttacker = null;
+        hitAllyUntil = witnessedUntil = 0;
         ReturningFire = false;
     }
 
@@ -41,11 +43,12 @@ internal sealed partial class Agent
         replies.Remove(player);
         if (replyTarget == player) replyTarget = null;
         if (hitAlly == player) hitAlly = null;
+        if (witnessedAttacker == player) witnessedAttacker = null;
     }
 
     internal void HitFriendly(Player ally)
     {
-        if (!Player.IsHuman || ally == Player || !ally.IsAlive || Enemies(Player, ally) ||
+        if (!Player.IsHuman || ally == Player || companion?.Player == ally || !ally.IsAlive || Enemies(Player, ally) ||
             !CanSeeTarget(ally) || CanHealByShot(Player, ally)) return;
         float now = Time.realtimeSinceStartup;
         if (hitAlly == ally && now < hitAllyUntil) return;
@@ -63,7 +66,8 @@ internal sealed partial class Agent
 
     internal void ShotByAlly(Player attacker)
     {
-        if (!Player.IsHuman || !Player.IsAlive || !attacker.IsHuman || Enemies(Player, attacker) || attacker == Player) return;
+        if (!Player.IsHuman || !Player.IsAlive || !attacker.IsHuman || companion?.Player == attacker ||
+            Enemies(Player, attacker) || attacker == Player) return;
         if (!CanSeeTarget(attacker) || CanHealByShot(attacker, Player)) return;
         float now = Time.realtimeSinceStartup;
         if (!replies.TryGetValue(attacker, out var debt) || now >= debt.Expires)

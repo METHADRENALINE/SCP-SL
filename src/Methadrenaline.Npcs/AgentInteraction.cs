@@ -53,12 +53,12 @@ internal sealed partial class Agent
         point = ControlCenter(control);
         var delta = point - eye;
         if (delta.sqrMagnitude > 9f || control.Target is not IInteractable target ||
-            !ControlRay(eye, delta.normalized, out var hit)) return false;
+            !ControlRay(eye, delta.normalized, control, out var hit)) return false;
         if (HitControl(hit.collider) != control) return false;
         return (target.VerificationRule ?? StandardDistanceVerification.Default).ClientCanInteract(control, hit);
     }
 
-    private bool ControlRay(Vector3 eye, Vector3 direction, out RaycastHit hit)
+    private bool ControlRay(Vector3 eye, Vector3 direction, InteractableCollider expected, out RaycastHit hit)
     {
         hit = default;
         int count = Physics.RaycastNonAlloc(eye, direction, ControlHits, 3f, InteractionCoordinator.RaycastMask);
@@ -71,6 +71,8 @@ internal sealed partial class Agent
             var collider = candidate.collider;
             if (collider.transform.IsChildOf(Player.ReferenceHub.transform) ||
                 collider.TryGetComponent<HitboxIdentity>(out var body) && body.TargetHub == Player.ReferenceHub) continue;
+            if (expected.ColliderId is 1 or 2 && expected.Target is MapGeneration.Distributors.Scp079Generator { IsOpen: true } generator &&
+                HitControl(collider) is { ColliderId: 0 } cover && cover.Target == generator) continue;
             distance = candidate.distance;
             hit = candidate;
         }
@@ -87,7 +89,7 @@ internal sealed partial class Agent
         if (control.Target is not NetworkBehaviour target || target is not IServerInteractable receiver) return false;
         panelLook = point;
         aimingAtControl = true;
-        if (!ControlRay(Player.Camera.position, Player.Camera.forward, out var hit) ||
+        if (!ControlRay(Player.Camera.position, Player.Camera.forward, control, out var hit) ||
             HitControl(hit.collider) != control ||
             !(receiver.VerificationRule ?? StandardDistanceVerification.Default).ClientCanInteract(control, hit)) return false;
         aimingAtControl = false;

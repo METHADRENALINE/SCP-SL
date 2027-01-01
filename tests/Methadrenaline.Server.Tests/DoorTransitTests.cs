@@ -6,6 +6,95 @@ namespace Methadrenaline.Server.Tests;
 public sealed class DoorTransitTests
 {
     [Theory]
+    [InlineData(2.4f, 1.4f, 1.6f, true)]
+    [InlineData(.3f, 1.4f, 1.6f, false)]
+    [InlineData(.3f, 3.2f, 1.6f, true)]
+    public void PursuitAfterCombatDoesNotInheritAnOldDoorTimeout(float elapsed, float best, float gap, bool reset) =>
+        Assert.Equal(reset, TransitRules.NewApproach(elapsed, best, gap));
+
+    [Theory]
+    [InlineData(1.16f, .75f, .97f, true)]
+    [InlineData(0f, 1.45f, .97f, false)]
+    [InlineData(.3f, .15f, -3.5f, false)]
+    [InlineData(.3f, .15f, 5.5f, false)]
+    public void WaitingByTheLiftIsLocalToItsFloor(float x, float z, float height, bool wait) =>
+        Assert.Equal(wait, TransitRules.HoldAtLanding(x * x + z * z, height));
+
+    [Theory]
+    [InlineData(true, false, 1.85f, true)]
+    [InlineData(true, true, 2.45f, true)]
+    [InlineData(false, false, .2f, false)]
+    [InlineData(false, true, 1.85f, false)]
+    [InlineData(false, true, .45f, true)]
+    public void SteppingAsideDoesNotCancelAnIncomingCabin(bool arriving, bool reachable, float distance, bool wait) =>
+        Assert.Equal(wait, TransitRules.WaitForArrival(arriving, reachable, distance * distance));
+
+    [Theory]
+    [InlineData(true, true, true, 1f, true)]
+    [InlineData(true, true, true, .96f, true)]
+    [InlineData(true, true, false, 1f, false)]
+    [InlineData(true, true, true, .8f, false)]
+    [InlineData(true, false, true, 1f, false)]
+    [InlineData(false, true, true, 1f, false)]
+    public void BoardingNeedsAnOpenDoorAndAStationaryCabinAtThisFloor(bool ready, bool here,
+        bool opening, float aperture, bool safe) =>
+        Assert.Equal(safe, TransitRules.CanBoard(ready, here, opening, aperture));
+
+    [Theory]
+    [InlineData(-1.35f, .8f, -.72f)]
+    [InlineData(-.31f, -.95f, -.31f)]
+    [InlineData(-.65f, .12f, 1.7f)]
+    [InlineData(.19f, -.04f, 1.7f)]
+    [InlineData(1.18f, .01f, 1.7f)]
+    public void CrossAtTheCenterBeforeHeadingToABerth(float depth, float side, float target)
+    {
+        var approach = new ThresholdApproach();
+        Assert.Equal((target, 0f), approach.Aim(depth, side, 1.7f, -1, 0));
+    }
+
+    [Fact]
+    public void SlideClearOfAJambWithoutTurningBackOrChangingLaneEveryTick()
+    {
+        var approach = new ThresholdApproach();
+        approach.Aim(-.28f, .27f, 1.15f, 1f, 0);
+        Assert.Equal((1.15f, 0f), approach.Aim(-.28f, .27f, 1.15f, 1f, .43f));
+        var step = approach.Aim(-.28f, .27f, 1.15f, 1f, .61f);
+        Assert.True(step.Lane < 0);
+        Assert.Equal(-.28f, step.Depth);
+        Assert.Equal((1.15f, step.Lane), approach.Aim(-.28f, -.09f, 1.15f, 1f, .81f));
+        Assert.Equal((1.15f, step.Lane), approach.Aim(.03f, -.16f, 1.15f, 1f, 1.26f));
+        Assert.False(approach.Blocked);
+    }
+
+    [Fact]
+    public void LateralOscillationDoesNotCountAsForwardProgress()
+    {
+        var approach = new ThresholdApproach();
+        for (int tick = 0; tick <= 30; tick++)
+            approach.Aim(-.2f, tick % 2 == 0 ? .19f : -.19f, 1.7f, 1, tick * .1f);
+        Assert.True(approach.Blocked);
+        approach.Aim(.09f, -.19f, 1.7f, 1, 3.2f);
+        Assert.False(approach.Blocked);
+    }
+
+    [Fact]
+    public void DisplacementToAnUnrelatedRoomCancelsTheOldCrossing()
+    {
+        Assert.True(TransitRules.LeftApproach(false, 40f));
+        Assert.False(TransitRules.LeftApproach(false, 3f));
+        Assert.False(TransitRules.LeftApproach(true, 40f));
+    }
+
+    [Theory]
+    [InlineData(-1.17f, 0f, true)]
+    [InlineData(-1.25f, .2f, true)]
+    [InlineData(-1.25f, .8f, false)]
+    [InlineData(-2.2f, .1f, false)]
+    [InlineData(1.3f, .01f, false)]
+    public void PhasingStartsFromTheApproachWithoutAimingThroughTheFrame(float depth, float sideSquared, bool inside) =>
+        Assert.Equal(inside, TransitRules.InPhaseLane(depth, sideSquared));
+
+    [Theory]
     [InlineData(4f, 8f, true)]
     [InlineData(4f, 2f, false)]
     [InlineData(4f, -10f, false)]
@@ -17,6 +106,9 @@ public sealed class DoorTransitTests
     [Theory]
     [InlineData(1.02f, true, 3.9f, true)]
     [InlineData(.96f, true, .1f, true)]
+    [InlineData(.83f, true, 3.9f, true)]
+    [InlineData(.83f, true, 4.1f, false)]
+    [InlineData(.74f, true, 0f, false)]
     [InlineData(.68f, true, 0f, false)]
     [InlineData(1.02f, true, 4.7f, false)]
     [InlineData(1.02f, false, 0f, false)]
@@ -117,9 +209,25 @@ public sealed class DoorTransitTests
     [Fact]
     public void OccupiedAirlockFinishesItsCycleBeforeAnotherUse()
     {
-        Assert.True(TransitRules.WaitAtAirlock(8.9f, 9f, 0f));
-        Assert.True(TransitRules.WaitAtAirlock(9.2f, 9f, .18f));
-        Assert.False(TransitRules.WaitAtAirlock(9.3f, 9f, 0));
+        var cycle = new AirlockCycle();
+        cycle.Reserve(1, 9f);
+        cycle.Reserve(1, 8.5f);
+        Assert.True(cycle.Wait(1, 8.9f, 0f));
+        Assert.True(cycle.Wait(1, 9.2f, .18f));
+        Assert.False(cycle.Wait(1, 9.3f, 0));
+    }
+
+    [Fact]
+    public void HallwayDoorsDoNotLockTheAirlockOrWaitForItsInsidePair()
+    {
+        var cycle = new AirlockCycle();
+        cycle.Reserve(1, 53.46f + 2.45f);
+        cycle.Reserve(2, 54.58f + 2.45f);
+        Assert.True(cycle.Wait(1, 55.8f, 0));
+        Assert.False(cycle.Wait(2, 55.8f, 0));
+        Assert.False(cycle.Wait(1, 56.0f, 0));
+        cycle.Reserve(1, 59.09f + 2.45f);
+        Assert.False(cycle.Wait(2, 59.84f, 0));
     }
 
     [Theory]

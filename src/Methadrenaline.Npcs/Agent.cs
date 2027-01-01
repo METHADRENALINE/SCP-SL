@@ -36,6 +36,8 @@ internal sealed partial class Agent
     private FacilityMap.Passage? departure;
     private float leaveAfter, departureUntil, dodgeUntil;
     private Vector3 friendlyShot, shotBearing;
+    private HitReaction hitReaction;
+    private Vector3 hitDirection;
     private float alertUntil, nextShotCue, nextStrafe, strafeSide;
     private bool Soldier => Player.Team is Team.FoundationForces or Team.ChaosInsurgency;
     internal int RoomsCrossed { get; private set; }
@@ -109,7 +111,11 @@ internal sealed partial class Agent
         Motor = null;
         Input = Vector3.zero;
         ResetPerception();
+        StopAvoidingDog();
+        noiseRetreatUntil = readyUntil = 0;
         visibleEnemy = partner = null;
+        hitReaction = default;
+        hitDirection = default;
         alertUntil = nextShotCue = nextStrafe = 0;
         strafeSide = profile.Bias;
         supplies = null;
@@ -120,7 +126,11 @@ internal sealed partial class Agent
         ResetReprisals();
         cuffAfter = cuffRefusedUntil = guardFlightUntil = 0;
         boundTo = null;
-        openedBehind = null;
+        openedBehind = shelterDoor = null;
+        shelterUntil = shelterAfter = pursuerUntil = 0;
+        lastArmory = null;
+        revisitArmory = 0;
+        armoryPlan = ArmoryPlan.None;
         strandsPrisoner = random.NextDouble() < .12;
         departure = null;
         leaveAfter = departureUntil = dodgeUntil = 0;
@@ -137,6 +147,7 @@ internal sealed partial class Agent
         ResetRoute();
         evacuating = false;
         ResetActions();
+        ResetSignals();
         ResetFacilityMemory();
         profile.Reset();
         Intent = Intent.Wait;
@@ -152,6 +163,7 @@ internal sealed partial class Agent
         if (mode == "paravoz") return RoundParticipants.IsCarrier(self) != RoundParticipants.IsCarrier(other);
         if (mode == "escort") return self.IsSCP != other.IsSCP;
         if (RoundParticipants.IsCouncilAgent(self)) return true;
+        if (ProtectedCivilian(self, other)) return false;
         return HitboxIdentity.IsEnemy(self.Role, ApparentRole(self, other));
     }
 
@@ -241,14 +253,17 @@ internal sealed partial class Agent
                 other == visibleEnemy ? distance * .68f : distance;
             if (cardRevengeTarget) score *= .5f;
             if (distance > range * range) continue;
+            if (distance <= 49f) ConsiderFriend(other, now);
             if (Player.Role == RoleTypeId.Scp096 && distance <= 18f * 18f && ActiveBeam(other)) score *= .015f;
             if (tracking && other != focusedEnemy &&
                 !PerceptionRules.PreferChallenger(score, rememberedDistance, now - lastPreyCue, quarryWeight)) continue;
             bool recognize = Player.IsHuman && other.Role == RoleTypeId.Scp096;
             if (recognize && Cries.Hunting) score *= .15f;
             bool candidate = score < bestScore && MayAttack(other);
-            if ((!candidate && !recognize) || !CanNotice(other, eye.position, eye.forward, range)) continue;
-            if (recognize) { lastShy = now; Cries.SawShy(); }
+            bool dog = Player.IsHuman && other.Role == RoleTypeId.Scp939;
+            if ((!candidate && !recognize && !dog) || !CanNotice(other, eye.position, eye.forward, range)) continue;
+            if (dog && AvoidVisibleDog(other, now)) continue;
+            if (recognize) { lastShy = now; Cries.SawShy(Mirror.NetworkTime.time); }
             if (!candidate) continue;
             best = other;
             bestScore = score;
@@ -271,6 +286,12 @@ internal sealed partial class Agent
             if (visibleEnemy != best)
                 observationStart = now + profile.Reaction * (reacquired ? .2f : Soldier || LooksLikeScp(best) ? .35f : 1f);
             lastObservation = memory = best.Position;
+            if (Player.IsHuman && LooksLikeScp(best))
+            {
+                pursuerUntil = now + 4f;
+                pursuerPosition = lastObservation;
+                pursuerPhases = best.Role == RoleTypeId.Scp106;
+            }
             stepMemory = false;
         }
         else if (visibleEnemy != null)
@@ -285,11 +306,13 @@ internal sealed partial class Agent
 
     internal void HearCry(Vector3 point, float now)
     {
+        if (Cries.Terminated) return;
         float square = (Player.Position - point).sqrMagnitude;
-        if (square > CryMemory.Radius * CryMemory.Radius) return;
+        float range = AudibleRange(CryMemory.Radius);
+        if (square > range * range) return;
         lastCry = now;
         float distance = Mathf.Sqrt(square);
-        if (!Cries.Hear(now, distance)) return;
+        if (!Cries.Hear(now, distance, range)) return;
         float spread = Mathf.Min(4f, distance * .12f);
         cryOrigin = point + new Vector3(profile.Range(-spread, spread), 0, profile.Range(-spread, spread));
         NextDecision = Mathf.Min(NextDecision, now);
@@ -323,9 +346,8 @@ internal sealed partial class Agent
         var eye = Player.Camera;
         var delta = victim - eye.position;
         float range = SightRange();
-        if (delta.sqrMagnitude > range * range || Vector3.Dot(eye.forward, delta.normalized) < .41f ||
-            !ClearLine(eye.position, victim) || !CanNotice(attacker, eye.position, eye.forward, range)) return;
-        Cries.WitnessKill();
+        if (!InView(delta, eye.forward, range) || !ClearLine(eye.position, victim) || !CanNotice(attacker, eye.position, eye.forward, range)) return;
+        Cries.WitnessKill(Mirror.NetworkTime.time);
     }
 
     private bool Avoids096(Player other) =>
@@ -343,43 +365,93 @@ internal sealed partial class Agent
         return estimate;
     }
 
-    internal void Hear(Player source, Vector3 point, bool gunshot = false, string cue = "step")
+    internal void Hear(Player? source, Vector3 point, float range, string cue, Footfall sound = Footfall.Unknown)
     {
-        if (source == Player || visibleEnemy != null || Submerged(source) || Player.Role is RoleTypeId.Scp079) return;
+        if (source == Player || visibleEnemy != null || Player.Role == RoleTypeId.Scp079) return;
         float now = Time.realtimeSinceStartup;
-        if (now < nextHear && (!gunshot || now < nextShotCue)) return;
+        bool attack = Player.IsHuman && cue is "claw" or "lunge";
+        bool distinctive = Player.IsHuman && sound is Footfall.Doctor or Footfall.OldMan or Footfall.Statue or Footfall.Dog;
+        bool loud = attack || cue is "gunshot" or "explosion" or "tesla" or "charge" or "micro";
+        bool human = Player.IsSCP && source is { IsHuman: true } &&
+            cue is "step" or "jump" or "sneeze" or "voice" or "gunshot" or "reload" or "dryfire" or "throw" or "locker" or "generator" or "micro" or "swing";
+        if (Player.IsSCP && !human && cue is "step" or "scrape" or "claw" or "lunge") return;
+        var delta = point - Player.Position;
+        bool nearDog = Player.IsHuman && sound == Footfall.Dog && delta.sqrMagnitude <= HearingRules.DogContactSquared;
+        if (!attack && !nearDog)
+        {
+            float cooldown = distinctive ? footsteps[(int)sound].ListenAt : loud ? nextShotCue : nextHear;
+            if (now < cooldown) return;
+            if (!distinctive && !loud && (now < descendingUntil || !human && (now < listenAgainAt || now < alertUntil))) return;
+        }
+        range = AudibleRange(range);
+        float distance = delta.magnitude;
+        if ((!nearDog && !attack && distance < .35f) || distance >= range) return;
+        if (source != null && Submerged(source)) return;
+        bool seen = source != null && CanSeeTarget(source);
+        bool muffled = (distance > 2f || distinctive || attack) && !ClearLine(Player.Camera.position, point + Vector3.up * .5f);
+        if (muffled && Mathf.Abs(delta.y) > 3.5f && !loud) return;
+        nearDog &= !muffled;
+        if ((attack || sound == Footfall.Dog) && DogTerminated)
+        {
+            if (!seen) return;
+            SawLiveDog();
+        }
+        var recognized = Recognize(sound, now, seen, distance / range, muffled);
+        if (seen && !MayAttack(source!)) return;
+        if (distinctive) footsteps[(int)sound].ListenAt = now + .45f;
+        else if (loud) nextShotCue = now + .28f;
+        else nextHear = now + .2f;
+        float chance = HearingRules.Notice(distance, range, muffled, loud, human,
+            profile.Curiosity, profile.Intelligence, profile.SelfPreservation);
+        if (cue == "gunshot") chance *= Mathf.Clamp01(1f - delta.y * delta.y / 5000f);
+        if (!nearDog && random.NextDouble() >= chance) return;
+        if (attack || nearDog)
+        {
+            dogCaution.Alarm(now);
+            recognized = Footfall.Dog;
+            NextDecision = now;
+        }
         if (TrackingPrey(now))
         {
-            if (now >= nextHear && (!CanSeeTarget(source) || MayAttack(source)))
-                FollowPreySound(point, gunshot ? "gunshot" : cue, now);
+            if (human || cue == "door") FollowPreySound(point, cue, now, human);
             return;
         }
-        if (!gunshot)
+        if (Player.Role == RoleTypeId.Scp096 && CanSwing096() && now < forgetAt) return;
+        bool following = InvestigatingActivity(now);
+        if (following && (!human || (point - memory).sqrMagnitude > 100f)) return;
+        var response = ReactToSound(recognized, distance, now);
+        if (response == SoundResponse.Ignore) return;
+        if (!loud && !human && !distinctive) listenAgainAt = now + profile.Range(1.3f, 2.4f);
+        var bearing = EstimateBearing(point);
+        Vector3 glance = bearing + Vector3.up * .4f;
+        if (muffled && Physics.Linecast(Player.Camera.position, glance, out var hit, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore))
+            glance = Vector3.MoveTowards(hit.point, Player.Camera.position, .25f);
+        RememberShot(point, glance);
+        alertUntil = now + (loud ? profile.Range(.55f, 1.1f) : profile.Range(.38f, .8f));
+        NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * (Soldier ? .25f : .45f));
+        if (recognized == Footfall.Statue) alertUntil = now + profile.Range(1.3f, 2f);
+        if (recognized == Footfall.Dog) dogAlertUntil = alertUntil;
+        if (response == SoundResponse.Ready) readyUntil = alertUntil;
+        if (response == SoundResponse.Retreat)
         {
-            if (cue is "door" or "step" && now < listenAgainAt) return;
-            if (now < forgetAt || now < alertUntil || (point - Player.Position).sqrMagnitude < 2.25f) return;
-            if (cue is "door" or "step" && (now < descendingUntil ||
-                Mathf.Abs(point.y - Player.Position.y) > 3.5f && !ClearLine(Player.Camera.position, point + Vector3.up))) return;
-            if (random.NextDouble() > .21f + .43f * profile.Curiosity)
-            {
-                nextHear = now + .28f;
-                return;
-            }
+            noiseThreat = bearing;
+            retreatFrom = recognized;
+            noiseRetreatUntil = now + profile.Range(1f, 2f);
         }
-        if (CanSeeTarget(source) && !MayAttack(source)) return;
-        if (gunshot && now >= nextShotCue)
+        bool investigate = response is SoundResponse.Listen or SoundResponse.Inspect &&
+            !dogCaution.Quiet(now) && now >= noiseRetreatUntil && !evacuating && !ridingLift && !Cries.Fleeing(now) && now >= threatenUntil &&
+            (!muffled || Mathf.Abs(delta.y) <= 3.5f) &&
+            (now >= forgetAt || stepMemory || loud && now >= forgetAt - 3f) &&
+            (following || response == SoundResponse.Inspect || random.NextDouble() < HearingRules.Investigate(human, Player.IsSCP, distance,
+                profile.Curiosity, profile.Boldness, profile.SelfPreservation));
+        if (investigate)
         {
-            var bearing = EstimateBearing(point);
-            RememberShot(point, bearing + Vector3.up * .4f);
-            alertUntil = now + profile.Range(.55f, 1.1f);
-            nextShotCue = now + .28f;
-            NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * (Soldier ? .25f : .45f));
-            bool remembered = now >= forgetAt - 3f;
-            if (remembered) RememberSound(bearing, now);
-            Journal?.Emit("npc.sound", new { cue = "gunshot", remembered, alert = alertUntil - now }, bearing);
-            return;
+            RememberSound(bearing, now, human || !loud);
+            activityUntil = human ? forgetAt : 0;
+            if (human) HearBeyondDoor(bearing, now);
         }
-        HearAt(point, cue);
+        Journal?.Emit("npc.sound", new { cue, recognized = recognized.ToString(), response = response.ToString(),
+            remembered = investigate, muffled, alert = alertUntil - now }, bearing);
     }
 
     internal void HearAt(Vector3 point, string cue)
@@ -393,6 +465,7 @@ internal sealed partial class Agent
         }
         if (now < forgetAt - 3) return;
         RememberSound(EstimateBearing(point), now, cue is "step" or "door");
+        if (cue == "cry") cryMemoryUntil = forgetAt;
         Journal?.Emit("npc.sound", new { cue, remembered = true, duration = forgetAt - now }, memory);
     }
 
@@ -404,33 +477,53 @@ internal sealed partial class Agent
         forgetAt = now + profile.Range(2.5f, 4.5f);
     }
 
-    internal void UnderFire(Player source)
+    internal void UnderFire(Player source, float damage, bool direct)
     {
-        if (source == Player) return;
-        bool seen = CanSeeTarget(source);
-        Journal?.Emit("npc.under_fire", new { seen }, target: seen ? source : null);
+        if (!Player.IsAlive || Player.Health <= 0f || Player.RoleBase is not IFpcRole) return;
+        float now = Time.realtimeSinceStartup;
+        dogCaution.Alarm(now);
+        bool seen = direct && CanSeeTarget(source);
+        NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * .45f);
         if (seen && Player.IsHuman && !LooksLikeScp(source) && !Enemies(Player, source))
         {
-            float time = Time.realtimeSinceStartup;
-            if (source == hitAlly && time < hitAllyUntil) learnedReprisals = true;
-            if (time >= dodgeUntil && random.NextDouble() < .95f - profile.Boldness * .3f)
+            if (source == hitAlly && now < hitAllyUntil) learnedReprisals = true;
+            if (now >= dodgeUntil && random.NextDouble() < .95f - profile.Boldness * .3f)
             {
                 friendlyShot = EstimateBearing(source.Position);
-                dodgeUntil = time + profile.Range(1.3f, 3.2f);
+                dodgeUntil = now + profile.Range(1.3f, 3.2f);
                 partner = null;
             }
+            Journal?.Emit("npc.under_fire", new { seen, damage, ally = true }, target: source);
             return;
         }
-        float now = Time.realtimeSinceStartup;
         threatenUntil = now + 3;
-        NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * .45f);
-        if (Player.RoleBase is IFpcRole fpc && (ridingLift || MovingCabin(fpc.FpcModule) != null))
+        if (seen)
         {
-            RememberShot(source.Position, EstimateBearing(source.Position));
-            alertUntil = now + .85f;
-            NextDecision = Mathf.Min(NextDecision, now);
+            witnessedAttacker = source;
+            witnessedUntil = threatenUntil;
         }
-        if (seen && visibleEnemy == null) Hear(source, source.Position, true);
+        if (!seen && direct && now >= hitReaction.Until)
+        {
+            Vector3 offset = source.Position - Player.Position;
+            float angle = Flat(offset).sqrMagnitude > .01f ? Mathf.Atan2(offset.x, offset.z) * Mathf.Rad2Deg : Yaw + 180f;
+            float bearing = HitReaction.Bearing(angle, profile.Intelligence, profile.Range(-1, 1));
+            hitDirection = Quaternion.Euler(0, bearing, 0) * Vector3.forward;
+            bool armed = Player.IsHuman && !Player.IsDisarmed && (FindGun() != null || HasSpecialWeapon());
+            hitReaction.Start(now, profile.Reaction, Player.IsHuman, armed,
+                Mathf.Clamp01(Player.Health / Mathf.Max(1f, Player.MaxHealth)), profile.SelfPreservation,
+                profile.Boldness, profile.Range(0, 1));
+        }
+        if (seen && visibleEnemy == null && MayAttack(source))
+        {
+            RememberShot(source.Position, AimPoint(source));
+            alertUntil = now + profile.Range(.55f, 1.1f);
+            NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * .25f);
+        }
+        Journal?.Emit("npc.under_fire", new
+        {
+            seen, damage, direct, turn = now < hitReaction.Until,
+            evade = now < hitReaction.Until && hitReaction.Retreat
+        }, target: seen ? source : null);
     }
 
     internal void Think(float now)
@@ -438,6 +531,7 @@ internal sealed partial class Agent
         panelLook = null;
         aimingAtControl = false;
         NextDecision = now + profile.Range(.12f, .215f);
+        if (now < hitReaction.ReactAt) NextDecision = Mathf.Min(NextDecision, hitReaction.ReactAt);
         if (turretAim != null && (now >= holdAimUntil || Intent != Intent.Fight || Goal.HasValue ||
             visibleEnemy == null || Player.IsDisarmed || WarheadWarning)) LowerSights();
         if (now >= nextPerk)
@@ -513,6 +607,7 @@ internal sealed partial class Agent
                 (step.Door != null || step.Opening != null) && Flat(Player.Position - step.Entrance).sqrMagnitude < 9f &&
                 Mathf.Abs(Player.Position.y - step.Entrance.y) < 2.4f)
                 CommitCrossing(now);
+            armoryPlan = ArmoryPlan.None;
             if (current != null && !ridingLift) EnterRoom(area, current, now);
             area = current;
             if (!crossing && !approachLocked && !ridingLift) departure = null;
@@ -552,7 +647,7 @@ internal sealed partial class Agent
         if (crossing || (ridingLift || approachLocked) && passage?.Lift != null)
         {
             if (ridingLift) ObserveCabin(now);
-            else if (evacuating || passage?.Lift != null) Observe(now);
+            else if (evacuating || passage?.Lift != null || now < threatenUntil) Observe(now);
             UpdateRoute(now);
             return;
         }
@@ -576,6 +671,7 @@ internal sealed partial class Agent
         if (!Player.IsDisarmed) boundTo = null;
         RefreshCards();
         Observe(now);
+        if (!emergency && Player.IsSCP && RespondToComputer(now)) { UpdateRoute(now); return; }
         if (TryLandingChoice(now)) return;
         if (mode == "plain" && !emergency) TuneRadio(now);
         if (canEvacuate && (warhead || AlphaWarheadController.Detonated) && onSurface &&
@@ -592,15 +688,30 @@ internal sealed partial class Agent
             UpdateRoute(now);
             return;
         }
+        if (shelterDoor != null && TakeShelter(now)) { UpdateRoute(now); return; }
         if (Cries.Fleeing(now) && !Player.IsDisarmed && (Cries.Careful || visibleEnemy == null))
         {
             Flee(cryOrigin, now);
             UpdateRoute(now);
             return;
         }
-        if (Cries.Response == CryResponse.Alert && now < alertUntil && !Player.IsDisarmed &&
+        if ((Cries.Response == CryResponse.Alert && now < alertUntil || now < readyUntil && visibleEnemy == null) && !Player.IsDisarmed &&
             Player.CurrentItem == null && FindGun() is { } gun) Equip(gun, now);
         if (TryCardRevenge(now) || TryReprisal(now)) { UpdateRoute(now); return; }
+        if (hitReaction.Active(now) && hitReaction.Retreat && visibleEnemy == null && !Player.IsDisarmed &&
+            mode is "plain" or "blackout" && !approachLocked && !grenadePrimed)
+        {
+            Flee(Player.Position + hitDirection * 5f, now);
+            UpdateRoute(now);
+            return;
+        }
+        if (now < noiseRetreatUntil && visibleEnemy == null && !Player.IsDisarmed && !ridingLift &&
+            mode is "plain" or "blackout" && !approachLocked && !grenadePrimed && !crossing)
+        {
+            Flee(noiseThreat, now, retreatFrom == Footfall.Statue ? shotBearing : null);
+            UpdateRoute(now);
+            return;
+        }
         if (ThinkRoundActions(now, mode)) { UpdateRoute(now); return; }
         if (mode == "hideandseek") ThinkHide(now);
         else if (mode == "paravoz") ThinkTrain(now);
@@ -785,7 +896,7 @@ internal sealed partial class Agent
     {
         if (Player.IsSCP)
         {
-            if (!PlanScpAbility(now) && (TrackingPrey(now) || !TryGenerator(now) && !CheckReinforcementGate(now)))
+            if (!PlanScpAbility(now) && (TrackingPrey(now) || InvestigatingActivity(now) || !TryGenerator(now) && !CheckReinforcementGate(now)))
                 Pursue(now, swift: false);
             return;
         }
@@ -825,6 +936,9 @@ internal sealed partial class Agent
             return;
         }
         if (TryHeal(now)) return;
+        if (workingGenerator != null && now < workUntil && TryGenerator(now)) return;
+        if (TryStayWithFriend(now)) return;
+        if (area.CheckpointArmory != null && TryCheckpointRoom(now)) return;
         if (ContinueWeaponSearch(now)) return;
         if (RoundParticipants.BlackoutActive) UseFlashlight(now);
         if (TryLeaveDeploymentGate(now)) return;
@@ -1080,6 +1194,8 @@ internal sealed partial class Agent
             if (!KnowsEntrance(edge) || Passable(edge) >= 70) continue;
             float score = Vector3.Distance(edge.Across(2), threat);
             if (KnowsPassage(edge) && edge.Lift == null) score += Vector3.Distance(edge.To.Center, threat) * .35f;
+            if (now < pursuerUntil && !pursuerPhases && KnowsPassage(edge) && edge.To.Room.Shape == RoomShape.Endroom &&
+                edge.Door != null && !DoorIsBroken(edge.Door)) score += profile.Range(0, 6f) * profile.SelfPreservation;
             if (KnowsPassage(edge) && visited.TryGetValue(edge.To, out float at) && now - at < 2f) score -= 4;
             if (score + profile.Range(-1, 1) > bestScore) { best = edge; bestScore = score; }
         }

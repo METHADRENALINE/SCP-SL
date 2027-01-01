@@ -5,6 +5,13 @@ internal static class AgentFacilityDecision
     internal static byte GeneratorControl(bool open, bool defend) =>
         !open ? (byte)0 : defend ? (byte)2 : (byte)1;
 
+    internal static float CheckpointInterest(bool guard, bool needsGun, bool full, float curiosity) =>
+        System.Math.Min(.89f, (guard ? .45f : .11f) + .29f * curiosity + (needsGun ? .19f : 0f)) *
+            (full ? .64f : 1f);
+
+    internal static float ShelterChance(float caution, float courage, bool armed, bool canPhase) =>
+        canPhase ? 0f : (.17f + .38f * caution + .18f * (1f - courage)) * (armed ? .65f : 1f);
+
     internal static bool TimeToEnter(float distance, float closingIn, float processingIn, float reaction) =>
         closingIn > distance / 3.5f + reaction + .7f && processingIn > closingIn + .5f;
 
