@@ -204,7 +204,11 @@ internal sealed class SiteMapController : IDisposable
     {
         if (ev.OldItem?.Serial == ev.NewItem?.Serial) return;
         if (ev.NewItem is not { } item || !IsMap(item.Type, item.Serial)) Hide(ev.Player);
-        else RefreshViewer(ev.Player);
+        else
+        {
+            item.Base.TierFlags = ItemTierFlags.Common;
+            RefreshViewer(ev.Player);
+        }
     }
 
     private void Left(PlayerLeftEventArgs ev)

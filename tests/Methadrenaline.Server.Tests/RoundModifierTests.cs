@@ -6,6 +6,10 @@ namespace Methadrenaline.Server.Tests;
 public sealed class RoundModifierTests
 {
     [Fact]
+    public void ShelleyCarriersUseSixtyPercentOfNormalHeight()
+        => Assert.Equal(.6f, RoundModifierPolicy.Scale);
+
+    [Fact]
     public void OnlyBaseGameAndBlackoutRollOncePerRound()
     {
         Assert.Equal(new[] { CommunityRoundMode.Plain, CommunityRoundMode.Blackout },

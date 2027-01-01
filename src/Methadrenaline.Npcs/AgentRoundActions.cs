@@ -92,7 +92,7 @@ internal sealed partial class Agent
     private void ListenForCarrier(float now)
     {
         nextMusicCue = now + profile.Range(.8f, 1.6f);
-        const float range = ParavozPresentationPolicy.MusicRange;
+        float range = AudibleRange(ParavozPresentationPolicy.MusicRange);
         float nearest = range * range;
         Vector3? cue = null;
         foreach (var other in Service.Scene)

@@ -48,6 +48,8 @@ internal sealed partial class Agent
 
     internal void ResetRoundKnowledge()
     {
+        ResetDogKnowledge();
+        System.Array.Clear(footsteps, 0, footsteps.Length);
         visited.Clear();
         travelled.Clear();
         learnedZones.Clear();
@@ -110,11 +112,23 @@ internal sealed partial class Agent
             ClearLine(eye.position, point);
     }
 
+    private static bool InView(Vector3 delta, Vector3 forward, float range) =>
+        range > 0 && delta.sqrMagnitude <= range * range && Vector3.Dot(delta.normalized, forward) >= .41f;
+
+    internal void InspectScpBody(RoleTypeId role, Vector3 point, double createdAt)
+    {
+        if (role == RoleTypeId.Scp096 ? !Cries.CanLearnFromBody(createdAt) : DogTerminated || createdAt <= lastDogSighting)
+            return;
+        if (Player.IsDestroyed || !Player.IsAlive || !Player.IsHuman) return;
+        var eye = Player.Camera;
+        if (InView(point - eye.position, eye.forward, SightRange()) && SightLine(eye.position, point))
+            SawScpDeath(role, point, true);
+    }
+
     private bool CanNotice(Player other, Vector3 eye, Vector3 forward, float range)
     {
         Vector3 delta = AimPoint(other) - eye;
-        if (delta.sqrMagnitude > range * range || Vector3.Dot(delta.normalized, forward) < .41f ||
-            Submerged(other) || other.GetEffect<Invisible>()?.IsEnabled == true || !ClearLine(eye, eye + delta)) return false;
+        if (!InView(delta, forward, range) || Submerged(other) || other.GetEffect<Invisible>()?.IsEnabled == true || !SightLine(eye, eye + delta)) return false;
         return Player.RoleBase is not FpcStandardRoleBase viewer || viewer.VisibilityController == null ||
             viewer.VisibilityController.ValidateVisibility(other.ReferenceHub);
     }

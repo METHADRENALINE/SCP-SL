@@ -6,18 +6,20 @@ internal enum CryResponse { None, Alert, Panic, AvoidFace }
 
 internal sealed class CryMemory
 {
-    internal const float Radius = 65f;
+    internal const float Radius = 30f;
     private readonly Random random;
     private readonly float intelligence, instinct, boldness;
     private float experience, quietAt, fleeUntil, reassessAt, nearUntil;
     private bool confirmed, lookingDown;
     private int reportedScps = -1;
     private bool identified;
+    private double lastLiveSighting = double.NegativeInfinity;
     private float attackAt, nextBearing;
 
     internal CryResponse Response { get; private set; }
     internal bool Remembered { get; private set; }
     internal bool Hunting { get; private set; }
+    internal bool Terminated { get; private set; }
     internal float PitchLimit { get; private set; }
     internal bool Careful => Response == CryResponse.AvoidFace || Response == CryResponse.None && lookingDown;
     internal bool Nearby(float now) => now < nearUntil;
@@ -62,13 +64,24 @@ internal sealed class CryMemory
 
     internal void HeardTermination(bool shy)
     {
-        if (shy) identified = false;
         if (reportedScps > 0) reportedScps--;
-        if (shy || reportedScps != 1) StandDown();
+        if (shy) ConfirmDeath();
+        else if (reportedScps != 1) StandDown();
     }
 
-    internal void SawShy()
+    internal bool CanLearnFromBody(double createdAt) => !Terminated && createdAt > lastLiveSighting;
+
+    internal void ConfirmDeath()
     {
+        StandDown();
+        Terminated = true;
+        ClearCaution();
+    }
+
+    internal void SawShy(double observedAt)
+    {
+        lastLiveSighting = observedAt;
+        Terminated = false;
         identified = true;
         Confirm();
     }
@@ -105,9 +118,9 @@ internal sealed class CryMemory
         confirmed = false;
     }
 
-    internal bool Hear(float now, float distance)
+    internal bool Hear(float now, float distance, float range = Radius)
     {
-        if (distance > Radius) return false;
+        if (Terminated || range <= 0f || distance > range) return false;
         if (Hunting)
         {
             if (now < nextBearing) return false;
@@ -122,7 +135,7 @@ internal sealed class CryMemory
         if (close) nearUntil = now + 3f;
         quietAt = now + 5f;
         if (!first && !approaching && !stillClose) return false;
-        float proximity = 1f - distance / Radius;
+        float proximity = 1f - distance / range;
         if (first)
         {
             float caution = .04f + .46f * instinct + .29f * intelligence + .13f * proximity +
@@ -145,9 +158,9 @@ internal sealed class CryMemory
 
     internal void Confirm() => confirmed = Response != CryResponse.None;
 
-    internal void WitnessKill()
+    internal void WitnessKill(double observedAt)
     {
-        SawShy();
+        SawShy(observedAt);
         experience = Math.Min(.38f, experience + .16f);
     }
 
@@ -180,15 +193,28 @@ internal sealed class CryMemory
     internal void ResetLife()
     {
         HeardCount(-1);
+        ClearResponse();
+    }
+
+    private void ClearResponse()
+    {
         Response = CryResponse.None;
-        quietAt = fleeUntil = reassessAt = nearUntil = 0;
+        quietAt = fleeUntil = reassessAt = nearUntil = nextBearing = PitchLimit = 0;
         confirmed = lookingDown = false;
+    }
+
+    private void ClearCaution()
+    {
+        ClearResponse();
+        experience = 0;
+        identified = Remembered = false;
     }
 
     internal void ResetRound()
     {
-        ResetLife();
-        experience = 0;
-        Remembered = false;
+        HeardCount(-1);
+        lastLiveSighting = double.NegativeInfinity;
+        Terminated = false;
+        ClearCaution();
     }
 }

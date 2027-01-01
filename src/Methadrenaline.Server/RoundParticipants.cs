@@ -14,6 +14,13 @@ public static class RoundParticipants
 {
     private static readonly HashSet<Player> Additional = new();
 
+    public static string LanguageCode(Player player) => Localizer.Current?.Language(player.ReferenceHub) switch
+    {
+        ServerLanguage.Russian => "ru",
+        ServerLanguage.Ukrainian => "uk",
+        _ => "en"
+    };
+
     public static bool Register(Player player) =>
         !player.IsDestroyed && player.IsNpc && !player.IsDummy && Additional.Add(player);
 
@@ -22,6 +29,8 @@ public static class RoundParticipants
     public static bool IsRegistered(Player player) => Additional.Contains(player);
 
     public static event Action<Player, Vector3>? HeardInHunt;
+    public static event Func<Player, float, float>? HuntHearingRange;
+    internal static float HuntRange(Player hunter, float range) => HuntHearingRange?.Invoke(hunter, range) ?? range;
     public static event Action<Player, float>? Sneezed;
 
     internal static void ReportSneeze(Player source, float radius) => Sneezed?.Invoke(source, radius);

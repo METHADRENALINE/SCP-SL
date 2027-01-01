@@ -232,7 +232,7 @@ internal sealed partial class Agent
     private bool TryShyAmbush(Scp096Role shy, float now, bool targeted)
     {
         bool opened = silentDoor != null && (silentDoor.TargetState || DoorIsBroken(silentDoor));
-        if (targeted || opened || visibleEnemy != null || shy.StateController.RageState != Scp096RageState.Docile ||
+        if (targeted || opened || visibleEnemy != null || InvestigatingActivity(now) || shy.StateController.RageState != Scp096RageState.Docile ||
             evacuating || ridingLift || crossing || approachLocked || WarheadWarning || now < threatenUntil)
         {
             if (silentSpot.HasValue) LeaveSilentWatch(now, targeted || opened || visibleEnemy != null);
@@ -387,19 +387,20 @@ internal sealed partial class Agent
         nextAbility = now + .45f;
     }
 
+    private bool ScpActionInProgress => Player.RoleBase switch
+    {
+        Scp049Role doctor => doctor.SubroutineModule.TryGetSubroutine<Scp049ResurrectAbility>(out var revive) && revive.IsInProgress,
+        ZombieRole zombie => zombie.SubroutineModule.TryGetSubroutine<ZombieConsumeAbility>(out var consume) && consume.IsInProgress,
+        Scp3114Role skeleton => skeleton.SubroutineModule.TryGetSubroutine<Scp3114Disguise>(out var disguise) && disguise.IsInProgress ||
+                                skeleton.SubroutineModule.TryGetSubroutine<Scp3114Strangle>(out var grip) && grip.SyncTarget.HasValue,
+        _ => false
+    };
+
     private bool PlanScpAbility(float now)
     {
         if (RoundParticipants.IsCarrier(Player)) return false;
         if (Player.RoleBase is Scp096Role shy) return PlanShy(shy, now);
-        bool busy = Player.RoleBase switch
-        {
-            Scp049Role doctor => doctor.SubroutineModule.TryGetSubroutine<Scp049ResurrectAbility>(out var revive) && revive.IsInProgress,
-            ZombieRole zombie => zombie.SubroutineModule.TryGetSubroutine<ZombieConsumeAbility>(out var consume) && consume.IsInProgress,
-            Scp3114Role skeleton => skeleton.SubroutineModule.TryGetSubroutine<Scp3114Disguise>(out var disguise) && disguise.IsInProgress ||
-                                    skeleton.SubroutineModule.TryGetSubroutine<Scp3114Strangle>(out var grip) && grip.SyncTarget.HasValue,
-            _ => false
-        };
-        if (busy)
+        if (ScpActionInProgress)
         {
             Set(Intent.Support, null, quiet: true);
             return true;
@@ -689,6 +690,7 @@ internal sealed partial class Agent
         float limit = StatueAim.BlinkLimit(Scp173TeleportAbility.BlinkDistance, breakneck);
         nextAbility = now + .2f;
         if (!movement.TryGetTeleportPos(limit, out var landing, out var used)) return false;
+        if (area != null && InOpenShaft(area, landing)) return false;
         var origin = Player.Position;
         var step = Flat(landing - origin);
         if (onRoute)

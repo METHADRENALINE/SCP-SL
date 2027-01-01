@@ -28,6 +28,9 @@ internal sealed partial class Agent
     private Vector3 preyDirection, preyCue;
     private float lastPreyCue, quarryWeight, chaseDuration;
     private bool searchedAhead;
+    private float activityUntil, cryMemoryUntil;
+    private double lastDogSighting = double.NegativeInfinity;
+    internal bool DogTerminated { get; private set; }
     private bool knowsCountdown, knowsDecontamination;
     private float nextDisplay, nextRadio, nextVoice, listeningUntil;
     private bool UsesRadio => Player.IsHuman && !RoundParticipants.BlackoutActive &&
@@ -46,7 +49,58 @@ internal sealed partial class Agent
         quarryWeight = 0;
         relief = null;
         nextRadio = nextVoice = listeningUntil = 0;
+        activityUntil = cryMemoryUntil = 0;
         knowsCountdown = knowsDecontamination = false;
+    }
+
+    internal void ResetDogKnowledge()
+    {
+        lastDogSighting = double.NegativeInfinity;
+        DogTerminated = false;
+    }
+
+    private void SawLiveDog()
+    {
+        lastDogSighting = Mirror.NetworkTime.time;
+        DogTerminated = false;
+    }
+
+    private void ConfirmDogDeath()
+    {
+        DogTerminated = true;
+        if (!Player.IsAlive || !Player.IsHuman) return;
+        StopAvoidingDog();
+        NextDecision = Time.realtimeSinceStartup;
+    }
+
+    internal void HeardTermination(RoleTypeId role)
+    {
+        Cries.HeardTermination(role == RoleTypeId.Scp096);
+        if (role == RoleTypeId.Scp096) StopAvoidingShy();
+        else if (role == RoleTypeId.Scp939) ConfirmDogDeath();
+    }
+
+    internal void SawScpDeath(RoleTypeId role, Vector3 point, bool body)
+    {
+        if (role == RoleTypeId.Scp096)
+        {
+            Cries.ConfirmDeath();
+            StopAvoidingShy();
+        }
+        else if (role == RoleTypeId.Scp939) ConfirmDogDeath();
+        else return;
+        Journal?.Emit(role == RoleTypeId.Scp096 ? "npc.096_death" : "npc.939_death",
+            new { evidence = body ? "body" : "death" }, point);
+    }
+
+    private void StopAvoidingShy()
+    {
+        lastCry = lastShy = float.NegativeInfinity;
+        lowWindup = false;
+        if (microCue == "cry") microReadyUntil = 0;
+        if (shotBearing == cryOrigin) alertUntil = 0;
+        if (forgetAt == cryMemoryUntil) forgetAt = 0;
+        NextDecision = Time.realtimeSinceStartup;
     }
 
     private static Radio? Receiver(Player user)
@@ -74,11 +128,13 @@ internal sealed partial class Agent
     internal void HeardVoice(ReferenceHub speaker, VoiceChatChannel channel, float now)
     {
         if (now < nextVoice || visibleEnemy != null || !Player.IsAlive || speaker == Player.ReferenceHub) return;
-        nextVoice = now + .45f;
         if (LabApi.Features.Wrappers.Player.Get(speaker) is not { IsAlive: true } source) return;
         if (channel == VoiceChatChannel.Proximity)
         {
-            if ((source.Position - Player.Position).sqrMagnitude <= 100f) Hear(source, source.Position, cue: "voice");
+            float voiceRange = AudibleRange(10f);
+            if ((source.Position - Player.Position).sqrMagnitude > voiceRange * voiceRange) return;
+            nextVoice = now + .45f;
+            Hear(source, source.Position, 10f, "voice");
             return;
         }
         if (!UsesRadio || Receiver(Player) is not { IsUsable: true } receiver ||
@@ -86,7 +142,8 @@ internal sealed partial class Agent
         int range = Mathf.Max((int)receiver.RangeLevel, (int)transmitter.RangeLevel);
         if (range < 0 || range >= receiver.Base.Ranges.Length ||
             !receiver.Base.Ranges[range].CheckRange(Player.Position, source.Position, out _)) return;
-        listeningUntil = now + profile.Range(1.4f, 3.2f);
+        nextVoice = now + .45f;
+        listeningUntil = now + profile.Range(1.4f, 3.2f) * (1f + profile.Hearing * .12f);
         Journal?.Emit("npc.sound", new { cue = "radio", range, duration = listeningUntil - now });
         NextDecision = Mathf.Min(NextDecision, now + profile.Reaction);
     }
@@ -266,7 +323,7 @@ internal sealed partial class Agent
         NextDecision = Time.realtimeSinceStartup;
     }
 
-    private void FollowPreySound(Vector3 point, string cue, float now)
+    private void FollowPreySound(Vector3 point, string cue, float now, bool human = false)
     {
         nextHear = now + profile.Range(.18f, .34f);
         if (Mathf.Abs(point.y - preyCue.y) > 3.5f) return;
@@ -280,6 +337,7 @@ internal sealed partial class Agent
         lastPreyCue = now;
         searchedAhead = false;
         stepMemory = false;
+        if (human) HearBeyondDoor(bearing, now);
         NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * .45f);
         Journal?.Emit("npc.sound", new { cue, remembered = true, pursuit = true, duration = forgetAt - now }, bearing);
     }
@@ -320,11 +378,15 @@ internal sealed partial class Agent
         return true;
     }
 
+    private bool InvestigatingActivity(float now) =>
+        stepMemory && now < activityUntil && now < forgetAt && Player.IsSCP && !evacuating;
+
     private bool Investigate(float now, bool run)
     {
         if (now >= forgetAt || area == null) return false;
         Vector3 offset = memory - Player.Position;
         bool tracking = TrackingPrey(now);
+        run |= InvestigatingActivity(now) && profile.Boldness + profile.Curiosity > .95f;
         if (stepMemory)
             listenAgainAt = Mathf.Max(listenAgainAt, now + 3.5f - 2f * profile.Curiosity);
         if (!tracking && RepeatingEntrance(now, offset))
@@ -393,6 +455,8 @@ internal sealed partial class Agent
 
     private bool DistractingSteps(Vector3 offset, float now)
     {
+        if (InvestigatingActivity(now) && Mathf.Abs(offset.y) < 3.5f && !approachLocked &&
+            travel?.Lift == null && area?.Room.Name != RoomName.LczAirlock) return false;
         if (checkpointDestination.HasValue || area?.Room.Name == RoomName.LczAirlock) return true;
         if (travel != null && travel.From == area && now < travelUntil && (travel.Lift != null || approachLocked ||
             (travel.Entrance - Player.Position).sqrMagnitude < 12.25f)) return true;

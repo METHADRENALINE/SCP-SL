@@ -211,6 +211,7 @@ internal static class ActorFrameMove
             move.x = horizontal.x;
             move.z = horizontal.z;
         }
+        else agent.GuardShaftStep(module.Position, ref move);
         __result = move;
         return false;
     }

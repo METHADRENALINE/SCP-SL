@@ -16,6 +16,27 @@ public sealed class AgentFacilityDecisionTests
     }
 
     [Fact]
+    public void GuardsPreferCheckingTheArmoryWithoutMakingTheDetourMandatory()
+    {
+        float guard = AgentFacilityDecision.CheckpointInterest(true, false, false, .6f);
+        float other = AgentFacilityDecision.CheckpointInterest(false, false, false, .6f);
+        Assert.True(guard > other);
+        Assert.True(guard < AgentFacilityDecision.CheckpointInterest(true, true, false, .6f));
+        Assert.True(guard > AgentFacilityDecision.CheckpointInterest(true, false, true, .6f));
+        Assert.InRange(AgentFacilityDecision.CheckpointInterest(true, true, false, 1f), .7f, .95f);
+    }
+
+    [Fact]
+    public void HidingBehindDoorsDependsOnThePursuerAndEquipment()
+    {
+        float cautious = AgentFacilityDecision.ShelterChance(1f, 0f, false, false);
+        Assert.InRange(cautious, .5f, .9f);
+        Assert.True(cautious > AgentFacilityDecision.ShelterChance(1f, 0f, true, false));
+        Assert.True(cautious > AgentFacilityDecision.ShelterChance(.1f, 1f, false, false));
+        Assert.Equal(0f, AgentFacilityDecision.ShelterChance(1f, 0f, false, true));
+    }
+
+    [Fact]
     public void NoRevengeForAnUnseenDropOrAnUnseenPickup()
     {
         const int witnesses = 1 << 2 | 1 << 7;

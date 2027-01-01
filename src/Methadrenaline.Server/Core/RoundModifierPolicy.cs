@@ -7,7 +7,7 @@ internal static class RoundModifierPolicy
 {
     internal const int MinimumPlayers = 7;
     internal const float VoiceRatio = 1.5f;
-    internal const float Scale = .4f;
+    internal const float Scale = .6f;
     internal const float Radius = 50f;
 
     internal static bool Enabled(CommunityRoundMode? mode) =>

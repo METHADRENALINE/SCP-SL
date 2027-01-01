@@ -12,6 +12,7 @@ internal sealed class MotionProfile
 {
     private static readonly (float[][] Counts, float[][] Turn) Calibration = Load();
     private readonly System.Random random;
+    internal readonly float Hearing, Recognition;
     private Gait gait = Gait.Walk;
     private float resampleAt;
     internal readonly float Boldness, Curiosity, Reaction, AimError, Bias, Intelligence, SelfPreservation;
@@ -29,6 +30,8 @@ internal sealed class MotionProfile
         Bias = random.Next(2) == 0 ? 1f : -1f;
         Intelligence = Range(0, 1);
         SelfPreservation = Range(0, 1);
+        Hearing = Range(-1f, 1f);
+        Recognition = .27f + .43f * Intelligence + .11f * Curiosity + Range(0f, .12f);
     }
 
     internal Gait Sample(float now, bool combat, bool urgent, bool cautious)

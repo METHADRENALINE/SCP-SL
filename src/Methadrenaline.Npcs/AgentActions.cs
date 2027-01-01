@@ -696,6 +696,8 @@ internal sealed partial class Agent
                         gun == null || lowAmmo, passing)
                     : AgentEquipmentRules.CabinetInterest(profile.Curiosity, profile.Boldness, armament,
                         gun == null && (seeksWeapon || Soldier), lowAmmo, Player.IsInventoryFull, passing);
+                if (armoryPlan == ArmoryPlan.Shelves && area?.CheckpointArmory != null)
+                    chance = Mathf.Max(chance, Player.Role == RoleTypeId.FacilityGuard ? .92f : .78f);
                 if (checkingLocker == storage.Locker) chance = Mathf.Max(chance, .96f);
                 bool inspect = random.NextDouble() < chance;
                 Journal?.Emit("npc.cabinet", new { cabinet = storage.Locker.Base.netId, slot = storage.Id,
@@ -815,7 +817,13 @@ internal sealed partial class Agent
         float range = Vector3.Distance(point, Player.Camera.position);
         float aligned = Vector3.Dot(Player.Camera.forward, aim.normalized);
         if (aligned < .972f || ObservedStatue && !StatueAim.LinedUp(aligned, aim.sqrMagnitude) ||
-            !CanSeeTarget(target) || !ClearLine(Player.Camera.position, point)) return;
+            !CanSeeTarget(target)) return;
+        if (!ClearLine(Player.Camera.position, point))
+        {
+            if (Player.IsHuman && area?.CheckpointWindow is { IsBroken: false } && aligned > .997f &&
+                SightLine(Player.Camera.position, point)) FireGun(now, range, null);
+            return;
+        }
 
         if (RoundParticipants.IsHunter(Player))
         {
@@ -1032,6 +1040,8 @@ internal sealed partial class Agent
             !sync.TryGetCurrentCamera(out var eye) || !eye || !eye.CameraAnchor ||
             role.SubroutineModule.TryGetSubroutine<Scp079LostSignalHandler>(out var signal) && signal.Lost) return;
 
+        float now = Time.realtimeSinceStartup;
+        if (AnswerDoorRequest(role, sync, eye, now)) return;
         var room = Service.Map.At(eye.CameraPosition);
         if (room == null) return;
         ConfigureScanner(role, room.Room.Zone);
@@ -1046,6 +1056,7 @@ internal sealed partial class Agent
         Scp079Camera? destination = null;
         float priority = float.NegativeInfinity;
         bool supporting = false;
+        bool allyInZone = false;
         int contacts = 0;
         Player? hostile = null;
         float nearest = float.PositiveInfinity;
@@ -1054,9 +1065,16 @@ internal sealed partial class Agent
             if (other == Player || other.IsDestroyed || !other.IsAlive || other.Role == RoleTypeId.Scp079) continue;
             if (other.IsSCP)
             {
-                if (Submerged(other) || other.Room?.Base is not { } marker ||
-                    !Scp079Camera.TryGetMainCamera(marker, out var camera)) continue;
+                if (Submerged(other) || other.Room?.Base is not { } marker) continue;
+                if (marker.Zone == room.Room.Zone) allyInZone = true;
                 if (marker == room.Room) supporting = true;
+                if (!Scp079Camera.TryGetMainCamera(marker, out var camera)) continue;
+                if (now < watchAllyUntil && other == watchedAlly)
+                {
+                    destination = camera;
+                    priority = float.PositiveInfinity;
+                    continue;
+                }
                 float score = profile.Range(0, 1) - .025f * sync.GetSwitchCost(camera);
                 if (score > priority) (destination, priority) = (camera, score);
                 continue;
@@ -1068,33 +1086,31 @@ internal sealed partial class Agent
         }
         if (hostile == null)
         {
-            if (destination == null || destination == eye || random.NextDouble() < profile.Curiosity * .24f)
+            if (!float.IsPositiveInfinity(priority) &&
+                (destination == null || destination == eye || random.NextDouble() < profile.Curiosity * .24f))
             {
                 int count = 0;
                 foreach (var edge in room.Exits)
                     if (Scp079Camera.TryGetMainCamera(edge.To.Room, out var other) && other != eye &&
                         random.Next(++count) == 0) destination = other;
             }
-            if (destination != null && destination != eye)
-            {
-                Command(sync.ServerProcessCmd, w =>
-                {
-                    w.WriteByte(0);
-                    w.WriteUShort(destination.SyncId);
-                });
-                Journal?.Emit("npc.camera", new { success = sync.CurrentCamera == destination }, destination.CameraPosition);
-                if (sync.CurrentCamera == destination) Service.RecordAbility();
-            }
+            if (destination != null && destination != eye) SwitchCamera(sync, destination);
             return;
         }
 
-        if (role.SubroutineModule.TryGetSubroutine<Scp079PingAbility>(out var ping) && ping.IsReady && !supporting)
+        if (now >= nextComputerPing && allyInZone &&
+            (!supporting || room.Exits.Any(e => e.Lift == null && e.Door != null && !e.Door.TargetState && !DoorIsBroken(e.Door)) ||
+                room.InternalDoors.Exists(d => d && !d.TargetState && !DoorIsBroken(d))) &&
+            role.SubroutineModule.TryGetSubroutine<Scp079PingAbility>(out var ping) && ping.IsReady)
+        {
+            nextComputerPing = now + profile.Range(4f, 7f);
             UseAbility(ping, w =>
             {
                 w.WriteByte((byte)Scp079PingType.Human);
                 w.WriteRelativePosition(new RelativePosition(hostile.Position));
                 w.WriteVector3(Vector3.up);
             });
+        }
         if (hostile.Room?.Base != room.Room) return;
         if (!RoundParticipants.BlackoutActive &&
             role.SubroutineModule.TryGetSubroutine<Scp079TeslaAbility>(out var tesla) && tesla.IsReady &&
@@ -1107,7 +1123,7 @@ internal sealed partial class Agent
             UseAbility(tesla);
             return;
         }
-        if (supporting && role.SubroutineModule.TryGetSubroutine<Scp079LockdownRoomAbility>(out var lockdown) &&
+        if (supporting && now >= keepOpenUntil && role.SubroutineModule.TryGetSubroutine<Scp079LockdownRoomAbility>(out var lockdown) &&
             lockdown.IsReady && hostile.RoleBase is IFpcRole fpc &&
             fpc.FpcModule.CurrentMovementState == PlayerMovementState.Sprinting)
         {
@@ -1131,7 +1147,10 @@ internal sealed partial class Agent
         foreach (var edge in room.Exits)
         {
             if (edge.Door is not { } door || edge.Lift != null || DoorIsBroken(door) ||
-                (hostile.Position - edge.Entrance).sqrMagnitude > 64 || !WithCamera(edge.Entrance + Vector3.up)) continue;
+                (hostile.Position - edge.Entrance).sqrMagnitude > 64 || !WithCamera(edge.Entrance + Vector3.up) ||
+                now < keepOpenUntil && door == assistedDoor ||
+                Service.Scene.Any(p => p != Player && !p.IsDestroyed && p.IsAlive && p.IsSCP &&
+                    (p.Position - edge.Entrance).sqrMagnitude < 25f)) continue;
             if (door.TargetState)
             {
                 UseAbility(doors, w => w.WriteUInt(door.netId));

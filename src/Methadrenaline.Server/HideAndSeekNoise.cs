@@ -126,9 +126,12 @@ internal sealed partial class HideAndSeekRound
         foreach (var entry in hunters)
         {
             var hunter = entry.Key;
-            if (!IsActiveHunter(hunter) || (hunter.Camera.position - position).sqrMagnitude > range * range) continue;
+            if (!IsActiveHunter(hunter)) continue;
+            bool npc = RoundParticipants.IsRegistered(hunter);
+            float audible = npc ? RoundParticipants.HuntRange(hunter, range) : range;
+            if ((hunter.Camera.position - position).sqrMagnitude > audible * audible) continue;
             if (viewers.Contains(hunter)) entry.Value.Echoes.Add(position, now);
-            if (RoundParticipants.IsRegistered(hunter)) RoundParticipants.ReportHuntSound(hunter, position);
+            if (npc) RoundParticipants.ReportHuntSound(hunter, position);
         }
     }
 }

@@ -10,7 +10,8 @@ internal sealed partial class Agent
     {
         lastPocketExit = null;
         generatorAttempts = default;
-        coverGenerator = null;
+        workingGenerator = coverGenerator = null;
+        workUntil = 0;
         lastCaptor = lastPrisoner = null;
         lastWeaponCarrier = null;
         forgetWeaponAt = lookBackAt = lookBackUntil = 0;

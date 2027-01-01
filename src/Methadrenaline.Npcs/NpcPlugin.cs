@@ -9,6 +9,7 @@ using HarmonyLib;
 using Interactables.Interobjects;
 using Interactables.Interobjects.DoorUtils;
 using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Arguments.Scp049Events;
 using LabApi.Events.Arguments.Scp939Events;
 using LabApi.Events.Arguments.ServerEvents;
 using LabApi.Events.Handlers;
@@ -23,6 +24,7 @@ using PlayerRoles.FirstPersonControl.Thirdperson;
 using PlayerRoles.PlayableScps.Scp096;
 using PlayerRoles.PlayableScps.Scp939;
 using PlayerRoles.PlayableScps.Scp939.Mimicry;
+using PlayerStatsSystem;
 using Scp914;
 using UnityEngine;
 using VoiceChat;
@@ -114,7 +116,7 @@ public sealed class NpcCommand : ICommand
     }
 }
 
-internal sealed class NpcService : IDisposable, IPracticeNpcProvider
+internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
 {
     internal const int MaximumCount = 128;
     private const float WorkBudgetMs = 2.5f;
@@ -205,7 +207,9 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         PlayerEvents.ChangedRole += RoleChanged;
         PlayerEvents.ChangedItem += ItemChanged;
         PlayerEvents.Left += Left;
-        PlayerEvents.Hurt += Hurt;
+        PlayerStats.OnAnyPlayerDamaged += Hurt;
+        PlayerStats.OnAnyPlayerDied += ScpDied;
+        Scp049Events.Attacked += DoctorHit;
         PlayerEvents.Death += Death;
         PlayerEvents.PickedUpItem += PickedUpItem;
         Scp914Upgrader.OnUpgraded += Refinement.Upgraded;
@@ -217,6 +221,8 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         RoundParticipants.Sneezed += SneezeHeard;
         DoorEvents.OnDoorAction += DoorHeard;
         AnimatedCharacterModel.OnFootstepPlayed += FootstepHeard;
+        StartHearing();
+        Scp079Events.Pinged += ComputerPinged;
         StaticUnityMethods.OnFixedUpdate += Tick;
         VulpesPractice.Npcs = this;
     }
@@ -325,10 +331,22 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         if (!Round.IsRoundInProgress) return;
         if (Scp914Controller.Singleton is { } refiner) Refinement.Tick(refiner, now);
         if (scanning)
+        {
+            foreach (var ragdoll in Ragdoll.List)
+            {
+                if (ragdoll.IsDestroyed || ragdoll.Role is not (RoleTypeId.Scp096 or RoleTypeId.Scp939) ||
+                    !ragdoll.Base.CenterPoint) continue;
+                var point = ragdoll.Base.CenterPoint.position;
+                var role = ragdoll.Role;
+                double createdAt = ragdoll.Base.Info.CreationTime;
+                foreach (var agent in order) agent.InspectScpBody(role, point, createdAt);
+            }
             foreach (var player in scene)
                 if (player.RoleBase is Scp096Role shy && shy.StateController.RageState == Scp096RageState.Docile &&
                     shy.StateController.AbilityState != Scp096AbilityState.TryingNotToCry)
                     CryAt(player.Position, now);
+                else if (player.Role == RoleTypeId.Scp173) HearStatue(player);
+        }
 
         if (now >= nextTerritory)
         {
@@ -542,16 +560,36 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         if (order.Count == 0 || !Round.IsRoundInProgress || ev.Player.RoleBase is not Scp939Role dog ||
             !dog.SubroutineModule.TryGetSubroutine<EnvironmentalMimicry>(out var mimic) ||
             mimic.Sequences is not { Length: > 0 } sequences ||
-            sequences[ev.PlayedSequence % sequences.Length]?.name != "Impersonation 096") return;
+            sequences[ev.PlayedSequence % sequences.Length] is not { } sequence) return;
         var point = dog.SubroutineModule.TryGetSubroutine<MimicPointController>(out var origin) && origin.Active
             ? origin.MimicPointTransform.position : ev.Player.Position;
-        CryAt(point, Time.realtimeSinceStartup);
+        if (sequence.name == "Impersonation 096") CryAt(point, Time.realtimeSinceStartup);
+        else Hear(null, point, 18f, "mimic");
     }
 
     private void RageEnded(ReferenceHub scp, ReferenceHub target)
     {
         if (target != null && Find(target) is { } actor && actor.Player.IsHuman && actor.Player.Health > 0)
             actor.Cries.SurvivedRage();
+    }
+
+    private void ScpDied(ReferenceHub hub, DamageHandlerBase handler)
+    {
+        if (order.Count == 0 || !Round.IsRoundInProgress ||
+            Player.Get(hub) is not { Role: RoleTypeId.Scp096 or RoleTypeId.Scp939 } victim) return;
+        foreach (var agent in order)
+        {
+            var witness = agent.Player;
+            if (witness.IsDestroyed || !witness.IsAlive || !witness.IsHuman) continue;
+            try
+            {
+                if (agent.CanSeeTarget(victim)) agent.SawScpDeath(victim.Role, victim.Position, false);
+            }
+            catch (Exception error)
+            {
+                if (DecisionErrors++ < 4) Logger.Warn($"NPC death observation failed: {error}");
+            }
+        }
     }
 
     private void Death(PlayerDeathEventArgs ev)
@@ -562,6 +600,12 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         foreach (var agent in order)
             if (agent.Player != ev.Player && agent.Player.IsHuman && agent.Player.IsAlive && agent.Player.Team == team)
                 agent.WitnessKill(ev.OldPosition, attacker);
+    }
+
+    private void ComputerPinged(LabApi.Events.Arguments.Scp079Events.Scp079PingedEventArgs ev)
+    {
+        bool human = Find(ev.Player.ReferenceHub) == null;
+        foreach (var agent in order) agent.ReceivePing(ev, human);
     }
 
     private void HeardScpCount(CassieWaveAnnouncement announcement)
@@ -575,13 +619,13 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
 
     private void HeardTermination(CassieScpTerminationAnnouncement announcement)
     {
-        if (!Round.IsRoundInProgress || RoundParticipants.BlackoutActive) return;
+        if (!Round.IsRoundInProgress || RoundParticipants.BlackoutActive || RoundParticipants.Mode == "blackout") return;
         foreach (var victim in announcement.Victims)
         {
             if (victim.Role == RoleTypeId.Scp0492 || victim.Role.GetTeam() != Team.SCPs) continue;
             foreach (var actor in order)
-                if (actor.Player.IsAlive && actor.Player.IsHuman)
-                    actor.Cries.HeardTermination(victim.Role == RoleTypeId.Scp096);
+                if (victim.Role is RoleTypeId.Scp096 or RoleTypeId.Scp939 || actor.Player.IsAlive && actor.Player.IsHuman)
+                    actor.HeardTermination(victim.Role);
         }
     }
 
@@ -600,21 +644,6 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
             Refinement.PickedUp(ev.Player, Find(ev.Player.ReferenceHub), card.Serial, Time.realtimeSinceStartup);
     }
 
-    private void Hear(Player? player, Vector3 position, float radius, bool gunshot = false, string cue = "step")
-    {
-        if (player == null || !Round.IsRoundInProgress || radius <= 0) return;
-        foreach (var agent in order)
-            if (agent.Player.IsAlive && (agent.Player.Position - position).sqrMagnitude < radius * radius)
-                agent.Hear(player, position, gunshot, cue);
-    }
-
-    private void FootstepHeard(AnimatedCharacterModel model, float range) =>
-        Hear(Player.Get(model.OwnerHub), model.transform.position, range);
-    private void DoorHeard(DoorVariant door, DoorAction action, ReferenceHub hub)
-    {
-        if (hub != null && action is DoorAction.Opened or DoorAction.Closed)
-            Hear(Player.Get(hub), door.transform.position, 16, cue: "door");
-    }
     private void ClearFireHistory(Player player)
     {
         bulletHits.Remove(player);
@@ -628,28 +657,50 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         agent.HeardVoice(message.Speaker, message.Channel, Time.realtimeSinceStartup);
     }
 
-    private void WeaponHeard(PlayerShotWeaponEventArgs ev)
-    {
-        var shooter = ev.Player;
-        Hear(shooter, shooter.Position, 35, gunshot: true);
-    }
     private void HuntNoise(Player player, Vector3 position) => Find(player.ReferenceHub)?.HearAt(position, "hunt");
     private void SneezeHeard(Player source, float radius) => Hear(source, source.Position, radius, cue: "sneeze");
-    private void Hurt(PlayerHurtEventArgs ev)
+
+    private void DoctorHit(Scp049AttackedEventArgs ev)
     {
-        if (ev.Attacker is not { } shooter) return;
-        var victim = Find(ev.Player.ReferenceHub);
-        victim?.UnderFire(shooter);
-        if (ev.DamageHandler is not PlayerStatsSystem.FirearmDamageHandler) return;
-        var actor = Find(shooter.ReferenceHub);
-        if (actor?.ReturningFire == true) return;
-        actor?.HitFriendly(ev.Player);
-        if (victim == null) return;
-        if (!bulletHits.TryGetValue(shooter, out var hits))
-            hits.Victims = new HashSet<Agent>();
-        if (hits.Frame != Time.frameCount) hits.Victims.Clear();
-        if (hits.Victims.Add(victim)) victim.ShotByAlly(shooter);
-        bulletHits[shooter] = (Time.frameCount, hits.Victims);
+        if (!ev.InstantKill && ev.Target.GetEffect<CardiacArrest>()?.IsEnabled == true)
+            Find(ev.Target.ReferenceHub)?.UnderFire(ev.Player, 0, direct: true);
+    }
+
+    private static bool DirectImpact(StandardDamageHandler damage, Player victim) => damage switch
+    {
+        Scp049DamageHandler plague => plague.DamageSubType != Scp049DamageHandler.AttackType.CardiacArrest,
+        Scp096DamageHandler => true,
+        ScpDamageHandler => victim.GetEffect<Corroding>()?.IsEnabled != true,
+        FirearmDamageHandler or DisruptorDamageHandler or MicroHidDamageHandler or JailbirdDamageHandler or
+            InventorySystem.Items.Scp1509.Scp1509DamageHandler or Scp939DamageHandler or
+            PlayerRoles.PlayableScps.Scp3114.Scp3114DamageHandler or PlayerRoles.PlayableScps.Scp1507.Scp1507DamageHandler => true,
+        _ => false
+    };
+
+    private void Hurt(ReferenceHub hub, DamageHandlerBase handler)
+    {
+        if (handler is not AttackerDamageHandler damage || damage.Attacker.Hub == hub) return;
+        try
+        {
+            if (Player.Get(damage.Attacker.Hub) is not { } shooter || Player.Get(hub) is not { } player) return;
+            var victim = Find(hub);
+            victim?.UnderFire(shooter, damage.TotalDamageDealt > 0 ? damage.TotalDamageDealt : damage.Damage,
+                DirectImpact(damage, player));
+            if (damage is not FirearmDamageHandler) return;
+            var actor = Find(shooter.ReferenceHub);
+            if (actor?.ReturningFire == true) return;
+            actor?.HitFriendly(player);
+            if (victim == null) return;
+            if (!bulletHits.TryGetValue(shooter, out var hits))
+                hits.Victims = new HashSet<Agent>();
+            if (hits.Frame != Time.frameCount) hits.Victims.Clear();
+            if (hits.Victims.Add(victim)) victim.ShotByAlly(shooter);
+            bulletHits[shooter] = (Time.frameCount, hits.Victims);
+        }
+        catch (Exception error)
+        {
+            if (DecisionErrors++ < 4) Logger.Warn($"NPC damage reaction failed: {error}");
+        }
     }
 
     public void Dispose()
@@ -666,7 +717,9 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         PlayerEvents.ChangedRole -= RoleChanged;
         PlayerEvents.ChangedItem -= ItemChanged;
         PlayerEvents.Left -= Left;
-        PlayerEvents.Hurt -= Hurt;
+        PlayerStats.OnAnyPlayerDamaged -= Hurt;
+        PlayerStats.OnAnyPlayerDied -= ScpDied;
+        Scp049Events.Attacked -= DoctorHit;
         PlayerEvents.Death -= Death;
         PlayerEvents.PickedUpItem -= PickedUpItem;
         Scp914Upgrader.OnUpgraded -= Refinement.Upgraded;
@@ -678,6 +731,8 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
         RoundParticipants.Sneezed -= SneezeHeard;
         DoorEvents.OnDoorAction -= DoorHeard;
         AnimatedCharacterModel.OnFootstepPlayed -= FootstepHeard;
+        StopHearing();
+        Scp079Events.Pinged -= ComputerPinged;
         while (order.Count != 0) Remove(order[order.Count - 1]);
         Refinement.Reset();
         Map.Dispose();

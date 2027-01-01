@@ -12,6 +12,9 @@
     <Compile Include="../../src/Methadrenaline.Npcs/ShyAmbush.cs" Link="Npcs/ShyAmbush.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/WarheadDecision.cs" Link="Npcs/WarheadDecision.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/DetentionPolicy.cs" Link="Npcs/DetentionPolicy.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/ComputerSupport.cs" Link="Npcs/ComputerSupport.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/FriendshipPolicy.cs" Link="Npcs/FriendshipPolicy.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/HearingRules.cs" Link="Npcs/HearingRules.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/FieldTactics.cs" Link="Npcs/FieldTactics.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/StatueAim.cs" Link="Npcs/StatueAim.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/SurfacePatrol.cs" Link="Npcs/SurfacePatrol.cs" />
@@ -19,6 +22,8 @@
     <Compile Include="../../src/Methadrenaline.Npcs/PerceptionRules.cs" Link="Npcs/PerceptionRules.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/AgentEquipmentRules.cs" Link="Npcs/AgentEquipmentRules.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/DoorTransitPolicy.cs" Link="Npcs/DoorTransitPolicy.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/HitReaction.cs" Link="Npcs/HitReaction.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/ShaftSafety.cs" Link="Npcs/ShaftSafety.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/AgentFacilityDecision.cs" Link="Npcs/AgentFacilityDecision.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/PerkPreference.cs" Link="Npcs/PerkPreference.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/RoomTrail.cs" Link="Npcs/RoomTrail.cs" />
