@@ -98,6 +98,7 @@ internal sealed partial class Agent
     internal void RoleChanged()
     {
         SoftReset();
+        ResetTrust();
         Cries.ResetLife();
         Yaw = Player.LookRotation.y;
         Pitch = Player.LookRotation.x;
@@ -155,14 +156,15 @@ internal sealed partial class Agent
         sprint = stealth = keepAim = false;
     }
 
-    internal static bool Enemies(Player self, Player other)
+    private bool Enemies(Player self, Player other)
     {
         if (self == other || !other.IsAlive || other.IsHost || other.IsTutorial) return false;
         string mode = RoundParticipants.Mode;
         if (mode == "hideandseek") return RoundParticipants.IsHunter(self) != RoundParticipants.IsHunter(other);
         if (mode == "paravoz") return RoundParticipants.IsCarrier(self) != RoundParticipants.IsCarrier(other);
         if (mode == "escort") return self.IsSCP != other.IsSCP;
-        if (RoundParticipants.IsCouncilAgent(self)) return true;
+        if (RoundParticipants.IsCouncilAgent(self)) return CoverAllowsAttack(other);
+        if (JudgedHostile(other)) return true;
         if (ProtectedCivilian(self, other)) return false;
         return HitboxIdentity.IsEnemy(self.Role, ApparentRole(self, other));
     }
@@ -221,6 +223,7 @@ internal sealed partial class Agent
 
     private void Observe(float now)
     {
+        ObserveTrust(now);
         var eye = Player.Camera;
         float range = SightRange();
         if (Player.IsHuman && area != null && !ridingLift && !evacuating && !approachLocked && !crossing) ObserveStorage(now);
@@ -484,6 +487,7 @@ internal sealed partial class Agent
         dogCaution.Alarm(now);
         bool seen = direct && CanSeeTarget(source);
         NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * .45f);
+        if (seen && RoundParticipants.IsCouncilAgent(Player)) BreakCover(source, now);
         if (seen && Player.IsHuman && !LooksLikeScp(source) && !Enemies(Player, source))
         {
             if (source == hitAlly && now < hitAllyUntil) learnedReprisals = true;
@@ -712,7 +716,7 @@ internal sealed partial class Agent
             UpdateRoute(now);
             return;
         }
-        if (ThinkRoundActions(now, mode)) { UpdateRoute(now); return; }
+        if (ThinkRoundActions(now, mode) || TryCaution(now)) { UpdateRoute(now); return; }
         if (mode == "hideandseek") ThinkHide(now);
         else if (mode == "paravoz") ThinkTrain(now);
         else if (mode == "escort") ThinkEscort(now);
@@ -989,6 +993,7 @@ internal sealed partial class Agent
             TryEnterFacility(now);
             return;
         }
+        if (armed && now < blendUntil && TryFollow(now)) return;
         if (TryGenerator(now)) return;
         if (TryLoot(now, !armed) || TryLocker(now)) return;
         if (!armed && (TryInspectCandyLab(now) || VisitKnownArmory(now) || TryUpgradeCard(now))) return;
@@ -1051,7 +1056,7 @@ internal sealed partial class Agent
             float best = 140f;
             foreach (var other in Service.Scene)
             {
-                if (other == Player || !other.IsAlive || ApparentRole(Player, other).GetTeam() != Player.Team) continue;
+                if (other == Player || !other.IsAlive || ApparentRole(Player, other).GetTeam() != Player.Team || Distrust(other)) continue;
                 float square = (other.Position - Player.Position).sqrMagnitude;
                 if (square < best && CanSeeTarget(other) && Vector3.Dot(other.Camera.forward, Player.Camera.forward) > .1f)
                     (best, partner) = (square, other);

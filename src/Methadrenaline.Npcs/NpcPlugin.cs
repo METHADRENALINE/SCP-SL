@@ -208,7 +208,7 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
         PlayerEvents.ChangedItem += ItemChanged;
         PlayerEvents.Left += Left;
         PlayerStats.OnAnyPlayerDamaged += Hurt;
-        PlayerStats.OnAnyPlayerDied += ScpDied;
+        PlayerStats.OnAnyPlayerDied += WitnessDeath;
         Scp049Events.Attacked += DoctorHit;
         PlayerEvents.Death += Death;
         PlayerEvents.PickedUpItem += PickedUpItem;
@@ -573,10 +573,13 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
             actor.Cries.SurvivedRage();
     }
 
-    private void ScpDied(ReferenceHub hub, DamageHandlerBase handler)
+    private void WitnessDeath(ReferenceHub hub, DamageHandlerBase handler)
     {
-        if (order.Count == 0 || !Round.IsRoundInProgress ||
-            Player.Get(hub) is not { Role: RoleTypeId.Scp096 or RoleTypeId.Scp939 } victim) return;
+        if (order.Count == 0 || !Round.IsRoundInProgress || Player.Get(hub) is not { } victim) return;
+        if (victim.IsHuman && handler is AttackerDamageHandler damage && damage.Attacker.Hub != hub &&
+            Player.Get(damage.Attacker.Hub) is { } attacker)
+            ReportAssault(attacker, victim, damage, true);
+        if (victim.Role is not (RoleTypeId.Scp096 or RoleTypeId.Scp939)) return;
         foreach (var agent in order)
         {
             var witness = agent.Player;
@@ -647,7 +650,11 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
     private void ClearFireHistory(Player player)
     {
         bulletHits.Remove(player);
-        foreach (var actor in order) actor.ForgetAttacker(player);
+        foreach (var actor in order)
+        {
+            actor.ForgetAttacker(player);
+            actor.ForgetSubject(player);
+        }
     }
 
     private void VoiceHeard(VoiceMessage message, ReferenceHub listener)
@@ -677,12 +684,34 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
         _ => false
     };
 
+    private void ReportAssault(Player attacker, Player victim, AttackerDamageHandler damage, bool lethal)
+    {
+        if (RoundParticipants.Mode is not ("plain" or "blackout") || !attacker.IsHuman || !victim.IsHuman ||
+            damage.Attacker.LifeIdentifier != attacker.LifeId || !DirectImpact(damage, victim)) return;
+        float now = Time.realtimeSinceStartup;
+        bool ranged = damage is FirearmDamageHandler or DisruptorDamageHandler or MicroHidDamageHandler;
+        bool firearm = damage is FirearmDamageHandler;
+        foreach (var observer in order)
+        {
+            try
+            {
+                observer.WitnessAssault(attacker, victim, now, lethal, ranged, firearm);
+            }
+            catch (Exception error)
+            {
+                if (DecisionErrors++ < 4) Logger.Warn($"NPC assault observation failed: {error}");
+            }
+        }
+    }
+
     private void Hurt(ReferenceHub hub, DamageHandlerBase handler)
     {
         if (handler is not AttackerDamageHandler damage || damage.Attacker.Hub == hub) return;
         try
         {
             if (Player.Get(damage.Attacker.Hub) is not { } shooter || Player.Get(hub) is not { } player) return;
+            if (player.Health > 0 && damage.TotalDamageDealt > 0)
+                ReportAssault(shooter, player, damage, false);
             var victim = Find(hub);
             victim?.UnderFire(shooter, damage.TotalDamageDealt > 0 ? damage.TotalDamageDealt : damage.Damage,
                 DirectImpact(damage, player));
@@ -718,7 +747,7 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
         PlayerEvents.ChangedItem -= ItemChanged;
         PlayerEvents.Left -= Left;
         PlayerStats.OnAnyPlayerDamaged -= Hurt;
-        PlayerStats.OnAnyPlayerDied -= ScpDied;
+        PlayerStats.OnAnyPlayerDied -= WitnessDeath;
         Scp049Events.Attacked -= DoctorHit;
         PlayerEvents.Death -= Death;
         PlayerEvents.PickedUpItem -= PickedUpItem;

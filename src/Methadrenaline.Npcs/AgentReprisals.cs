@@ -16,10 +16,10 @@ internal sealed partial class Agent
 
     private bool MayAttack(Player other)
     {
-        if (companion?.Player == other) return false;
+        if (companion?.Player == other && !JudgedHostile(other)) return false;
         if (WantsCardRevenge(other)) return true;
         if (Avoids096(other) || !Enemies(Player, other)) return false;
-        if (RoundParticipants.IsCouncilAgent(Player)) return true;
+        if (RoundParticipants.IsCouncilAgent(Player) || JudgedHostile(other)) return true;
         if (RoundParticipants.Mode is "plain" or "blackout" && Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist &&
             other.Role is RoleTypeId.ClassD or RoleTypeId.Scientist)
             return witnessedAttacker == other && Time.realtimeSinceStartup < witnessedUntil ||
@@ -69,6 +69,7 @@ internal sealed partial class Agent
         if (!Player.IsHuman || !Player.IsAlive || !attacker.IsHuman || companion?.Player == attacker ||
             Enemies(Player, attacker) || attacker == Player) return;
         if (!CanSeeTarget(attacker) || CanHealByShot(attacker, Player)) return;
+        if (Recall(attacker)?.Stray == true && random.NextDouble() < .36f + .38f * profile.Intelligence + .22f * profile.Trust) return;
         float now = Time.realtimeSinceStartup;
         if (!replies.TryGetValue(attacker, out var debt) || now >= debt.Expires)
             debt = (0, 0, now + profile.Reaction * profile.Range(.55f, 1.4f));
@@ -77,7 +78,7 @@ internal sealed partial class Agent
         NextDecision = Mathf.Min(NextDecision, debt.ReactAt);
     }
 
-    private bool OwesReply(Player target) => replyTarget == target && replies.TryGetValue(target, out var debt) && Time.realtimeSinceStartup < debt.Expires;
+    private bool OwesReply(Player target) => replyTarget == target && !target.IsDisarmed && replies.TryGetValue(target, out var debt) && Time.realtimeSinceStartup < debt.Expires;
 
     private void SpendReply(Player target)
     {
@@ -96,7 +97,7 @@ internal sealed partial class Agent
         {
             var attacker = pair.Key;
             var debt = pair.Value;
-            if (now >= debt.Expires || attacker.IsDestroyed || !attacker.IsAlive || Enemies(Player, attacker))
+            if (now >= debt.Expires || attacker.IsDestroyed || !attacker.IsAlive || attacker.IsDisarmed || Enemies(Player, attacker))
             { expired = attacker; continue; }
             if (!PerceptionRules.AnswerHit(debt.Count, urgent, profile.Boldness, now - debt.ReactAt) ||
                 !CanSeeTarget(attacker)) continue;
