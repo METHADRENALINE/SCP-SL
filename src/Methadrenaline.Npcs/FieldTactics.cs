@@ -20,7 +20,10 @@ internal static class FieldTactics
     internal static float ChargeChance(float chance, bool cry, float sinceSight, float sinceCry) =>
         chance * (cry ? 1f : sinceSight < 5f || sinceCry < 7f ? .8f : .32f);
 
+    internal static float PizzaRoom(float current, float maximum) =>
+        current >= maximum * .8f ? 0f : Math.Max(0f, maximum - current);
+
     internal static float PizzaChance(float room, float caution, float intelligence, bool lowStamina) =>
         room < 5f ? 0f : Math.Min(1f, room / 15f) *
-            (.18f + .38f * caution + .25f * intelligence + (lowStamina ? .18f : 0f));
+            Math.Min(.99f, .22f + .25f * caution + .49f * intelligence + (lowStamina ? .18f : 0f));
 }

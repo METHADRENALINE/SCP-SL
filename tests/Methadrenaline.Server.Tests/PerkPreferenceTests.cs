@@ -57,6 +57,15 @@ public sealed class PerkPreferenceTests
     }
 
     [Fact]
+    public void IntelligenceIncreasesInterestInUsefulCombinationsAtTheSameRoll()
+    {
+        float Score(float intelligence) => new PerkPreference(new Rolls(.8, .64), intelligence, .5f)
+            .Score(19, PerkTier.Common, 3, false, true);
+        Assert.Equal(0f, Score(.1f));
+        Assert.True(Score(.9f) > 0);
+    }
+
+    [Fact]
     public void IntelligenceAffectsSelectivityWithoutForcingIt()
     {
         float Score(double roll, float intelligence) =>

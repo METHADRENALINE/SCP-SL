@@ -11,6 +11,8 @@ using PlayerRoles.FirstPersonControl;
 using PlayerRoles.PlayableScps.Scp049.Zombies;
 using PlayerRoles.PlayableScps.Scp939;
 using UnityEngine;
+using Headtapper = SwiftArcadeMode.Features.Humans.Perks.Content.Headtapper;
+using Reaper = SwiftArcadeMode.Features.Humans.Perks.Content.Reaper;
 
 namespace Methadrenaline.Npcs;
 
@@ -282,6 +284,8 @@ internal sealed partial class Agent
                 if (best != focusedEnemy)
                 {
                     focusedEnemy = best;
+                    headshots = best.IsHuman && ActivePerk<Headtapper>(Player) != null &&
+                        random.NextDouble() < .38 + .59 * profile.Intelligence;
                     focusUntil = now + .5f + .72f * profile.Intelligence + profile.Range(0f, .32f);
                 }
                 forgetAt = now + profile.Range(4.5f, 8.5f);
@@ -293,6 +297,8 @@ internal sealed partial class Agent
             {
                 pursuerUntil = now + 4f;
                 pursuerPosition = lastObservation;
+                if ((lastObservation - Player.Position).sqrMagnitude <= 144f)
+                    NoticePursuit(now, lastObservation, best.Role == RoleTypeId.Scp096);
                 pursuerPhases = best.Role == RoleTypeId.Scp106;
             }
             stepMemory = false;
@@ -430,6 +436,12 @@ internal sealed partial class Agent
         if (muffled && Physics.Linecast(Player.Camera.position, glance, out var hit, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore))
             glance = Vector3.MoveTowards(hit.point, Player.Camera.position, .25f);
         RememberShot(point, glance);
+        if (Player.IsHuman && cue is "step" or "claw" or "lunge" or "scrape" &&
+            pursuit.Hear(now, distance, muffled))
+        {
+            chaseBearing = glance;
+            CheckBehind(now);
+        }
         alertUntil = now + (loud ? profile.Range(.55f, 1.1f) : profile.Range(.38f, .8f));
         NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * (Soldier ? .25f : .45f));
         if (recognized == Footfall.Statue) alertUntil = now + profile.Range(1.3f, 2f);
@@ -512,6 +524,8 @@ internal sealed partial class Agent
             float angle = Flat(offset).sqrMagnitude > .01f ? Mathf.Atan2(offset.x, offset.z) * Mathf.Rad2Deg : Yaw + 180f;
             float bearing = HitReaction.Bearing(angle, profile.Intelligence, profile.Range(-1, 1));
             hitDirection = Quaternion.Euler(0, bearing, 0) * Vector3.forward;
+            if (Player.IsHuman && offset.sqrMagnitude < 16f)
+                NoticePursuit(now, Player.Position + hitDirection * 3f, false);
             bool armed = Player.IsHuman && !Player.IsDisarmed && (FindGun() != null || HasSpecialWeapon());
             hitReaction.Start(now, profile.Reaction, Player.IsHuman, armed,
                 Mathf.Clamp01(Player.Health / Mathf.Max(1f, Player.MaxHealth)), profile.SelfPreservation,
@@ -651,7 +665,7 @@ internal sealed partial class Agent
         if (crossing || (ridingLift || approachLocked) && passage?.Lift != null)
         {
             if (ridingLift) ObserveCabin(now);
-            else if (evacuating || passage?.Lift != null || now < threatenUntil) Observe(now);
+            else if (evacuating || passage?.Lift != null || now < threatenUntil || pursuit.Active(now)) Observe(now);
             UpdateRoute(now);
             return;
         }
@@ -692,6 +706,12 @@ internal sealed partial class Agent
             UpdateRoute(now);
             return;
         }
+        if (now < blastUntil && !Player.IsDisarmed && (Player.Position - droppedBomb).sqrMagnitude < 81f)
+        {
+            Flee(droppedBomb, now);
+            UpdateRoute(now);
+            return;
+        }
         if (shelterDoor != null && TakeShelter(now)) { UpdateRoute(now); return; }
         if (Cries.Fleeing(now) && !Player.IsDisarmed && (Cries.Careful || visibleEnemy == null))
         {
@@ -716,7 +736,7 @@ internal sealed partial class Agent
             UpdateRoute(now);
             return;
         }
-        if (ThinkRoundActions(now, mode) || TryCaution(now)) { UpdateRoute(now); return; }
+        if (KeepRunning(now) || ThinkRoundActions(now, mode) || TryCaution(now)) { UpdateRoute(now); return; }
         if (mode == "hideandseek") ThinkHide(now);
         else if (mode == "paravoz") ThinkTrain(now);
         else if (mode == "escort") ThinkEscort(now);
@@ -728,7 +748,8 @@ internal sealed partial class Agent
             if (now < dodgeUntil && visibleEnemy == null) Flee(friendlyShot, now);
             else if (travel == null && !crossing && !approachLocked && now >= leaveAfter && !TrackingPrey(now) &&
                 searchCorner == null && Intent is Intent.Explore or Intent.Search or Intent.Loot or Intent.Follow &&
-                (Intent != Intent.Loot || Goal.HasValue && supplies is { } loot && !UsefulLoot.IsCard(loot.Type)))
+                (Intent != Intent.Loot || Goal.HasValue && supplies is { } loot && !UsefulLoot.IsCard(loot.Type) &&
+                    !Service.Refinement.Collecting(this) && supplies != extraOutput))
                 LeaveRoom(now);
         }
         RestoreSidearm(now);
@@ -870,6 +891,7 @@ internal sealed partial class Agent
         if (RoundParticipants.IsCarrierHunter(Player))
         {
             if (TryCombat(now, allowFlight: false)) return;
+            if (area?.Room.Name == RoomName.Lcz914 && TryRefine(now)) return;
             if (TryTuneGun(now)) return;
             Pursue(now, swift: false);
             return;
@@ -890,10 +912,11 @@ internal sealed partial class Agent
         if (RoundParticipants.IsEscortGuard(Player))
         {
             if (RegroupWithPrisoners(now)) return;
+            if (TryRefine(now)) return;
             if (TryTuneGun(now)) return;
             EscapeOrLoot(now, false, Intent.Escort);
         }
-        else if (!TryTuneGun(now)) Wander(now, Intent.Search, false);
+        else if (!TryRefine(now) && !TryTuneGun(now)) Wander(now, Intent.Search, false);
     }
 
     private void ThinkFacility(float now)
@@ -943,12 +966,11 @@ internal sealed partial class Agent
         if (workingGenerator != null && now < workUntil && TryGenerator(now)) return;
         if (TryStayWithFriend(now)) return;
         if (area.CheckpointArmory != null && TryCheckpointRoom(now)) return;
+        if (ClaimCheckpoint(now)) return;
         if (ContinueWeaponSearch(now)) return;
         if (RoundParticipants.BlackoutActive) UseFlashlight(now);
         if (TryLeaveDeploymentGate(now)) return;
-        if ((Service.Refinement.Find(this) is { Done: false } ||
-            area.Room.Name == RoomName.Lcz914 && cardGoal == CardGoal.O5 &&
-            Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist) && TryUpgradeCard(now)) return;
+        if ((Service.Refinement.Find(this) is { Done: false } || area.Room.Name == RoomName.Lcz914) && TryRefine(now)) return;
         if (CheckReinforcementGate(now) || TryWaitForRefiningPartner(now) || TryRecallSupply(now)) return;
         if (Player.Role is RoleTypeId.ClassD or RoleTypeId.Scientist)
         {
@@ -957,6 +979,7 @@ internal sealed partial class Agent
             return;
         }
         if (Player.Team == Team.FoundationForces && EscortPrisoner(now)) return;
+        if (TryRefine(now)) return;
         if (lastPassage is { Lift: not null } arrival && arrival.From.Room.Zone == FacilityZone.Surface &&
             arrival.To == area && !WarheadWarning && Advance(now, FacilityZone.HeavyContainment, Intent.Patrol, true)) return;
         if (area?.Room.Zone == FacilityZone.Surface && !willArmWarhead && TryEnterFacility(now)) return;
@@ -994,9 +1017,10 @@ internal sealed partial class Agent
             return;
         }
         if (armed && now < blendUntil && TryFollow(now)) return;
+        if (TryRefine(now)) return;
         if (TryGenerator(now)) return;
         if (TryLoot(now, !armed) || TryLocker(now)) return;
-        if (!armed && (TryInspectCandyLab(now) || VisitKnownArmory(now) || TryUpgradeCard(now))) return;
+        if (!armed && (TryInspectCandyLab(now) || VisitKnownArmory(now))) return;
         if (SweepForSupplies(now)) return;
         if (armed) Pursue(now, swift: true);
         else Advance(now, RoamingDestination(now), Intent.Search, true);
@@ -1120,11 +1144,21 @@ internal sealed partial class Agent
         bool frightened = anomaly && allowFlight && profile.Boldness < (Soldier ? .34f : .72f);
         if (TryPerkGrenade(target, now, delta)) return true;
         if (TrySpecialCombat(target, now, delta, frightened)) return true;
-        if (FindGun() == null || frightened || allowFlight && Player.Health < Player.MaxHealth * (.66f - profile.Boldness * .35f))
+        if (anomaly && delta.sqrMagnitude < 20.25f && target.Role != RoleTypeId.Scp173)
+        {
+            escapeCommitUntil = now + profile.Range(1.25f, 2.25f);
+            Flee(target.Position, now, target.Role == RoleTypeId.Scp096 && Cries.Careful ? null : AimPoint(target));
+            return true;
+        }
+        float retreatHealth = .66f - profile.Boldness * .35f;
+        if (!anomaly && ActivePerk<Reaper>(Player) != null)
+            retreatHealth -= .19f * profile.Intelligence;
+        if (FindGun() == null || frightened || allowFlight && Player.Health < Player.MaxHealth * retreatHealth)
         {
             if (anomaly && allowFlight)
                 escapeCommitUntil = now + .7f + 1.2f * profile.SelfPreservation + profile.Range(0f, .6f);
-            Flee(target.Position, now, target.Role == RoleTypeId.Scp173 ? AimPoint(target) : null);
+            Flee(target.Position, now, target.Role == RoleTypeId.Scp173 ||
+                anomaly && target.Role != RoleTypeId.Scp096 && Soldier ? AimPoint(target) : null);
             return true;
         }
 
@@ -1253,7 +1287,7 @@ internal sealed partial class Agent
         if (!atExit)
         {
             if (intent == Intent.Escape && TryInspectCandyLab(now)) return;
-            if (intent != Intent.Escort && TryUpgradeCard(now)) return;
+            if (!RoundParticipants.IsEscortGuard(Player) && TryRefine(now)) return;
             if (intent == Intent.Escape && !urgent && VisitKnownArmory(now)) return;
             bool followingEscapeRoute = hasAccess && travel?.From == area && travelZone == desired && now < travelUntil;
             if (followingEscapeRoute && !urgent && !evacuating && intent == Intent.Escape &&

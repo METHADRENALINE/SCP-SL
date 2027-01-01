@@ -85,9 +85,14 @@ internal sealed partial class Agent
         {
             if (item is not FirearmItem gun || ordinaryOnly && gun.Type == ItemType.ParticleDisruptor) continue;
             bool loaded = RoundReady(gun);
+            if (gun.Serial == marked && (!loaded || ordinaryOnly)) continue;
             float preference = gun.Type == ItemType.ParticleDisruptor ? againstScp ? 10f : -7f : 0f;
             if (gun.Type == ItemType.GunRevolver && ActivePerk<Sharpshooter>(Player) != null)
-                preference += againstScp ? 10f : 3f;
+                preference += (againstScp ? 10f : 3f) + 4f * profile.Intelligence;
+            if (loaded && gun.Serial == marked && (againstScp || range < 10f))
+                preference += 10f * profile.Intelligence;
+            if (loaded && gun.MaxAmmo >= 20 && ActivePerk<MicroMissiles>(Player) != null)
+                preference += (range > 10f ? 5f : -5f) * profile.Intelligence;
             float score = AgentEquipmentRules.GunScore(Strength(gun.Type), loaded, !loaded && AmmoAvailable(gun),
                 gun.Type == ItemType.GunSCP127, gun == Player.CurrentItem, gun.Serial == marked, range < 9f,
                 gun.Type is ItemType.GunShotgun or ItemType.GunCom45 or ItemType.GunFSP9, preference);
@@ -124,6 +129,9 @@ internal sealed partial class Agent
             int limit = InventoryLimits.GetAmmoLimit(type, Player.ReferenceHub);
             return reserve < limit ? 6f + 9f * (1f - (float)reserve / limit) : 0;
         }
+        if (type == ItemType.Medkit && ActivePerk<Vampire>(Player) == null &&
+            (KnowsPizza(pickup.Serial) || pickup.Serial == offeredKit && Time.realtimeSinceStartup < offerUntil))
+            return 12f + profile.Intelligence * 9f;
         if (HasUsableItem(type)) return 0;
         if (category == ItemCategory.Armor)
         {
@@ -138,6 +146,8 @@ internal sealed partial class Agent
         }
         if (category == ItemCategory.Firearm || type == ItemType.GunSCP127)
         {
+            if (ActivePerk<Sharpshooter>(Player) != null)
+                return HasUsableItem(ItemType.GunRevolver) ? 0f : 19f + 6f * profile.Intelligence;
             var current = FindGun();
             if (current == null) return seeksWeapon || Soldier ? 25f : 11f + 5f * profile.Boldness;
             float gain = Strength(type) - Strength(current.Type);
@@ -159,6 +169,8 @@ internal sealed partial class Agent
             return RoundParticipants.BlackoutActive &&
                 !Player.Items.Any(i => i.Type is ItemType.Lantern or ItemType.Flashlight) ? 17f : 0f;
         if (type == ItemType.GrenadeHE && ActivePerk<Rocketeer>(Player) != null) return 18f;
+        if (type == ItemType.SCP2176 && interest < .52f + .29f * profile.Intelligence + .18f * profile.SelfPreservation)
+            return 13f + profile.Curiosity * 5f;
         if (type == ItemType.SCP268)
             return interest < .7f - .4f * profile.SelfPreservation - .23f * profile.Curiosity ? 0f :
                 10f + profile.SelfPreservation * 8f + interest * 4f;
@@ -174,7 +186,7 @@ internal sealed partial class Agent
             ItemType.SCP1576 when Service.Scene.Any(p => !p.IsDestroyed && !p.IsNpc && p.IsHuman &&
                 p.Faction == Player.Faction && CanSeeTarget(p)) => 8f + profile.Curiosity * 4f,
             ItemType.GrenadeHE or ItemType.GrenadeFlash or ItemType.SCP018 => 7f + profile.Boldness * 8f,
-            ItemType.SCP244a or ItemType.SCP244b or ItemType.SCP2176 => 5f + profile.Curiosity * 7f,
+            ItemType.SCP244a or ItemType.SCP244b => 5f + profile.Curiosity * 7f,
             ItemType.Snowball or ItemType.Coal or ItemType.SpecialCoal => 6f + profile.Curiosity * 3f,
             _ => 0f
         };
@@ -205,10 +217,10 @@ internal sealed partial class Agent
                 _ when item is KeycardItem card && !card.Base.Customizable && (rareWeapon || type == ItemType.SCP1344) &&
                     card.Type != ItemType.SurfaceAccessPass && cards.Exists(other => other != card &&
                         other.Type != ItemType.SurfaceAccessPass && (other.Permissions & card.Permissions) == card.Permissions) => 3f,
-                ItemType.Medkit when type == ItemType.SCP1344 && HasUsableItem(ItemType.MicroHID) &&
+                ItemType.Medkit when !KnowsPizza(item.Serial) && type == ItemType.SCP1344 && HasUsableItem(ItemType.MicroHID) &&
                     Player.Health >= Player.MaxHealth * .7f && Player.Items.Any(spare => spare != item &&
                         (spare.Type == ItemType.SCP500 || spare.Type == ItemType.Medkit &&
-                            ActivePerk<PizzaMan>(Player)?.Pizzas.Contains(spare.Serial) != true)) => 5f,
+                            !KnowsPizza(spare.Serial))) => 5f,
                 _ when Exhausted(item) => .5f,
                 _ when item is FirearmItem && category == ItemCategory.Firearm &&
                     Strength(type) + (type == ItemType.GunSCP127 ? 2f + 3f * profile.Curiosity : 0f) >

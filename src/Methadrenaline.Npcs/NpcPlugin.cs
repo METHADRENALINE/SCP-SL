@@ -212,6 +212,7 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
         Scp049Events.Attacked += DoctorHit;
         PlayerEvents.Death += Death;
         PlayerEvents.PickedUpItem += PickedUpItem;
+        PlayerEvents.DroppedItem += DroppedMedkit;
         Scp914Upgrader.OnUpgraded += Refinement.Upgraded;
         Scp096TargetsTracker.OnTargetRemoved += RageEnded;
         Scp939Events.MimickedEnvironment += Mimicked;
@@ -279,7 +280,9 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
 
     private void ItemChanged(PlayerChangedItemEventArgs ev)
     {
-        if (ev.OldItem?.Serial != ev.NewItem?.Serial) Find(ev.Player.ReferenceHub)?.InterruptMapReading();
+        if (ev.OldItem?.Serial == ev.NewItem?.Serial || Find(ev.Player.ReferenceHub) is not { } agent) return;
+        agent.InterruptMapReading();
+        if (ev.NewItem?.Type == ItemType.Medkit) agent.ReadMedkitHint(ev.NewItem.Serial);
     }
 
     private void RoleChanged(PlayerChangedRoleEventArgs ev)
@@ -641,10 +644,18 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
             if (actor.Player.IsAlive) actor.HeardReinforcements(now);
     }
 
+    private void DroppedMedkit(PlayerDroppedItemEventArgs ev)
+    {
+        if (!RoundParticipants.HasPerks || ev.Pickup.Type != ItemType.Medkit) return;
+        foreach (var actor in order)
+            actor.SeeMedkit(ev.Player, ev.Pickup.Serial);
+    }
+
     private void PickedUpItem(PlayerPickedUpItemEventArgs ev)
     {
-        if (ev.Item is KeycardItem card)
-            Refinement.PickedUp(ev.Player, Find(ev.Player.ReferenceHub), card.Serial, Time.realtimeSinceStartup);
+        if (ev.Item.Type == ItemType.Medkit) Find(ev.Player.ReferenceHub)?.CollectMedkit(ev.Item.Serial);
+        if (Refinement.HasMembers)
+            Refinement.PickedUp(ev.Player, Find(ev.Player.ReferenceHub), ev.Item.Serial, Time.realtimeSinceStartup);
     }
 
     private void ClearFireHistory(Player player)
@@ -751,6 +762,7 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
         Scp049Events.Attacked -= DoctorHit;
         PlayerEvents.Death -= Death;
         PlayerEvents.PickedUpItem -= PickedUpItem;
+        PlayerEvents.DroppedItem -= DroppedMedkit;
         Scp914Upgrader.OnUpgraded -= Refinement.Upgraded;
         Scp096TargetsTracker.OnTargetRemoved -= RageEnded;
         Scp939Events.MimickedEnvironment -= Mimicked;
