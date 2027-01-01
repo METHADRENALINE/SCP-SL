@@ -556,6 +556,7 @@ internal sealed class NpcService : IDisposable, IPracticeNpcProvider
 
     private void Death(PlayerDeathEventArgs ev)
     {
+        foreach (var agent in order) agent.WitnessPreyDeath(ev.Player, ev.OldPosition);
         if (ev.Attacker is not { Role: RoleTypeId.Scp096 } attacker) return;
         var team = ev.OldRole.GetTeam();
         foreach (var agent in order)

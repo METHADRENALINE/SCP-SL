@@ -126,7 +126,7 @@ internal sealed partial class Agent
         if (Player.IsSCP)
         {
             if (PlanScpAbility(now)) return;
-            if (visibleEnemy != null && now >= observationStart)
+            if (visibleEnemy != null && now >= observationStart || TrackingPrey(now))
             {
                 Pursue(now, swift: true);
                 return;

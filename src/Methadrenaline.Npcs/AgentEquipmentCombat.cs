@@ -28,6 +28,7 @@ internal sealed partial class Agent
     private float finishSwing;
     private Player? bladeTarget;
     private float bladeRoll, bladeDecisionUntil;
+    private float nextTransitWeapon;
     private float microReadyUntil, nextMicroAmbush, markerUntil;
     private Vector3 microBearing, markerPoint;
     private bool lowWindup;
@@ -155,13 +156,13 @@ internal sealed partial class Agent
         return bladeRoll < chance && (distance <= 2.45f || CanWalkDirect(Player.Position, target.Position, false, null));
     }
 
-    private bool TrySpecialCombat(Player target, float now, Vector3 delta, bool frightened)
+    private bool TrySpecialCombat(Player target, float now, Vector3 delta, bool frightened, bool transit = false)
     {
         fightingWith = 0;
         if (Player.IsDisarmed || OwesReply(target) || WantsCardRevenge(target) || !CanSeeTarget(target)) return false;
         if (swing != null)
         {
-            Set(Intent.Fight, target.Position, true, aim: AimPoint(target));
+            if (!transit) Set(Intent.Fight, target.Position, true, aim: AimPoint(target));
             return true;
         }
         float distance = delta.magnitude;
@@ -173,7 +174,7 @@ internal sealed partial class Agent
         bool exposed = frightened || gun == null || !RoundReady(gun);
         bool danger = frightened || !armed || health < .4f || anomaly && distance < 6f && health < .7f ||
             now < threatenUntil && (health < .6f || exposed);
-        if (now < threatenUntil && now >= nextModeItem && now >= equipUntil && health < .8f)
+        if (!transit && now < threatenUntil && now >= nextModeItem && now >= equipUntil && health < .8f)
         {
             foreach (var item in Player.Items)
             {
@@ -182,7 +183,7 @@ internal sealed partial class Agent
                 break;
             }
         }
-        if (danger || outnumbered == true)
+        if (!transit && (danger || outnumbered == true))
         {
             if (TryDefensiveItem(now, target, distance, health, outnumbered == true, exposed)) return true;
             if (frightened && (armed || profile.SelfPreservation > .55f) &&
@@ -192,11 +193,12 @@ internal sealed partial class Agent
         float bestScore = 0f;
         foreach (var item in Player.Items)
         {
+            if (transit && distance >= 2.45f && item.Base is Club or Blade or MarshmallowItem) continue;
             float score;
             if (item.Base is Micro micro)
             {
                 bool active = micro.InputSync.Primary || micro.InputSync.Secondary;
-                bool precharge = anomaly && !ridingLift && !Cries.Careful && AgentEquipmentRules.ChargeMicro(
+                bool precharge = anomaly && !transit && !ridingLift && !Cries.Careful && AgentEquipmentRules.ChargeMicro(
                     distance, micro.EnergyManager.Energy, health, profile.Intelligence, Preference(item.Type));
                 if (micro.BrokenSync.Broken || micro.EnergyManager.Energy <= 0 ||
                     distance > (precharge || active && anomaly ? 17f : AgentEquipmentRules.MicroRange(profile.Boldness, health, active)) ||
@@ -233,6 +235,7 @@ internal sealed partial class Agent
             microBearing = target.Position;
         }
         Equip(best, now);
+        if (transit) return true;
         float standOff = best.Base is Micro beam ? beam.InputSync.Secondary ? 7f : 3.3f + 1.6f * profile.SelfPreservation : 1.4f;
         Vector3? approach = distance > standOff ? target.Position : null;
         if (best.Base is Micro && distance < standOff - 1.1f)
@@ -258,12 +261,13 @@ internal sealed partial class Agent
         return true;
     }
 
-    private bool AttackWithEquipment(float now, float range, Player target)
+    private bool AttackWithEquipment(float now, float range, Player target, bool transit)
     {
         if (swing != null || grenadePrimed) return true;
         if (OwesReply(target) || WantsCardRevenge(target)) return false;
         var held = Player.CurrentItem;
-        if (held == null || held.Serial != fightingWith && !ridingLift && held.Base is not MarshmallowItem) return false;
+        if (held == null || held.Serial != fightingWith && held.Base is not MarshmallowItem) return false;
+        if (transit && range >= 2.45f && held.Base is MeleeAutoSync or MarshmallowItem) return false;
         if (now < equipUntil) return true;
         if (held.Base is Micro micro)
         {
@@ -271,7 +275,7 @@ internal sealed partial class Agent
             bool charging = micro.InputSync.Secondary;
             if (micro.InputSync.Primary || charging &&
                 (micro.CycleController.Phase != MicroHidPhase.WoundUpSustain || range > 9.8f)) return true;
-            bool windUp = !charging && !ridingLift && LooksLikeScp(target) &&
+            bool windUp = !transit && !charging && !ridingLift && LooksLikeScp(target) &&
                 AgentEquipmentRules.ChargeMicro(range, micro.EnergyManager.Energy, Player.Health / Player.MaxHealth,
                     profile.Intelligence, Preference(held.Type));
             if (range >= 14f && !windUp) return true;
@@ -300,7 +304,7 @@ internal sealed partial class Agent
             return true;
         }
         if (held.Base is not MeleeAutoSync) return false;
-        bool charge = held.Base is Club && range is > 3.1f and < 7f && now >= nextCharge && !ridingLift &&
+        bool charge = !transit && held.Base is Club && range is > 3.1f and < 7f && now >= nextCharge && !ridingLift &&
             CanWalkDirect(Player.Position, target.Position, false, null);
         if ((range < 2.45f || charge) && SafeToFire(target, range) && Service.TryAttackSlot())
             StartMelee(held, now, charge);

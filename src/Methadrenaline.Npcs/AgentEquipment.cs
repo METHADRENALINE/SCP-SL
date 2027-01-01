@@ -23,7 +23,7 @@ internal sealed partial class Agent
     private void ResetEquipment()
     {
         favorites.Clear();
-        nextPreparation = nextReload = nextCabinAid = nextCharge = nextModeItem = 0f;
+        nextPreparation = nextReload = nextCabinAid = nextCharge = nextModeItem = nextTransitWeapon = 0f;
         preparing = fightingWith = defensiveItem = 0;
         recoveryItem = 0;
         readyWeaponAt = markerUntil = 0;
