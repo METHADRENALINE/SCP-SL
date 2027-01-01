@@ -24,7 +24,10 @@ internal sealed partial class Agent
     private float closeSince, bestGap, disengageUntil, nextWindowCheck;
     private Player? blockedTarget;
     private FacilityMap.Passage? relief;
-    private Vector3 disengagePoint, watchPoint;
+    private Vector3 disengagePoint, watchPoint, lastAdvance;
+    private Vector3 preyDirection, preyCue;
+    private float lastPreyCue, quarryWeight, chaseDuration;
+    private bool searchedAhead;
     private bool knowsCountdown, knowsDecontamination;
     private float nextDisplay, nextRadio, nextVoice, listeningUntil;
     private bool UsesRadio => Player.IsHuman && !RoundParticipants.BlackoutActive &&
@@ -40,6 +43,7 @@ internal sealed partial class Agent
         scanUntil = nextGlance = nextMarker = waveUntil = watchUntil = 0;
         closeSince = bestGap = disengageUntil = nextWindowCheck = nextDisplay = 0;
         blockedTarget = null;
+        quarryWeight = 0;
         relief = null;
         nextRadio = nextVoice = listeningUntil = 0;
         knowsCountdown = knowsDecontamination = false;
@@ -228,13 +232,102 @@ internal sealed partial class Agent
         return true;
     }
 
+    private bool CanHuntPrey => Player.IsSCP && !evacuating && !ridingLift && Player.Role != RoleTypeId.Scp079 &&
+        (Player.Role != RoleTypeId.Scp096 || CanSwing096()) && !RoundParticipants.IsCarrier(Player);
+
+    private bool TrackingPrey(float now) =>
+        quarryWeight > 0 && now < focusUntil && now < forgetAt && CanHuntPrey;
+
+    private void RememberPrey(Player target, float now, bool same)
+    {
+        if (!same)
+        {
+            focusedEnemy = target;
+            quarryWeight = PerceptionRules.QuarryWeight(profile.Boldness, profile.Intelligence,
+                profile.SelfPreservation, profile.Range(0, 1));
+            chaseDuration = PerceptionRules.ChaseDuration(profile.Boldness, profile.Intelligence,
+                profile.Curiosity, profile.Range(0, 1));
+        }
+        var delta = Flat(target.Position - preyCue);
+        preyDirection = same && now - lastPreyCue < .5f && delta.sqrMagnitude is > .04f and < 16f
+            ? delta.normalized : Flat(target.Position - Player.Position).normalized;
+        preyCue = target.Position;
+        lastPreyCue = now;
+        searchedAhead = false;
+        focusUntil = forgetAt = now + chaseDuration;
+    }
+
+    internal void WitnessPreyDeath(Player victim, Vector3 position)
+    {
+        if (focusedEnemy != victim || !Player.IsAlive || !TrackingPrey(Time.realtimeSinceStartup) ||
+            !CanInspect(position, 36f)) return;
+        focusedEnemy = visibleEnemy = null;
+        focusUntil = forgetAt = quarryWeight = 0;
+        NextDecision = Time.realtimeSinceStartup;
+    }
+
+    private void FollowPreySound(Vector3 point, string cue, float now)
+    {
+        nextHear = now + profile.Range(.18f, .34f);
+        if (Mathf.Abs(point.y - preyCue.y) > 3.5f) return;
+        var bearing = EstimateBearing(point);
+        var delta = bearing - preyCue;
+        if (!PerceptionRules.MatchesTrail(now - lastPreyCue, delta.sqrMagnitude, delta.y, profile.Intelligence) ||
+            random.NextDouble() > .76f + .2f * profile.Intelligence) return;
+        if (delta.sqrMagnitude > .6f) preyDirection = Flat(delta).normalized;
+        memory = preyCue = bearing;
+        forgetAt = focusUntil;
+        lastPreyCue = now;
+        searchedAhead = false;
+        stepMemory = false;
+        NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * .45f);
+        Journal?.Emit("npc.sound", new { cue, remembered = true, pursuit = true, duration = forgetAt - now }, bearing);
+    }
+
+    private bool SearchPastContact(float now)
+    {
+        if (!searchedAhead)
+        {
+            searchedAhead = true;
+            FacilityMap.Passage? next = null;
+            float best = .45f;
+            foreach (var edge in area!.Exits)
+            {
+                if (edge.Lift != null || !KnowsEntrance(edge)) continue;
+                var ahead = Flat(edge.Entrance - Player.Position);
+                if (ahead.sqrMagnitude > 36f || Mathf.Abs(edge.Entrance.y - Player.Position.y) > 2.5f) continue;
+                float alignment = Vector3.Dot(ahead.normalized, preyDirection);
+                if (alignment <= best || float.IsPositiveInfinity(Passable(edge))) continue;
+                next = edge;
+                best = alignment;
+            }
+            if (next != null)
+            {
+                memory = next.Across(2.4f) + Vector3.up;
+                return FollowPassage(next, now, Intent.Search, true);
+            }
+            var probe = Player.Position + preyDirection * profile.Range(2.2f, 4f);
+            if (!RecentlyFailed(probe, now) && CanWalkDirect(Player.Position, probe, false, null) &&
+                Service.Map.At(probe) == area)
+            {
+                memory = probe;
+                Set(Intent.Search, probe, true);
+                return true;
+            }
+        }
+        forgetAt = Mathf.Min(forgetAt, now + 1.3f + 1.6f * profile.Curiosity);
+        LookAround(now);
+        return true;
+    }
+
     private bool Investigate(float now, bool run)
     {
         if (now >= forgetAt || area == null) return false;
         Vector3 offset = memory - Player.Position;
+        bool tracking = TrackingPrey(now);
         if (stepMemory)
             listenAgainAt = Mathf.Max(listenAgainAt, now + 3.5f - 2f * profile.Curiosity);
-        if (RepeatingEntrance(now, offset))
+        if (!tracking && RepeatingEntrance(now, offset))
         {
             if (stepMemory || !Player.IsHuman || FindGun() == null)
             {
@@ -251,6 +344,7 @@ internal sealed partial class Agent
         }
         if (offset.sqrMagnitude < 2f || RecentlyFailed(memory, now) || stepMemory && DistractingSteps(offset, now))
         {
+            if (tracking) return SearchPastContact(now);
             forgetAt = 0;
             return false;
         }
@@ -277,6 +371,7 @@ internal sealed partial class Agent
             selected = edge;
         }
         if (selected != null) return FollowPassage(selected, now, Intent.Search, run);
+        if (tracking) return SearchPastContact(now);
         if (stepMemory || distantCue)
         {
             forgetAt = 0;
@@ -314,8 +409,10 @@ internal sealed partial class Agent
     private bool BreakStalemate(Player enemy, float now)
     {
         float gap = Vector3.Distance(Player.Position, enemy.Position);
-        if (enemy != blockedTarget || gap < bestGap - .65f || gap < 2.2f)
+        if (enemy != blockedTarget || gap < bestGap - .65f || gap < 2.2f ||
+            TrackingPrey(now) && (Player.Position - lastAdvance).sqrMagnitude > 9f)
         {
+            lastAdvance = Player.Position;
             blockedTarget = enemy;
             closeSince = now;
             bestGap = gap;

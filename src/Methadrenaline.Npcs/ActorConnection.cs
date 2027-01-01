@@ -160,7 +160,9 @@ internal static class ActorMovementInput
     private static bool Prefix(FpcMotor __instance, ref Vector3 __result)
     {
         if (!NpcService.Motors.TryGetValue(__instance, out var agent)) return true;
-        if (!TryOverride(__instance, out __result))
+        if (agent.FreezeObservedStatue(__instance))
+            __result = Vector3.zero;
+        else if (!TryOverride(__instance, out __result))
             __result = __instance.MovementLocked || __instance.InputLocked
                 ? Vector3.zero : __instance.InputInverted ? -agent.Input : agent.Input;
         return false;
@@ -191,38 +193,37 @@ internal static class ActorBoarding
     }
 }
 
-[HarmonyPatch(typeof(FpcMotor), nameof(FpcMotor.UpdatePosition))]
-internal static class ActorLiftPassenger
-{
-    private static readonly Action<FpcMotor, Vector3> SetMotion = AccessTools.MethodDelegate<Action<FpcMotor, Vector3>>(
-        AccessTools.PropertySetter(typeof(FpcMotor), "MoveDirection"));
-    private static readonly Action<FpcMotor> Move = AccessTools.MethodDelegate<Action<FpcMotor>>(
-        AccessTools.Method(typeof(FpcMotor), "Move"));
-
-    private static bool Prefix(FpcMotor __instance, ref bool __0)
-    {
-        if (!NpcService.Motors.TryGetValue(__instance, out var agent) ||
-            agent.MovingCabin(__instance.MainModule) is not { } cabin) return true;
-        var module = __instance.MainModule;
-        Vector3 velocity = __instance.InputLocked || __instance.MovementLocked ? Vector3.zero :
-            Vector3.ClampMagnitude(agent.Input, 1f) * Mathf.Min(3f, module.MaxMovementSpeed);
-        if (!cabin.WorldspaceBounds.Contains(module.Position + velocity * Time.deltaTime)) velocity = Vector3.zero;
-        SetMotion(__instance, velocity);
-        Move(__instance);
-        __0 = false;
-        return false;
-    }
-}
-
 [HarmonyPatch(typeof(FpcMotor), "GetFrameMove")]
 internal static class ActorFrameMove
 {
     private static bool Prefix(FpcMotor __instance, ref Vector3 __result)
     {
-        if (!NpcService.Motors.ContainsKey(__instance)) return true;
-        __result = __instance.MainModule.Noclip.IsActive ? Vector3.zero :
-            __instance.MoveDirection * Time.deltaTime;
+        if (!NpcService.Motors.TryGetValue(__instance, out var agent)) return true;
+        var module = __instance.MainModule;
+        Vector3 move = module.Noclip.IsActive ? Vector3.zero : __instance.MoveDirection * Time.deltaTime;
+        if (agent.FreezeObservedStatue(__instance))
+            move.x = move.z = 0f;
+        else if (agent.MovingCabin(module) is { } cabin)
+        {
+            var horizontal = Vector3.ClampMagnitude(new Vector3(move.x, 0f, move.z),
+                3f * Mathf.Min(1f, agent.Input.magnitude) * Time.deltaTime);
+            if (!cabin.WorldspaceBounds.Contains(module.Position + horizontal)) horizontal = Vector3.zero;
+            move.x = horizontal.x;
+            move.z = horizontal.z;
+        }
+        __result = move;
         return false;
+    }
+}
+
+[HarmonyPatch(typeof(FirstPersonMovementModule), nameof(FirstPersonMovementModule.OnWaypointMoved))]
+internal static class ActorCabinRotation
+{
+    private static void Postfix(FirstPersonMovementModule __instance, Quaternion __2)
+    {
+        if (__2 != Quaternion.identity && __instance.ModuleReady &&
+            NpcService.Motors.TryGetValue(__instance.Motor, out var agent))
+            agent.RotateWithCabin(__2);
     }
 }
 

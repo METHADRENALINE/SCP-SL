@@ -791,17 +791,31 @@ internal sealed partial class Agent
 
     private bool CanSwing096() => Player.RoleBase is Scp096Role role && role.StateController.RageState == Scp096RageState.Enraged;
 
-    private void Attack(float now)
+    private bool TransitThreat => evacuating || ridingLift || approachLocked && passage?.Lift != null;
+
+    private bool EngageInTransit(float now, bool inCabin)
     {
-        if (beamResponse.Withdrawing) return;
+        if ((!inCabin && !TransitThreat) || visibleEnemy is not { IsAlive: true } target ||
+            Player.IsDisarmed || RoundParticipants.IsCarrier(Player) || now < observationStart ||
+            Player.Role == RoleTypeId.Scp096 && !CanSwing096()) return false;
+        if (inCabin || !Player.IsSCP) return true;
+        var offset = target.Position - Player.Position;
+        float reach = 6f + profile.Boldness * 6f;
+        return offset.sqrMagnitude <= reach * reach || Vector3.Dot(offset, steeringGoal - Player.Position) > 0;
+    }
+
+    private void Attack(float now, bool transit = false)
+    {
+        if (!transit && beamResponse.Withdrawing) return;
         var target = visibleEnemy;
         if (target == null || !(MayAttack(target) || OwesReply(target)) || now < observationStart || now < attackAfter ||
             Player.IsDisarmed || Player.GetEffect<Flashed>()?.IsEnabled == true || RoundParticipants.IsCarrier(Player)) return;
         Vector3 point = AimPoint(target);
-        Vector3 aim = point - Player.Camera.position;
-        float range = aim.magnitude;
+        Vector3 aim = (ObservedStatue ? StatueLandingAim(target) : point) - Player.Camera.position;
+        float range = Vector3.Distance(point, Player.Camera.position);
         float aligned = Vector3.Dot(Player.Camera.forward, aim.normalized);
-        if (aligned < .972f || !CanSeeTarget(target) || !ClearLine(Player.Camera.position, point)) return;
+        if (aligned < .972f || ObservedStatue && !StatueAim.LinedUp(aligned, aim.sqrMagnitude) ||
+            !CanSeeTarget(target) || !ClearLine(Player.Camera.position, point)) return;
 
         if (RoundParticipants.IsHunter(Player))
         {
@@ -814,17 +828,23 @@ internal sealed partial class Agent
             if (Player.RoleBase is Scp3114Role skeleton && (!skeleton.SkeletonIdle ||
                 !skeleton.SubroutineModule.TryGetSubroutine<Scp3114Slap>(out var slap) || !slap.Cooldown.IsReady ||
                 skeleton.SubroutineModule.TryGetSubroutine<Scp3114Strangle>(out var grip) && grip.SyncTarget.HasValue)) return;
-            bool rangedAbility = Player.Role == RoleTypeId.Scp096 && range < 11f || ObservedStatue;
-            if ((!rangedAbility && range >= 2.9f) || !Service.TryAttackSlot() || TryCombatAbility(target, range, now)) return;
+            bool rangedAbility = !transit && (Player.Role == RoleTypeId.Scp096 && range < 11f || ObservedStatue);
+            if ((!rangedAbility && range >= 2.9f) || !Service.TryAttackSlot() ||
+                !transit && TryCombatAbility(target, range, now)) return;
             if (range < 2.9f && ScpStrike(target))
             {
                 attackAfter = now + profile.Range(.55f, .85f);
                 Service.RecordFight();
-                Journal?.Emit("npc.strike", new { range, aligned }, point, target);
+                Journal?.Emit("npc.strike", new { range, aligned, ridingLift, evacuating }, point, target);
             }
             return;
         }
-        if (!AttackWithEquipment(now, range, target)) FireGun(now, range, target);
+        if (transit && now >= nextTransitWeapon && swing == null && !grenadePrimed)
+        {
+            nextTransitWeapon = now + .35f;
+            TrySpecialCombat(target, now, target.Position - Player.Position, false, transit: true);
+        }
+        if (!AttackWithEquipment(now, range, target, transit)) FireGun(now, range, target);
     }
 
     private void FireGun(float now, float range, Player? target)
@@ -849,7 +869,7 @@ internal sealed partial class Agent
             if (gun.StoredAmmo < before)
             {
                 Service.RecordFight();
-                Journal?.Emit("npc.shot", new { item = gun.Type.ToString(), gun.Serial, range, reprisal }, lookGoal, target);
+                Journal?.Emit("npc.shot", new { item = gun.Type.ToString(), gun.Serial, range, reprisal, ridingLift, evacuating }, lookGoal, target);
             }
             attackAfter = now + .4f;
             return;
@@ -905,7 +925,7 @@ internal sealed partial class Agent
         }
         finally { ReturningFire = false; }
         Service.RecordFight();
-        Journal?.Emit("npc.shot", new { item = gun.Type.ToString(), gun.Serial, range, reprisal, burst }, lookGoal, target);
+        Journal?.Emit("npc.shot", new { item = gun.Type.ToString(), gun.Serial, range, reprisal, burst, ridingLift, evacuating }, lookGoal, target);
         if (burst <= 0) burst = random.Next(2, range < 9 ? 7 : 5);
         float rate = gun.Firerate > 20f ? 60f / gun.Firerate : 1f / Mathf.Max(1f, gun.Firerate);
         attackAfter = Mathf.Max(attackAfter, now + Mathf.Max(rate, --burst > 0 ? profile.Range(.09f, .16f) : profile.Range(.28f, .65f)));
@@ -938,7 +958,7 @@ internal sealed partial class Agent
                 return true;
             case Scp173Role statue when statue.SubroutineModule.TryGetSubroutine<Scp173SnapAbility>(out var snap) &&
                 !snap.IsSpeeding && statue.SubroutineModule.TryGetSubroutine<Scp173ObserversTracker>(out var watchers) &&
-                !watchers.IsObserved:
+                !watchers.IsObserved && AimStatueSnap(target):
                 Command(snap.ServerProcessCmd, w =>
                 {
                     w.WriteReferenceHub(target.ReferenceHub);

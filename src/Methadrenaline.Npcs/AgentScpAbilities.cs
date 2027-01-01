@@ -3,6 +3,7 @@ using System.Linq;
 using HarmonyLib;
 using Interactables.Interobjects;
 using BreakableDoor = Interactables.Interobjects.BreakableDoor;
+using ElevatorDoor = Interactables.Interobjects.ElevatorDoor;
 using Interactables.Interobjects.DoorUtils;
 using InventorySystem.Items.MicroHID.Modules;
 using Micro = InventorySystem.Items.MicroHID.MicroHIDItem;
@@ -351,6 +352,41 @@ internal sealed partial class Agent
         return false;
     }
 
+    private void PrepareTransitAttack(float now)
+    {
+        if (Player.RoleBase is Scp939Role dog)
+        {
+            if (focusRequested && dog.SubroutineModule.TryGetSubroutine<Scp939FocusKeySync>(out var focus))
+            {
+                UseAbility(focus, writer => writer.WriteBool(false));
+                focusRequested = false;
+            }
+            if (finishCloud > 0 && dog.SubroutineModule.TryGetSubroutine<Scp939AmnesticCloudAbility>(out var cloud))
+            {
+                UseAbility(cloud, writer => writer.WriteBool(false));
+                finishCloud = 0;
+            }
+            return;
+        }
+        if (now < nextAbility || now < observationStart || visibleEnemy is not { } target ||
+            (target.Position - Player.Position).sqrMagnitude > 16f) return;
+        switch (Player.RoleBase)
+        {
+            case Scp173Role statue when statue.SubroutineModule.TryGetSubroutine<Scp173BreakneckSpeedsAbility>(out var speed) && speed.IsActive:
+                UseAbility(speed);
+                break;
+            case Scp106Role man when man.SubroutineModule.TryGetSubroutine<Scp106StalkAbility>(out var stalk) && stalk.StalkActive:
+                UseAbility(stalk);
+                break;
+            case Scp3114Role skeleton when skeleton.Disguised && skeleton.SubroutineModule.TryGetSubroutine<Scp3114Reveal>(out var reveal):
+                UseAbility(reveal);
+                break;
+            default:
+                return;
+        }
+        nextAbility = now + .45f;
+    }
+
     private bool PlanScpAbility(float now)
     {
         if (RoundParticipants.IsCarrier(Player)) return false;
@@ -384,9 +420,9 @@ internal sealed partial class Agent
                         UseAbility(call);
                     nextAbility = now + 1.15f;
                 }
-                if (enemy == null || range > 9) return TryResurrect(now);
+                if (!TrackingPrey(now) && (enemy == null || range > 9)) return TryResurrect(now);
                 break;
-            case ZombieRole zombie when enemy == null:
+            case ZombieRole zombie when enemy == null && !TrackingPrey(now):
                 if (Player.Health < Player.MaxHealth * .92f &&
                     zombie.SubroutineModule.TryGetSubroutine<ZombieConsumeAbility>(out var consume) &&
                     WorkOnBody(consume, now)) return true;
@@ -443,6 +479,7 @@ internal sealed partial class Agent
                     if (enemy != null || now >= finishDance) UseAbility(dance, writer => writer.WriteBool(false));
                     else { Set(Intent.Ambush, null); return true; }
                 }
+                if (enemy == null && TrackingPrey(now)) return false;
                 if (enemy == null && skeleton.SkeletonIdle &&
                     skeleton.SubroutineModule.TryGetSubroutine<Scp3114Disguise>(out var disguise) &&
                     disguise.Cooldown.IsReady && WorkOnBody(disguise, now)) return true;
@@ -596,6 +633,93 @@ internal sealed partial class Agent
     private bool ObservedStatue => Player.RoleBase is Scp173Role statue &&
         statue.SubroutineModule.TryGetSubroutine<Scp173ObserversTracker>(out var tracker) && tracker.IsObserved;
 
+    private static readonly int StatueSnapMask = LayerMask.GetMask("Default", "Hitbox", "Glass", "Door");
+    private float blinkContact = float.NaN, blinkOffset;
+
+    private float StatueLapseChance(float range) =>
+        StatueAim.LapseChance(profile.AimError, profile.Intelligence, profile.Reaction, range);
+
+    private Vector3 StatueLandingAim(Player target)
+    {
+        var point = target.Position;
+        var direction = Flat(point - Player.Position);
+        if (blinkContact != observationStart)
+        {
+            blinkContact = observationStart;
+            float range = direction.magnitude;
+            blinkOffset = StatueAim.LandingOffset(profile.AimError, range, StatueLapseChance(range),
+                profile.Range(0, 1), profile.Range(-1, 1));
+        }
+        if (target.RoleBase is IFpcRole role) point.y -= role.FpcModule.CharController.height * .5f;
+        return point + Vector3.Cross(Vector3.up, direction.normalized) * blinkOffset;
+    }
+
+    private bool AimStatueSnap(Player target)
+    {
+        var camera = Player.Camera;
+        if (!Physics.Raycast(camera.position, camera.forward, out var hit, 1.5f, StatueSnapMask) ||
+            !hit.collider.TryGetComponent<HitboxIdentity>(out var box) || box.TargetHub != target.ReferenceHub) return false;
+        if (random.NextDouble() >= StatueLapseChance(hit.distance)) return true;
+        attackAfter = Time.realtimeSinceStartup + profile.Range(.35f, .55f);
+        Journal?.Emit("npc.snap_miss", new { distance = hit.distance }, hit.point, target);
+        return false;
+    }
+
+    private bool AimStatueRoute(float now, ref Vector3 look)
+    {
+        if (!walking || now < nextAbility || ridingLift || panelLook.HasValue || approachingCabinPanel ||
+            passage?.Lift != null && approachLocked || Player.IsDisarmed || RoundParticipants.IsCarrier(Player) ||
+            Player.GetEffect<CustomPlayerEffects.Flashed>()?.IsEnabled == true ||
+            openThreshold is ElevatorDoor || Player.RoleBase is not Scp173Role statue ||
+            !statue.SubroutineModule.TryGetSubroutine<Scp173BlinkTimer>(out var timer) || !timer.AbilityReady ||
+            Flat(steeringGoal - Player.Position).sqrMagnitude < .25f ||
+            !FacilityMap.Floor(steeringGoal, out var floor)) return false;
+        look = floor - Player.Camera.position;
+        if (Vector3.Dot(Player.Camera.forward, look.normalized) < .9998f) return true;
+        var enemy = visibleEnemy is { IsAlive: true } target && now >= observationStart && MayAttack(target) &&
+            CanSeeTarget(target) ? target : null;
+        return BlinkStatue(statue, enemy, now, true);
+    }
+
+    private bool BlinkStatue(Scp173Role statue, Player? enemy, float now, bool onRoute)
+    {
+        if (ridingLift || openThreshold is ElevatorDoor || statue.FpcModule is not Scp173MovementModule movement ||
+            !statue.SubroutineModule.TryGetSubroutine<Scp173TeleportAbility>(out var blink)) return false;
+        bool breakneck = statue.SubroutineModule.TryGetSubroutine<Scp173BreakneckSpeedsAbility>(out var speed) && speed.IsActive;
+        float limit = StatueAim.BlinkLimit(Scp173TeleportAbility.BlinkDistance, breakneck);
+        nextAbility = now + .2f;
+        if (!movement.TryGetTeleportPos(limit, out var landing, out var used)) return false;
+        var origin = Player.Position;
+        var step = Flat(landing - origin);
+        if (onRoute)
+        {
+            var route = Flat(steeringGoal - origin);
+            float progress = Vector3.Dot(step, route.normalized);
+            if (!StatueAim.AlongRoute(route.magnitude, progress, step.sqrMagnitude - progress * progress) ||
+                !CanWalkDirect(origin, landing + Vector3.up * movement.CharController.height * .5f, false, null)) return false;
+        }
+        if (area != null)
+            foreach (var edge in area.Exits)
+                if (edge.Lift is { } lift && (lift.WorldspaceBounds.Contains(origin) ||
+                    lift.WorldspaceBounds.Contains(landing + Vector3.up))) return false;
+        var delta = enemy != null ? enemy.Position - landing : Vector3.zero;
+        bool inReticle = enemy != null && StatueAim.CanSnapOnLanding(breakneck, Flat(delta).sqrMagnitude, delta.y) &&
+            !Physics.Linecast(landing, enemy.Position, PlayerRolesUtils.AttackMask);
+        float range = enemy != null ? Vector3.Distance(Player.Camera.position, AimPoint(enemy)) : step.magnitude;
+        UseAbility(blink, writer =>
+        {
+            writer.WriteByte(2);
+            writer.WriteQuaternion(Player.Camera.rotation);
+            writer.WriteFloat(Mathf.Min(used + .1f, limit));
+            writer.WriteReferenceHub(inReticle ? enemy!.ReferenceHub : null!);
+        });
+        Journal?.Emit("npc.blink", new { range, used, limit, breakneck, onRoute, offset = onRoute ? 0f : blinkOffset,
+            inReticle, moved = Flat(Player.Position - origin).magnitude }, landing, enemy);
+        blinkContact = float.NaN;
+        nextAbility = now + .75f;
+        return true;
+    }
+
     private bool TryCombatAbility(Player enemy, float range, float now)
     {
         if (now < nextAbility) return false;
@@ -606,26 +730,9 @@ internal sealed partial class Agent
                 UseAbility(charge);
                 nextAbility = now + 1.2f;
                 return true;
-            case Scp173Role statue when statue.FpcModule is Scp173MovementModule movement &&
-                statue.SubroutineModule.TryGetSubroutine<Scp173ObserversTracker>(out var observers) && observers.IsObserved &&
-                statue.SubroutineModule.TryGetSubroutine<Scp173BlinkTimer>(out var timer) && timer.AbilityReady &&
-                statue.SubroutineModule.TryGetSubroutine<Scp173TeleportAbility>(out var blink):
-                float limit = Scp173TeleportAbility.BlinkDistance;
-                if (statue.SubroutineModule.TryGetSubroutine<Scp173BreakneckSpeedsAbility>(out var speed) && speed.IsActive)
-                    limit *= 1.8f;
-                float distance = Mathf.Clamp(Flat(enemy.Position - Player.Position).magnitude - .8f, .05f, limit);
-                nextAbility = now + .25f;
-                if (!movement.TryGetTeleportPos(distance, out var landing, out var used)) return false;
-                UseAbility(blink, writer =>
-                {
-                    writer.WriteByte(2);
-                    writer.WriteQuaternion(Player.Camera.rotation);
-                    writer.WriteFloat(used + .1f);
-                    writer.WriteReferenceHub(enemy.ReferenceHub);
-                });
-                Journal?.Emit("npc.blink", new { range, used }, landing, enemy);
-                nextAbility = now + .75f;
-                return true;
+            case Scp173Role statue when ObservedStatue &&
+                statue.SubroutineModule.TryGetSubroutine<Scp173BlinkTimer>(out var timer) && timer.AbilityReady:
+                return BlinkStatue(statue, enemy, now, false);
             case Scp3114Role skeleton when range < 1.9f &&
                 skeleton.SubroutineModule.TryGetSubroutine<Scp3114Strangle>(out var strangle) && strangle.Cooldown.IsReady &&
                 !strangle.StrangleTimer.IsReady:

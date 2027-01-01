@@ -13,6 +13,7 @@
     <Compile Include="../../src/Methadrenaline.Npcs/WarheadDecision.cs" Link="Npcs/WarheadDecision.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/DetentionPolicy.cs" Link="Npcs/DetentionPolicy.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/FieldTactics.cs" Link="Npcs/FieldTactics.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/StatueAim.cs" Link="Npcs/StatueAim.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/SurfacePatrol.cs" Link="Npcs/SurfacePatrol.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/BeamResponse.cs" Link="Npcs/BeamResponse.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/PerceptionRules.cs" Link="Npcs/PerceptionRules.cs" />

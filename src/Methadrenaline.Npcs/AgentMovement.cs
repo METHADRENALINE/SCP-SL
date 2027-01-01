@@ -253,12 +253,12 @@ internal sealed partial class Agent
         if (visibleEnemy == null && !crossing && !ridingLift) CheckDoorBehind(now);
         approachingCabinPanel = false;
         steeringOrigin = Player.Position;
-        if (Intent == Intent.Fight && !ridingLift && visibleEnemy != null && ObservedStatue)
+        if (!ridingLift && ObservedStatue)
         {
             if (crossing) crossUntil = now + 5f;
             passageProgressAt = now;
             stuckSince = waypointProgressAt = 0;
-            return;
+            if (Intent == Intent.Fight && !evacuating && visibleEnemy != null) return;
         }
         if (!crossing && !ridingLift && LeaveCell(now)) return;
         if (openThreshold is ElevatorDoor && (passage?.Lift is not { IsReadyForUserInput: true } currentLift ||
@@ -784,7 +784,7 @@ internal sealed partial class Agent
             return;
         }
         foreach (var collider in door!.AllColliders)
-            IgnoreThresholdCollider(collider);
+            if (collider && collider.bounds.size.y > 1f) IgnoreThresholdCollider(collider);
         if (passage?.Lift is not { } chamber || !CabinDoorAnimator(chamber)) return;
 
         Vector3 landing = door.transform.position;
@@ -833,10 +833,10 @@ internal sealed partial class Agent
 
     private bool FaceLiftPanel(ElevatorPanel? panel)
     {
-        if (!CanReachLiftPanel(panel)) return false;
-        panelLook = panel!.transform.position;
+        if (panel == null || !AimAtControl(panel, out var center)) return false;
+        panelLook = center;
         aimingAtControl = true;
-        return Vector3.Dot(Player.Camera.forward, (panelLook.Value - Player.Camera.position).normalized) >= .97f;
+        return Vector3.Dot(Player.Camera.forward, (center - Player.Camera.position).normalized) >= .97f;
     }
 
     private void ResetPathProgress()
@@ -1476,6 +1476,36 @@ internal sealed partial class Agent
             passengerCabin.WorldspaceBounds.Contains(module.Position) ? passengerCabin : null;
     }
 
+    internal bool FreezeObservedStatue(FpcMotor motor)
+    {
+        if (!ObservedStatue) return false;
+        Input = Vector3.zero;
+        if (motor.JumpController != null) motor.JumpController.WantsToJump = false;
+        return true;
+    }
+
+    private bool AimInCombat(Player enemy, float now, bool transit, ref Vector3 look)
+    {
+        var point = transit || enemy.Role == RoleTypeId.Scp939 ? AimPoint(enemy) : lookGoal;
+        if (!CanSeeTarget(enemy) || !ClearLine(Player.Camera.position, point))
+        {
+            visibleEnemy = null;
+            Journal?.Contact(null, default, now, "occluded");
+            NextDecision = Mathf.Min(NextDecision, now);
+            return false;
+        }
+        if (transit) lookGoal = point;
+        if (ObservedStatue) point = StatueLandingAim(enemy);
+        else if (Player.IsHuman && !RoundParticipants.IsHunter(Player))
+        {
+            float deviation = profile.AimError * Vector3.Distance(point, Player.Camera.position) * Mathf.Deg2Rad;
+            point += Player.Camera.right * Mathf.Sin(now * 10.1f + noisePhase) * deviation +
+                Vector3.up * Mathf.Sin(now * 4.7f + noisePhase * .3f) * deviation * .45f;
+        }
+        look = point - Player.Camera.position;
+        return true;
+    }
+
     internal void Step(float now)
     {
         if (Motor == null || Player.RoleBase is not IFpcRole fpc || !fpc.FpcModule.ModuleReady) return;
@@ -1486,6 +1516,8 @@ internal sealed partial class Agent
         {
             SetThreshold(null);
             walking = false;
+            panelLook = null;
+            aimingAtControl = false;
             boardingFloor = null;
             if ((!ridingLift || passage?.Lift != cabin || passage.Destination != cabin.DestinationDoor) &&
                 Service.Map.PassengerRoute(cabin) is { } ride)
@@ -1498,24 +1530,25 @@ internal sealed partial class Agent
                 liftSince = now;
                 repath = stuckSince = 0;
             }
-            StepInCabin(cabin, now);
+            StepInCabin(cabin, fpc.FpcModule, now);
             return;
         }
+        bool holdAtLift = false;
         if (passage?.Lift is { IsReadyForUserInput: false })
         {
             SetThreshold(null);
             if (!ridingLift && boardingFloor is { } fallback)
             {
                 boardingFloor = null;
-                if (Flat(Player.Position - passage.Entrance).sqrMagnitude < 6.25f &&
+                if (!ObservedStatue && !passage.Lift.WorldspaceBounds.Contains(Player.Position) &&
+                    Flat(Player.Position - passage.Entrance).sqrMagnitude < 6.25f &&
                     Mathf.Abs(Player.Position.y - fallback.y) < 3f && !FacilityMap.Floor(Player.Position, out _, 2.1f))
                     fpc.FpcModule.ServerOverridePosition(fallback);
             }
             if (ridingLift || approachLocked && Flat(Player.Position - passage.Entrance).sqrMagnitude < 2f)
             {
                 walking = false;
-                Input = Vector3.zero;
-                return;
+                holdAtLift = true;
             }
         }
         if (openThreshold != null && openThreshold is not ElevatorDoor &&
@@ -1526,7 +1559,7 @@ internal sealed partial class Agent
         if (inCabin && waiting!.DestinationDoor != passage!.Destination && !approachingCabinPanel &&
             panelLook == null && visibleEnemy is { IsAlive: true })
         {
-            StepInCabin(waiting!, now);
+            StepInCabin(waiting!, fpc.FpcModule, now);
             return;
         }
         var module = fpc.FpcModule;
@@ -1534,7 +1567,8 @@ internal sealed partial class Agent
         if (Vector3.Dot(targetDir, Flat(steeringGoal - steeringOrigin)) <= 0f)
             targetDir = Vector3.zero;
         Vector3 forward = targetDir.sqrMagnitude > (silentSpot.HasValue ? .01f : .065f) ? targetDir.normalized : Vector3.zero;
-        bool combat = visibleEnemy is { IsAlive: true } && (inCabin && !panelLook.HasValue ||
+        bool transitCombat = !panelLook.HasValue && !grenadePrimed && !waitingForGlass && EngageInTransit(now, inCabin);
+        bool combat = visibleEnemy is { IsAlive: true } && (transitCombat ||
             Intent == Intent.Fight && !ridingLift && (!approachLocked && !crossing || ObservedStatue));
         bool chasing = Player.Role == RoleTypeId.Scp096 && CanSwing096() && Intent is Intent.Fight or Intent.Search;
         bool rushing = sprint || chasing || now < rushTeslaUntil;
@@ -1596,14 +1630,14 @@ internal sealed partial class Agent
                 break;
             }
         }
-        Input = dir == Vector3.zero ? Vector3.zero : Vector3.Lerp(Input, dir, dt * 13f);
+        Input = holdAtLift || dir == Vector3.zero || ObservedStatue ? Vector3.zero : Vector3.Lerp(Input, dir, dt * 13f);
         module.CurrentMovementState = walking && (chasing || (rushing || gait == Gait.Run) && Player.StaminaRemaining > .11f)
             ? PlayerMovementState.Sprinting : stealth && gait == Gait.Crouch ? PlayerMovementState.Crouching
             : stealth ? PlayerMovementState.Sneaking : PlayerMovementState.Walking;
         if (RoundParticipants.IsCarrier(Player) && !RoundParticipants.IsCarrierIsolated(Player))
             module.CurrentMovementState = PlayerMovementState.Sprinting;
 
-        if (Intent == Intent.Retreat && LooksLikeScp(visibleEnemy) && now >= nextJump && forward != Vector3.zero &&
+        if (Intent == Intent.Retreat && !ObservedStatue && LooksLikeScp(visibleEnemy) && now >= nextJump && forward != Vector3.zero &&
             fpc.FpcModule.IsGrounded && Motor.JumpController != null && MaySidestep(Player.Position))
         {
             nextJump = now + profile.Range(1.6f, 3.5f);
@@ -1612,8 +1646,10 @@ internal sealed partial class Agent
         }
         Vector3 look = keepAim && Intent != Intent.Fight && (visibleEnemy == null || CanSeeTarget(visibleEnemy)) &&
             ClearLine(Player.Camera.position, lookGoal) ? lookGoal - Player.Camera.position : forward;
+        bool watchDoor = passage?.Lift != null && !approachingCabinPanel && (inCabin || !walking);
         if (silentSpot.HasValue) look = silentFacing;
         else if (panelLook.HasValue) look = panelLook.Value - Player.Camera.position;
+        else if (watchDoor) look = inCabin ? CabinDoorLook(waiting!) : Flat(passage!.Entrance - Player.Position);
         else if (decision == nameof(LookAround)) look = glanceDirection;
         else if (now < alertUntil && !combat && !ridingLift && !crossing && !approachLocked &&
             ClearLine(Player.Camera.position, shotBearing))
@@ -1622,26 +1658,11 @@ internal sealed partial class Agent
             look += Vector3.down * .35f;
         if (!panelLook.HasValue && grenadePrimed) look = flashTarget - Player.Camera.position;
         else if (!panelLook.HasValue && combat && visibleEnemy is { IsAlive: true } enemy)
-        {
-            var point = inCabin || enemy.Role == RoleTypeId.Scp939 ? AimPoint(enemy) : lookGoal;
-            if (!CanSeeTarget(enemy) || !ClearLine(Player.Camera.position, point))
-            {
-                combat = false;
-                visibleEnemy = null;
-                Journal?.Contact(null, default, now, "occluded");
-                NextDecision = Mathf.Min(NextDecision, now);
-            }
-            if (Player.IsHuman && Intent == Intent.Fight && !RoundParticipants.IsHunter(Player))
-            {
-                float deviation = profile.AimError * Vector3.Distance(point, Player.Camera.position) * Mathf.Deg2Rad;
-                point += Player.Camera.right * Mathf.Sin(now * 10.1f + noisePhase) * deviation +
-                    Vector3.up * Mathf.Sin(now * 4.7f + noisePhase * .3f) * deviation * .45f;
-            }
-            if (combat) look = point - Player.Camera.position;
-        }
+            combat = AimInCombat(enemy, now, transitCombat, ref look);
+        bool routeBlink = ObservedStatue && (!combat || transitCombat) && AimStatueRoute(now, ref look);
         if (look.sqrMagnitude > .016f)
         {
-            bool focused = panelLook.HasValue || keepAim || now < alertUntil;
+            bool focused = routeBlink || combat || watchDoor || panelLook.HasValue || keepAim || now < alertUntil;
             float speed = panelLook.HasValue ? Mathf.Max(500f, profile.TurnSpeed) : Soldier && (combat || now < alertUntil) ? Mathf.Max(380f, profile.TurnSpeed) : profile.TurnSpeed;
             float goalYaw = Mathf.Atan2(look.x, look.z) * Mathf.Rad2Deg + (focused ? 0f : profile.Scan * (sprint ? .34f : 1f));
             float goalPitch = Mathf.Atan2(look.y, Flat(look).magnitude) * Mathf.Rad2Deg;
@@ -1652,7 +1673,7 @@ internal sealed partial class Agent
         else if (Cries.Hunting && Pitch < 0f)
             Pitch = Mathf.MoveTowards(Pitch, 0f, profile.TurnSpeed * dt * .64f);
         FinishFlash(now);
-        if (combat) Attack(now);
+        if (combat && !routeBlink) Attack(now, transitCombat);
     }
 
     private static Vector3 Flat(Vector3 value) => new(value.x, 0, value.z);

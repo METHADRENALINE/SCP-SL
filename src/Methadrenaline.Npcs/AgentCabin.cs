@@ -10,6 +10,8 @@ namespace Methadrenaline.Npcs;
 internal sealed partial class Agent
 {
     private ElevatorChamber? berthCabin;
+    private ElevatorChamber? alertCabin;
+    private Vector3 localShot;
     private readonly float[] berthClearance = new float[9];
     private Vector3 localBerth;
     private float nextBerth;
@@ -22,6 +24,7 @@ internal sealed partial class Agent
     {
         waitForBoarding = reversalAfter = landingChoiceUntil = watchPanelUntil = glanceUntil = 0;
         lastArrival = null;
+        alertCabin = null;
         watchedPanel = null;
         allyBehind = alarmChecked = returningFromThreat = checkingPursuit = signalReady = false;
     }
@@ -140,7 +143,7 @@ internal sealed partial class Agent
     private void ObserveLiftSignal(float now)
     {
         if (watchedPanel == null || now >= watchPanelUntil) return;
-        Vector3 point = watchedPanel.transform.position;
+        Vector3 point = ControlCenter(watchedPanel);
         if (!CanInspect(point + (Player.Camera.position - point).normalized * .24f, 12f)) return;
         bool ready = watchedPanel.AssignedChamber.IsReadyForUserInput;
         if (signalReady && !ready)
@@ -165,11 +168,11 @@ internal sealed partial class Agent
         ObserveLiftSignal(now);
         if (checkingPursuit)
         {
-            if (watchedPanel != null && (!signalReady || now < glanceUntil) && CanReachLiftPanel(panel))
+            if (watchedPanel != null && (!signalReady || now < glanceUntil) && AimAtControl(panel, out var point))
             {
                 Set(Intent.Wait, null);
                 UpdateRoute(now);
-                panelLook = panel.transform.position;
+                panelLook = point;
                 return true;
             }
             lastArrival = null;
@@ -205,7 +208,7 @@ internal sealed partial class Agent
         {
             Set(Intent.Wait, null);
             UpdateRoute(now);
-            panelLook = panel.transform.position;
+            panelLook = ControlCenter(panel);
             return true;
         }
         lastArrival = null;
@@ -297,37 +300,71 @@ internal sealed partial class Agent
         if (visibleEnemy == null && !TryReprisal(now, keepRoute: true)) TryCabinAid(now);
     }
 
-    private void StepInCabin(ElevatorChamber cabin, float now)
+    internal void RotateWithCabin(Quaternion rotation)
+    {
+        Yaw += Mathf.DeltaAngle(0f, rotation.eulerAngles.y);
+        Input = rotation * Input;
+    }
+
+    private void RememberShot(Vector3 source, Vector3 estimate)
+    {
+        shotBearing = estimate;
+        alertCabin = null;
+        if (Player.RoleBase is not IFpcRole role) return;
+        var cabin = MovingCabin(role.FpcModule) ?? passage?.Lift;
+        if (cabin == null) return;
+        var bounds = cabin.WorldspaceBounds;
+        if (!bounds.Contains(Player.Position) || !bounds.Contains(source)) return;
+        alertCabin = cabin;
+        localShot = bounds.WorldToLocal(Vector3.Lerp(source, estimate, .35f));
+    }
+
+    private Vector3 CabinDoorLook(ElevatorChamber cabin)
+    {
+        var door = cabin.DestinationDoor;
+        if (door == null) return Vector3.zero;
+        var bounds = cabin.WorldspaceBounds;
+        var offset = door.transform.InverseTransformDirection(door.transform.position - door.TargetPosition);
+        var opening = cabin.transform.position + bounds.Rotation * offset;
+        var outward = Flat(opening - bounds.Bounds.center).normalized;
+        return Flat(opening - Player.Position) + outward * .35f;
+    }
+
+    private void StepInCabin(ElevatorChamber cabin, FirstPersonMovementModule module, float now)
     {
         var position = Player.Position;
+        var bounds = cabin.WorldspaceBounds;
         Vector3 target = Berth(cabin, now);
         Vector3 look = Vector3.zero;
-        if (visibleEnemy is { IsAlive: true } enemy && CanSeeTarget(enemy))
+        bool combat = false;
+        if (!grenadePrimed && EngageInTransit(now, true) && visibleEnemy is { IsAlive: true } enemy &&
+            AimInCombat(enemy, now, true, ref look))
         {
-            var point = AimPoint(enemy);
-            look = point - Player.Camera.position;
+            combat = true;
             var away = Flat(position - enemy.Position).normalized;
             var side = Vector3.Cross(Vector3.up, away);
-            float drift = Mathf.Sin(now * 2.4f + noisePhase);
-            var bounds = cabin.WorldspaceBounds;
-            var local = bounds.WorldToLocal(target + away * .55f + side * drift * .9f);
+            float drift = Mathf.Sin(now * (1.8f + profile.Boldness) + noisePhase);
+            bool close = Player.IsSCP || Player.CurrentItem?.Type == ItemType.SCP1509;
+            var desired = close && bounds.Contains(enemy.Position)
+                ? enemy.Position + away * .95f + side * drift * .32f
+                : target + away * (.35f + .4f * profile.SelfPreservation) + side * drift * .85f;
+            var local = bounds.WorldToLocal(desired);
             var size = bounds.Bounds.extents;
             float x = Mathf.Max(0, size.x - .45f), z = Mathf.Max(0, size.z - .45f);
             target = bounds.LocalToWorld(new Vector3(Mathf.Clamp(local.x, -x, x), local.y, Mathf.Clamp(local.z, -z, z)));
-            Attack(now);
         }
         var delta = Flat(target - position);
-        Input = delta.sqrMagnitude > .012f ? Vector3.ClampMagnitude(delta * 2f, 1f) : Vector3.zero;
-        if (look == Vector3.zero)
-        {
-            var landing = cabin.CurSequence is ElevatorChamber.ElevatorSequence.DoorClosing or
-                ElevatorChamber.ElevatorSequence.MovingAway ? cabin.PreviousDoor : cabin.DestinationDoor;
-            look = now < alertUntil ? shotBearing - Player.Camera.position :
-                landing != null ? Flat(landing.transform.position - position) : Input;
-        }
+        module.CurrentMovementState = PlayerMovementState.Walking;
+        Input = !ObservedStatue && delta.sqrMagnitude > .025f ? Vector3.ClampMagnitude(delta * 2f, 1f) : Vector3.zero;
+        if (!combat)
+            look = now < alertUntil && alertCabin == cabin
+                ? Flat(bounds.LocalToWorld(localShot) - position)
+                : CabinDoorLook(cabin);
         if (look.sqrMagnitude < .01f) return;
-        float turn = profile.TurnSpeed * Time.fixedDeltaTime;
+        float turn = (combat && Soldier ? Mathf.Max(380f, profile.TurnSpeed) : profile.TurnSpeed) * Time.fixedDeltaTime;
         Yaw = Mathf.MoveTowardsAngle(Yaw, Mathf.Atan2(look.x, look.z) * Mathf.Rad2Deg, turn);
-        Pitch = Mathf.MoveTowards(Pitch, Mathf.Atan2(look.y, Flat(look).magnitude) * Mathf.Rad2Deg, turn);
+        float pitchGoal = Mathf.Atan2(look.y, Flat(look).magnitude) * Mathf.Rad2Deg;
+        Pitch = Mathf.MoveTowards(Pitch, Mathf.Clamp(pitchGoal, -75f, 75f), turn * .64f);
+        if (combat) Attack(now, true);
     }
 }

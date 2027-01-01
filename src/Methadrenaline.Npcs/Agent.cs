@@ -62,7 +62,7 @@ internal sealed partial class Agent
         {
             if (!Cries.Careful) return pitch;
             bool fighting = visibleEnemy is { IsAlive: true } enemy && enemy.Role != RoleTypeId.Scp096 &&
-                (Intent == Intent.Fight || ridingLift || enemy.Role == RoleTypeId.Scp173);
+                (Intent == Intent.Fight || TransitThreat || enemy.Role == RoleTypeId.Scp173);
             bool interacting = keepAim && !Goal.HasValue &&
                 Intent is Intent.Loot or Intent.Objective && decision != nameof(TryScoutRoom) &&
                 (lookGoal - Player.Camera.position).sqrMagnitude <= 9f;
@@ -211,7 +211,7 @@ internal sealed partial class Agent
     {
         var eye = Player.Camera;
         float range = SightRange();
-        if (Player.IsHuman && area != null && !ridingLift) ObserveStorage(now);
+        if (Player.IsHuman && area != null && !ridingLift && !evacuating && !approachLocked && !crossing) ObserveStorage(now);
         if (!sawComputer && Player.IsHuman && Service.Computer?.RoleBase is PlayerRoles.PlayableScps.Scp079.Scp079Role computer &&
             computer.SubroutineModule.TryGetSubroutine<PlayerRoles.PlayableScps.Scp079.Cameras.Scp079CurrentCameraSync>(out var sync) &&
             sync.CurrentCamera is { } camera)
@@ -222,6 +222,13 @@ internal sealed partial class Agent
         }
         Player? best = null;
         float bestScore = float.MaxValue;
+        bool tracking = TrackingPrey(now);
+        if (quarryWeight > 0 && !tracking)
+        {
+            focusedEnemy = null;
+            focusUntil = quarryWeight = 0;
+        }
+        float rememberedDistance = tracking ? (preyCue - eye.position).sqrMagnitude : 0f;
         foreach (var other in Service.Scene)
         {
             if (other == Player || !other.IsAlive || other.Role == RoleTypeId.Scp079) continue;
@@ -230,11 +237,13 @@ internal sealed partial class Agent
                 RoundParticipants.Mode is "plain" or "blackout" &&
                 !RoundParticipants.IsCouncilAgent(Player)) continue;
             float distance = (other.Position - eye.position).sqrMagnitude;
-            float score = other == focusedEnemy && now < focusUntil ? distance * .45f :
+            float score = other == focusedEnemy && now < focusUntil ? distance * (tracking ? quarryWeight : .45f) :
                 other == visibleEnemy ? distance * .68f : distance;
             if (cardRevengeTarget) score *= .5f;
             if (distance > range * range) continue;
             if (Player.Role == RoleTypeId.Scp096 && distance <= 18f * 18f && ActiveBeam(other)) score *= .015f;
+            if (tracking && other != focusedEnemy &&
+                !PerceptionRules.PreferChallenger(score, rememberedDistance, now - lastPreyCue, quarryWeight)) continue;
             bool recognize = Player.IsHuman && other.Role == RoleTypeId.Scp096;
             if (recognize && Cries.Hunting) score *= .15f;
             bool candidate = score < bestScore && MayAttack(other);
@@ -247,15 +256,22 @@ internal sealed partial class Agent
 
         if (best != null)
         {
-            if (best != focusedEnemy)
+            bool reacquired = tracking && best == focusedEnemy;
+            if (CanHuntPrey)
+                RememberPrey(best, now, reacquired);
+            else
             {
-                focusedEnemy = best;
-                focusUntil = now + .5f + .72f * profile.Intelligence + profile.Range(0f, .32f);
+                if (best != focusedEnemy)
+                {
+                    focusedEnemy = best;
+                    focusUntil = now + .5f + .72f * profile.Intelligence + profile.Range(0f, .32f);
+                }
+                forgetAt = now + profile.Range(4.5f, 8.5f);
             }
-            if (visibleEnemy != best) observationStart = now + (Soldier || LooksLikeScp(best) ? profile.Reaction * .35f : profile.Reaction);
+            if (visibleEnemy != best)
+                observationStart = now + profile.Reaction * (reacquired ? .2f : Soldier || LooksLikeScp(best) ? .35f : 1f);
             lastObservation = memory = best.Position;
             stepMemory = false;
-            forgetAt = now + profile.Range(4.5f, 8.5f);
         }
         else if (visibleEnemy != null)
         {
@@ -263,7 +279,8 @@ internal sealed partial class Agent
         }
         visibleEnemy = best;
         Journal?.Contact(best, lastObservation, now, "vision");
-        if (best == null && Player.IsHuman) CheckGoggles(now);
+        if (TransitThreat && Player.IsSCP) PrepareTransitAttack(now);
+        if (best == null && Player.IsHuman && !evacuating && !ridingLift && !approachLocked && !crossing) CheckGoggles(now);
     }
 
     internal void HearCry(Vector3 point, float now)
@@ -283,6 +300,7 @@ internal sealed partial class Agent
             HearAt(cryOrigin, "cry");
             if (visibleEnemy == null && now >= alertUntil)
             {
+                alertCabin = null;
                 shotBearing = cryOrigin;
                 alertUntil = now + profile.Range(.55f, 1.25f);
             }
@@ -330,6 +348,12 @@ internal sealed partial class Agent
         if (source == Player || visibleEnemy != null || Submerged(source) || Player.Role is RoleTypeId.Scp079) return;
         float now = Time.realtimeSinceStartup;
         if (now < nextHear && (!gunshot || now < nextShotCue)) return;
+        if (TrackingPrey(now))
+        {
+            if (now >= nextHear && (!CanSeeTarget(source) || MayAttack(source)))
+                FollowPreySound(point, gunshot ? "gunshot" : cue, now);
+            return;
+        }
         if (!gunshot)
         {
             if (cue is "door" or "step" && now < listenAgainAt) return;
@@ -346,7 +370,7 @@ internal sealed partial class Agent
         if (gunshot && now >= nextShotCue)
         {
             var bearing = EstimateBearing(point);
-            shotBearing = bearing + Vector3.up * .4f;
+            RememberShot(point, bearing + Vector3.up * .4f);
             alertUntil = now + profile.Range(.55f, 1.1f);
             nextShotCue = now + .28f;
             NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * (Soldier ? .25f : .45f));
@@ -361,7 +385,13 @@ internal sealed partial class Agent
     internal void HearAt(Vector3 point, string cue)
     {
         float now = Time.realtimeSinceStartup;
-        if (now < nextHear || visibleEnemy != null || now < forgetAt - 3) return;
+        if (now < nextHear || visibleEnemy != null) return;
+        if (TrackingPrey(now))
+        {
+            FollowPreySound(point, cue, now);
+            return;
+        }
+        if (now < forgetAt - 3) return;
         RememberSound(EstimateBearing(point), now, cue is "step" or "door");
         Journal?.Emit("npc.sound", new { cue, remembered = true, duration = forgetAt - now }, memory);
     }
@@ -394,14 +424,13 @@ internal sealed partial class Agent
         float now = Time.realtimeSinceStartup;
         threatenUntil = now + 3;
         NextDecision = Mathf.Min(NextDecision, now + profile.Reaction * .45f);
-        if (!seen) return;
         if (Player.RoleBase is IFpcRole fpc && (ridingLift || MovingCabin(fpc.FpcModule) != null))
         {
-            shotBearing = EstimateBearing(source.Position);
+            RememberShot(source.Position, EstimateBearing(source.Position));
             alertUntil = now + .85f;
             NextDecision = Mathf.Min(NextDecision, now);
         }
-        if (visibleEnemy == null) Hear(source, source.Position, true);
+        if (seen && visibleEnemy == null) Hear(source, source.Position, true);
     }
 
     internal void Think(float now)
@@ -504,7 +533,11 @@ internal sealed partial class Agent
         if (emergency != evacuating)
         {
             evacuating = emergency;
-            if (emergency) avoid.Clear();
+            if (emergency)
+            {
+                avoid.Clear();
+                ResetBeamResponse();
+            }
             if (!crossing && !ridingLift && openThreshold == null)
             {
                 approachLocked = false;
@@ -519,12 +552,17 @@ internal sealed partial class Agent
         if (crossing || (ridingLift || approachLocked) && passage?.Lift != null)
         {
             if (ridingLift) ObserveCabin(now);
+            else if (evacuating || passage?.Lift != null) Observe(now);
             UpdateRoute(now);
             return;
         }
         if (area == null)
         {
-            if (passage?.Lift != null) UpdateRoute(now);
+            if (passage?.Lift != null)
+            {
+                Observe(now);
+                UpdateRoute(now);
+            }
             else { walking = false; Input = Vector3.zero; Goal = null; }
             return;
         }
@@ -573,7 +611,7 @@ internal sealed partial class Agent
             !RoundParticipants.IsCarrierIsolated(Player))
         {
             if (now < dodgeUntil && visibleEnemy == null) Flee(friendlyShot, now);
-            else if (travel == null && !crossing && !approachLocked && now >= leaveAfter &&
+            else if (travel == null && !crossing && !approachLocked && now >= leaveAfter && !TrackingPrey(now) &&
                 searchCorner == null && Intent is Intent.Explore or Intent.Search or Intent.Loot or Intent.Follow &&
                 (Intent != Intent.Loot || Goal.HasValue && supplies is { } loot && !UsefulLoot.IsCard(loot.Type)))
                 LeaveRoom(now);
@@ -747,7 +785,8 @@ internal sealed partial class Agent
     {
         if (Player.IsSCP)
         {
-            if (!PlanScpAbility(now) && !TryGenerator(now) && !CheckReinforcementGate(now)) Pursue(now, swift: false);
+            if (!PlanScpAbility(now) && (TrackingPrey(now) || !TryGenerator(now) && !CheckReinforcementGate(now)))
+                Pursue(now, swift: false);
             return;
         }
         if (Player.IsDisarmed && Player.DisarmedBy is { IsAlive: true } guard)
@@ -943,7 +982,13 @@ internal sealed partial class Agent
             Set(Intent.Fight, target, swift || (target - Player.Position).sqrMagnitude > 18f, false, AimPoint(visibleEnemy));
             return;
         }
-        if (Investigate(now, swift)) return;
+        if (visibleEnemy != null && TrackingPrey(now))
+        {
+            Set(Intent.Search, memory, true, aim: AimPoint(visibleEnemy));
+            NextDecision = Mathf.Min(NextDecision, observationStart);
+            return;
+        }
+        if (Investigate(now, swift || TrackingPrey(now))) return;
         if (!Advance(now, RoamingDestination(now), Intent.Search, swift)) Wander(now, Intent.Search, swift);
     }
 
