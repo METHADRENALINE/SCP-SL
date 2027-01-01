@@ -54,7 +54,7 @@ internal sealed partial class Agent
         {
             if (other == Player || !other.IsAlive || other.RoleBase is not IFpcRole ||
                 (other.Position - Player.Position).sqrMagnitude > 81f || cabin.Contains(other.Position) ||
-                !CanSeeTarget(other) || Enemies(Player, other)) continue;
+                !CanSeeTarget(other) || Enemies(Player, other) || Distrust(other)) continue;
             allyBehind = true;
             friend |= other == partner;
             if (friend) break;

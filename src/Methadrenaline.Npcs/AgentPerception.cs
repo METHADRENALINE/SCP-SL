@@ -48,6 +48,7 @@ internal sealed partial class Agent
 
     internal void ResetRoundKnowledge()
     {
+        ResetTrust();
         ResetDogKnowledge();
         System.Array.Clear(footsteps, 0, footsteps.Length);
         visited.Clear();

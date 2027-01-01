@@ -403,7 +403,7 @@ internal sealed partial class Agent
         foreach (var other in Service.Scene)
         {
             if (other == Player || other.IsDestroyed || !other.IsNpc || !other.IsHuman || other.IsDisarmed ||
-                other.Faction != Player.Faction || (other.Position - weapon).sqrMagnitude > 16f) continue;
+                other.Faction != Player.Faction || Distrust(other) || (other.Position - weapon).sqrMagnitude > 16f) continue;
             if (Service.Find(other.ReferenceHub) is { Intent: Intent.Loot } teammate &&
                 teammate.InspectingDisplay(weapon, now) && CanSeeTarget(other)) return true;
         }

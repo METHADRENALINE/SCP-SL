@@ -29,15 +29,16 @@ internal sealed partial class Agent
     {
         foreach (var other in introductions) other.introductions.Remove(this);
         introductions.Clear();
-        if (companion != null) companion.LeavePair();
         LeavePair();
     }
 
     private void LeavePair()
     {
-        if (partner == companion?.Player) partner = null;
+        var other = companion;
+        if (partner == other?.Player) partner = null;
         companion = null;
         companionSeenAt = rescueUntil = nextRescue = 0;
+        if (other?.companion == this) other.LeavePair();
     }
 
     private void ConsiderFriend(Player other, float now)
@@ -58,7 +59,7 @@ internal sealed partial class Agent
 
     private bool OpenToFriend(Agent peer, float now) =>
         !Player.IsDisarmed && !RoundParticipants.IsCouncilAgent(Player) && now >= threatenUntil &&
-        visibleEnemy == null && !RemembersCardThief(peer) && CanSeeTarget(peer.Player);
+        visibleEnemy == null && !RemembersCardThief(peer) && !Distrust(peer.Player) && CanSeeTarget(peer.Player);
 
     private float Openness() =>
         FriendshipPolicy.Openness(profile.Curiosity, profile.SelfPreservation, fightsRivalCivilians);
@@ -82,7 +83,7 @@ internal sealed partial class Agent
 
     private bool TryStayWithFriend(float now)
     {
-        if (companion == null || now < threatenUntil || visibleEnemy != null) return false;
+        if (companion == null || Distrust(companion.Player) || now < threatenUntil || visibleEnemy != null) return false;
         var other = companion.Player;
         if (other.IsDestroyed || !other.IsAlive) return false;
         if (other.DisarmedBy == Player) return EscortPrisoner(now);
@@ -105,7 +106,7 @@ internal sealed partial class Agent
 
     private bool TryProtectFriend(float now)
     {
-        if (companion is not { } peer || Player.IsDisarmed || now < cuffRefusedUntil || grenadePrimed ||
+        if (companion is not { } peer || Distrust(peer.Player) || Player.IsDisarmed || now < cuffRefusedUntil || grenadePrimed ||
             LooksLikeScp(visibleEnemy) || !CanSeeTarget(peer.Player) || peer.Player.IsDisarmed) return false;
         var other = peer.Player;
         float distance = Vector3.Distance(Player.Position, other.Position);

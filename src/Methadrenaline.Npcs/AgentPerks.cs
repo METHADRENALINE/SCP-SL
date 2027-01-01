@@ -190,7 +190,7 @@ internal sealed partial class Agent
             foreach (var ally in Service.Scene)
             {
                 if (ally == Player || ally.IsDestroyed || !ally.IsAlive || !ally.IsHuman || ally.Faction != Player.Faction ||
-                    Enemies(Player, ally) || !CanNotice(ally, eye.position, eye.forward, Mathf.Min(12f, SightRange())) ||
+                    Enemies(Player, ally) || Distrust(ally) || !CanNotice(ally, eye.position, eye.forward, Mathf.Min(12f, SightRange())) ||
                     ally.Health >= ally.MaxHealth * mostHurt) continue;
                 patient = ally;
                 mostHurt = ally.Health / ally.MaxHealth;
@@ -198,7 +198,7 @@ internal sealed partial class Agent
             aidUntil = now + 1.5f;
         }
         if (patient is not { IsDestroyed: false, IsAlive: true } target || now >= aidUntil ||
-            !CanHealByShot(Player, target) || Enemies(Player, target) || target.Health >= target.MaxHealth ||
+            !CanHealByShot(Player, target) || Enemies(Player, target) || Distrust(target) || target.Health >= target.MaxHealth ||
             !CanNotice(target, Player.Camera.position, Player.Camera.forward, Mathf.Min(12f, SightRange()))) return false;
         var aim = AimPoint(target);
         Set(Intent.Support, null, aim: aim);

@@ -137,15 +137,21 @@ internal sealed partial class Agent
             Hear(source, source.Position, 10f, "voice");
             return;
         }
-        if (!UsesRadio || Receiver(Player) is not { IsUsable: true } receiver ||
-            Receiver(source) is not { IsUsable: true } transmitter) return;
-        int range = Mathf.Max((int)receiver.RangeLevel, (int)transmitter.RangeLevel);
-        if (range < 0 || range >= receiver.Base.Ranges.Length ||
-            !receiver.Base.Ranges[range].CheckRange(Player.Position, source.Position, out _)) return;
+        if (!SharesRadio(source, out int range)) return;
         nextVoice = now + .45f;
         listeningUntil = now + profile.Range(1.4f, 3.2f) * (1f + profile.Hearing * .12f);
         Journal?.Emit("npc.sound", new { cue = "radio", range, duration = listeningUntil - now });
         NextDecision = Mathf.Min(NextDecision, now + profile.Reaction);
+    }
+
+    private bool SharesRadio(Player source, out int range)
+    {
+        range = -1;
+        if (!UsesRadio || Receiver(Player) is not { IsUsable: true } receiver ||
+            Receiver(source) is not { IsUsable: true } transmitter) return false;
+        range = Mathf.Max((int)receiver.RangeLevel, (int)transmitter.RangeLevel);
+        return range >= 0 && range < receiver.Base.Ranges.Length &&
+            receiver.Base.Ranges[range].CheckRange(Player.Position, source.Position, out _);
     }
 
     private void ReadDisplays(float now)

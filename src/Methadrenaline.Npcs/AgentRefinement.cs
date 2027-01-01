@@ -470,7 +470,7 @@ internal sealed partial class Agent
             foreach (var ally in Service.Scene)
             {
                 if (ally == Player || !ally.IsAlive ||
-                    (ally.Faction != Player.Faction && companion?.Player != ally) || !CanSeeTarget(ally)) continue;
+                    (ally.Faction != Player.Faction && companion?.Player != ally) || Distrust(ally) || !CanSeeTarget(ally)) continue;
                 if (Flat(ally.Position - input).sqrMagnitude > 9f && Flat(ally.Position - output).sqrMagnitude > 12f) continue;
                 if (!machine.IsUpgrading && ally.CurrentItem is not KeycardItem && ally != partner) continue;
                 candidate = ally;

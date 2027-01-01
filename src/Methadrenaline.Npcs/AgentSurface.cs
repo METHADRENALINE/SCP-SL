@@ -121,7 +121,7 @@ internal sealed partial class Agent
     private void ThinkSurfaceSurvivor(float now)
     {
         returnToPanel = false;
-        if (TryReprisal(now)) return;
+        if (TryReprisal(now) || TryCaution(now)) return;
         if (Player.IsHuman && !Player.IsDisarmed && ContinueDefense(now)) return;
         if (Player.IsSCP)
         {
