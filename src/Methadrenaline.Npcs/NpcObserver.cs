@@ -91,6 +91,9 @@ internal sealed partial class Agent
     {
         if (Player.Role == RoleTypeId.Scp079) return "Monitoring cameras";
         if (waitingForGlass) return "Waiting for glass to break";
+        if (decision is nameof(TryInspectCandyLab) or nameof(CrossCandyDoor)) return "Checking the candy lab";
+        if (decision == nameof(TryCandyBowl)) return "Taking candy from SCP 330";
+        if (decision == nameof(ClaimCheckpoint)) return "Claiming a shop";
         if (panelLook.HasValue) return ridingLift ? "Selecting a floor" : "Calling a lift";
         if (grenadePrimed) return "Preparing a grenade";
         if (readingZone.HasValue) return "Studying the map";
@@ -100,8 +103,10 @@ internal sealed partial class Agent
                 nameof(TryTuneGun) => "Modifying a weapon",
                 nameof(TryGenerator) => Player.IsSCP ? "Disabling a generator" : "Activating a generator",
                 nameof(TryBreakRecontainmentGlass) => "Breaking the containment glass",
-                nameof(TryUpgradeCard) or nameof(WaitForRefinement) or nameof(OperateRefiner) or nameof(WorkWithRefinementGroup) =>
-                    Service.Refinement.Collecting(this) ? "Collecting the upgraded card" : "Upgrading a card in SCP 914",
+                nameof(TryRefine) or nameof(WaitForRefinement) or nameof(OperateRefiner) or nameof(WorkWithRefinementGroup) =>
+                    Service.Refinement.Find(this) is { Submitted: true, IsCard: true }
+                        ? Service.Refinement.Collecting(this) ? "Collecting the upgraded card" : "Upgrading a card in SCP 914"
+                        : Service.Refinement.Collecting(this) ? "Collecting the upgraded item" : "Upgrading an item in SCP 914",
                 nameof(TryWarhead) or nameof(FollowPassage) or nameof(WalkSurface) or nameof(TryScoutRoom) => "Attempting to start the warhead",
                 _ => ""
             };
@@ -118,7 +123,6 @@ internal sealed partial class Agent
                 FacilityZone.Surface => "Heading to the surface",
                 _ => ""
             },
-            nameof(TryInspectCandyLab) => "Checking the candy lab",
             nameof(SweepForSupplies) or nameof(TryScoutRoom) => "Checking the room for supplies",
             nameof(TryHeal) or nameof(TryUseAid) or nameof(MoveDuringTreatment) => "Recovering health",
             nameof(TryCandy) => "Eating candy",
@@ -176,10 +180,10 @@ internal sealed partial class Agent
                 CardGoal.Gate => "Seeks gate access",
                 _ => "Seeks checkpoint access"
             });
-            if (likesRefining) preferences.Add("Favors SCP 914");
-        if (StealsRefinedCards) preferences.Add("Steals upgraded cards");
             if (fightsRivalCivilians) preferences.Add("Attacks rival civilians");
         }
+        if (likesRefining) preferences.Add("Favors SCP 914");
+        if (StealsRefinedCards) preferences.Add("Steals upgraded cards");
         if (Player.Team == Team.FoundationForces && prefersDetention) preferences.Add("Prefers arrests");
         if (Soldier && alternateGate) preferences.Add("Takes the other gate");
         if (tunesWeapons) preferences.Add("Modifies weapons");

@@ -45,7 +45,8 @@ internal sealed partial class Agent
     private void RestoreSidearm(float now)
     {
         if (readyWeaponAt == 0 || now < readyWeaponAt) return;
-        if (now > readyWeaponAt + 3f || Player.IsDisarmed || Player.CurrentItem is not (null or KeycardItem))
+        if (now > readyWeaponAt + 3f || Player.IsDisarmed || Player.CurrentItem is not (null or KeycardItem) &&
+            Player.CurrentItem.Type != ItemType.Medkit)
         {
             readyWeaponAt = 0;
             return;
@@ -108,19 +109,22 @@ internal sealed partial class Agent
 
     private bool TryUseAid(float now, bool cabin = false)
     {
-        if (ActivePerk<Vampire>(Player) != null || Player.IsDisarmed || grenadePrimed) return false;
+        if (Player.IsDisarmed || grenadePrimed) return false;
+        if (ActivePerk<Vampire>(Player) != null) return !cabin && TryCandy(now);
         float missing = 1f - Player.Health / Player.MaxHealth;
-        var pizzas = ActivePerk<PizzaMan>(Player)?.Pizzas;
-        bool split = !cabin && missing <= 0f && ActivePerk<Mitosis>(Player) != null;
+        bool arrest = Player.HasEffect<CardiacArrest>();
+        bool split = !arrest && !cabin && missing <= 0f && ActivePerk<Mitosis>(Player) != null;
         Item? choice = null;
         float best = 0;
         foreach (var item in Player.Items)
         {
-            bool pizza = item.Type == ItemType.Medkit && pizzas?.Contains(item.Serial) == true;
+            bool pizza = item.Type == ItemType.Medkit && KnowsPizza(item.Serial);
             float score = item.Type switch
             {
-                ItemType.Medkit when pizza => Player.MaxArtificialHealth - Player.ArtificialHealth < 5f || split
-                    ? 0f : cabin ? 10f : 3f,
+                ItemType.SCP500 when arrest => 15f,
+                ItemType.Medkit when arrest => 13f,
+                ItemType.Medkit when pizza && PizzaRoom >= 5f => 7f + 4f * profile.Intelligence,
+                ItemType.Medkit when pizza && missing < .16f => 0f,
                 ItemType.Adrenaline when cabin && Player.ArtificialHealth < 15f => 5f,
                 _ when cabin && missing < .16f => 0f,
                 ItemType.Medkit => missing > .37f ? 8f : 4f,
@@ -129,7 +133,7 @@ internal sealed partial class Agent
                 ItemType.Adrenaline => 2f,
                 _ => 0f
             };
-            if (score <= 0 || !ReadyToUse(item)) continue;
+            if (score <= 0 || !ReadyToUse(item) || !arrest && WouldBacktrack(item.Type)) continue;
             score += Preference(item.Type);
             if (item.Serial == preparing) score += 12f;
             if (score > best) (choice, best) = (item, score);
@@ -141,7 +145,7 @@ internal sealed partial class Agent
     private void TryCabinAid(float now)
     {
         if (!Player.IsHuman || Player.IsDisarmed || grenadePrimed || now < healUntil ||
-            now < nextCabinAid || RoundParticipants.IsCarrier(Player) || RoundParticipants.IsHunter(Player)) return;
+            now < nextCabinAid || pursuit.Active(now) || RoundParticipants.IsCarrier(Player) || RoundParticipants.IsHunter(Player)) return;
         bool hurt = Player.Health < Player.MaxHealth * .7f;
         bool risk = now < alertUntil || now < forgetAt || now < threatenUntil;
         if (preparing == 0 && !hurt &&
@@ -159,20 +163,22 @@ internal sealed partial class Agent
         if (now < nextPreparation || grenadePrimed || visibleEnemy != null || now < alertUntil ||
             crossing || approachLocked || WarheadWarning || DecontaminationWarning ||
             RoundParticipants.Mode is "paravoz" or "hideandseek" || Player.Items.Count() == 0) return false;
+        if (preparing != 0 && Player.CurrentItem?.Serial == preparing && now < equipUntil) return true;
         nextPreparation = now + profile.Range(4.5f, 10f);
+        if ((preparing == 0 || Player.CurrentItem?.Type == ItemType.Medkit) && PreparePizza(now)) return true;
+        if (preparing == 0 && HasUsableItem(ItemType.SCP330) &&
+            (Player.CurrentItem?.Type == ItemType.SCP330 || random.NextDouble() <
+                .14f + .49f * profile.Intelligence + (ActivePerk<TrickOrTreater>(Player) != null ? .32f : 0f)) &&
+            TryCandy(now, prepare: true)) return true;
         bool stimulants = Player.GetEffect<CustomPlayerEffects.Scp207>()?.IsEnabled == true ||
             Player.GetEffect<CustomPlayerEffects.AntiScp207>()?.IsEnabled == true;
         bool enhanced = Player.GetEffect<CustomPlayerEffects.Scp1853>()?.IsEnabled == true;
         bool continuing = preparing != 0 && Player.CurrentItem?.Serial == preparing;
-        var pizzas = ActivePerk<PizzaMan>(Player)?.Pizzas;
         foreach (var item in Player.Items)
         {
             if (continuing && preparing != item.Serial) continue;
             float chance = item.Type switch
             {
-                ItemType.Medkit when pizzas?.Contains(item.Serial) == true && now >= forgetAt =>
-                    FieldTactics.PizzaChance(Player.MaxArtificialHealth - Player.ArtificialHealth,
-                        profile.SelfPreservation, profile.Intelligence, Player.StaminaRemaining < .35f),
                 ItemType.SCP1853 when !stimulants && !enhanced && FindGun() != null =>
                     .32f + profile.Boldness * .5f + (now < forgetAt ? .14f : 0f),
                 ItemType.AntiSCP207 when !stimulants && !enhanced && Player.Health < Player.MaxHealth =>
@@ -189,7 +195,7 @@ internal sealed partial class Agent
                         (p.Position - Player.Position).sqrMagnitude < 64f && CanSeeTarget(p)) => profile.Curiosity * .25f,
                 _ => 0f
             };
-            if (chance <= 0 || item.Base is not Tape && !ReadyToUse(item) ||
+            if (chance <= 0 || item.Base is not Tape && !ReadyToUse(item) || WouldBacktrack(item.Type) ||
                 preparing != item.Serial && random.NextDouble() >= chance) continue;
             if (!UseSupply(item, now, true)) continue;
             if (preparing != 0) nextPreparation = now;

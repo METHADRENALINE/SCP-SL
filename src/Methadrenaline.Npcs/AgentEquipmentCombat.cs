@@ -9,6 +9,7 @@ using Methadrenaline.Server;
 using Mirror;
 using PlayerRoles;
 using RelativePositioning;
+using SwiftArcadeMode.Features.Humans.Perks.Content;
 using UnityEngine;
 using Utils.Networking;
 using Blade = InventorySystem.Items.Scp1509.Scp1509Item;
@@ -398,9 +399,15 @@ internal sealed partial class Agent
         if (now < nextReload || Player.IsDisarmed || visibleEnemy != null || now < threatenUntil || now < equipUntil ||
             now < alertUntil || crossing || grenadePrimed || Cries.Fleeing(now)) return;
         nextReload = now + profile.Range(1.5f, 3f);
-        if (Player.CurrentItem is FirearmItem gun && AmmoAvailable(gun) &&
-            FieldTactics.ShouldReload(gun.StoredAmmo, gun.MaxAmmo, profile.SelfPreservation,
-                Soldier && walking && now >= forgetAt && !evacuating, profile.Intelligence) && gun.CanReload)
+        if (Player.CurrentItem is not FirearmItem gun || !AmmoAvailable(gun) || !gun.CanReload ||
+            gun.Serial == ActivePerk<NaughtyHunter>(Player)?.CurrentGun) return;
+        bool fast = ActivePerk<FastHands>(Player) != null;
+        bool stocked = fast || ActivePerk<Resupplier>(Player) != null;
+        if (FieldTactics.ShouldReload(gun.StoredAmmo, gun.MaxAmmo, profile.SelfPreservation,
+            (stocked || Soldier && walking) && now >= forgetAt && !evacuating, profile.Intelligence))
+        {
             gun.Reload();
+            if (fast) nextReload = now + 1f;
+        }
     }
 }

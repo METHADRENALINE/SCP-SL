@@ -5,6 +5,20 @@ namespace Methadrenaline.Server.Tests;
 
 public sealed class FieldTacticsTests
 {
+    [Theory]
+    [InlineData(0, 75, 75)]
+    [InlineData(45, 75, 30)]
+    [InlineData(60, 75, 0)]
+    [InlineData(60, 100, 40)]
+    [InlineData(80, 100, 0)]
+    [InlineData(5, 0, 0)]
+    public void ReservePizzaAtEightyPercentOfActualCapacity(float ahp, float maximum, float room)
+    {
+        Assert.Equal(room, FieldTactics.PizzaRoom(ahp, maximum));
+        Assert.True(FieldTactics.PizzaChance(15, .55f, .9f, false) >
+            FieldTactics.PizzaChance(15, .55f, .1f, false));
+    }
+
     [Fact]
     public void TreatmentDoesNotInventAPathWhileAlreadySafeAndStationary()
     {

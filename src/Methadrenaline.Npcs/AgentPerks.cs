@@ -53,14 +53,12 @@ internal sealed partial class Agent
         if (perk.HasConflicts(inventory, out _)) return 0;
         bool expands = type == typeof(PerkSlotUpgrade) || type == typeof(AdvancedPerkSlotUpgrade);
         int free = inventory.Limit - inventory.LimitUsage;
-        bool useful = perk.ID == "LockPicker" || expands && free <= 1 ||
+        bool useful = perk.ID == "LockPicker" || expands && free <= 1 || FitsLoadout(type) ||
             (type == typeof(Regeneration) || type == typeof(SuperRegeneration)) &&
                 Player.Health < Player.MaxHealth * .7f ||
-            (type == typeof(Medic) || type == typeof(Turret) || type == typeof(Resupplier) ||
-                type == typeof(FastHands) || type == typeof(MicroMissiles)) && FindGun(ordinaryOnly: true) != null ||
             type == typeof(Sharpshooter) && Player.Items.Any(item => item.Type == ItemType.GunRevolver) ||
             type == typeof(TrickOrTreater) && Player.Items.Any(item => item.Type == ItemType.SCP330) ||
-            type == typeof(PizzaMan) && (Player.Health < Player.MaxHealth || profile.SelfPreservation > .55f) ||
+            type == typeof(PizzaMan) && (PizzaRoom >= 5f || Player.Health < Player.MaxHealth) ||
             type == typeof(ArmoryKit) && ActivePerk<Rocketeer>(Player) != null ||
             (type == typeof(Rocketeer) || type == typeof(BombDuck)) &&
                 (ActivePerk<ArmoryKit>(Player) != null || Player.Items.Any(item => item.Type == ItemType.GrenadeHE));
@@ -83,57 +81,39 @@ internal sealed partial class Agent
     private static bool CanHealByShot(Player shooter, Player other) =>
         shooter.Faction == other.Faction && ActivePerk<Medic>(shooter) != null;
 
-    private bool TryCandyBowl(float now)
-    {
-        if (area?.Room.Name != MapGeneration.RoomName.Lcz330 || now < nextBowl || now < useAfter ||
-            visibleEnemy != null || WarheadWarning || DecontaminationWarning ||
-            !Scp330Bag.CanAddCandy(Player.ReferenceHub)) return false;
-        if (!candyBowl) candyBowl = area.Room.GetComponentInChildren<Scp330Interobject>();
-        if (!candyBowl || !InteractableCollider.AllInstances.TryGetValue(candyBowl!, out var controls))
-        {
-            nextBowl = now + 6f;
-            return false;
-        }
-        foreach (var control in controls)
-        {
-            if (!control.Value) continue;
-            var point = control.Value.transform.position;
-            if (!CanInspect(Vector3.MoveTowards(point, Player.Camera.position, .15f), 5f)) continue;
-            int taken = candyBowl!.PreviousUses.Count(use => use.LifeIdentifier == Player.LifeId);
-            if (taken >= Scp330Interobject.MaxAmountPerLife ||
-                Preference(ItemType.SCP330) > .35f + .55f * profile.Curiosity - .18f * taken)
-            {
-                nextBowl = now + 20f;
-                return false;
-            }
-            if (!CanReach(control.Value))
-            {
-                if (FindControlStand(control.Value, now) is not { } stand) continue;
-                Set(Intent.Loot, stand, aim: point);
-                return true;
-            }
-            Set(Intent.Loot, null, quiet: true, aim: point);
-            if (Vector3.Dot(Player.Camera.forward, (point - Player.Camera.position).normalized) > .87f)
-            {
-                if (!PressControl(control.Value)) return true;
-                Journal?.Emit("npc.candy", new { takenBefore = taken }, point);
-                nextBowl = now + Scp330Interobject.TakeCooldown + profile.Range(.2f, .8f);
-            }
-            return true;
-        }
-        nextBowl = now + .5f;
-        return false;
-    }
-
-    private bool TryCandy(float now)
+    private bool TryCandy(float now, bool prepare = false)
     {
         var item = Player.Items.FirstOrDefault(i => i.Type == ItemType.SCP330);
-        if (item?.Base is not Scp330Bag bag || bag.IsUsing || bag.RemainingCooldown > 0) return false;
-        int index = bag.Candies.FindIndex(kind => kind is CandyKindID.Red or CandyKindID.Green or
-            CandyKindID.Purple or CandyKindID.Rainbow or CandyKindID.Blue);
+        if (item?.Base is not Scp330Bag bag || bag.IsUsing || bag.RemainingCooldown > 0 ||
+            WouldBacktrack(item.Type)) return false;
+        int index = -1;
+        float best = 0f;
+        float missing = Player.MaxHealth - Player.Health;
+        bool reserve = Player.MaxArtificialHealth - Player.ArtificialHealth >= 20f;
+        for (int i = 0; i < bag.Candies.Count; ++i)
+        {
+            float score = bag.Candies[i] switch
+            {
+                CandyKindID.Red when missing >= 20f => missing >= 35f ? 8f : 4f,
+                CandyKindID.Green when missing >= 10f => 5f,
+                CandyKindID.Purple when missing >= 10f => now < forgetAt ? 7f : 3f,
+                CandyKindID.Rainbow when reserve || missing >= 25f => 6f,
+                CandyKindID.Blue when reserve => 7f,
+                CandyKindID.Yellow when Player.StaminaRemaining < .4f => 5f,
+                _ => 0f
+            };
+            if (score <= 0f) continue;
+            score += profile.Range(0f, 4f) * (1f - profile.Intelligence);
+            if (score > best) (best, index) = (score, i);
+        }
         if (index < 0) return false;
         Set(Intent.Wait, null, quiet: true);
-        if (!Equip(item, now)) return true;
+        if (!Equip(item, now))
+        {
+            if (Player.CurrentItem != item) return false;
+            if (prepare) nextPreparation = equipUntil;
+            return true;
+        }
         UseCandy(Player.ReferenceHub.connectionToClient, new SelectScp330Message { Serial = item.Serial, CandyID = index });
         if (!bag.IsUsing) return false;
         healUntil = now + bag.UseTime + .2f;
@@ -149,7 +129,7 @@ internal sealed partial class Agent
         if (turretAim == null)
         {
             nextAim = now + profile.Range(3f, 6f);
-            if (random.NextDouble() > .35f + .5f * profile.Boldness) return false;
+            if (random.NextDouble() > .22f + .36f * profile.Boldness + .39f * profile.Intelligence) return false;
             Command(module.ServerProcessCmd, writer => writer.WriteBool(true));
             turretAim = module;
             holdAimUntil = now + profile.Range(1.3f, 2.4f);
@@ -174,10 +154,10 @@ internal sealed partial class Agent
             return TryUseAid(now);
         if (now >= nextAid)
         {
-            nextAid = now + profile.Range(2f, 4f);
+            nextAid = now + profile.Range(2f, 4f) - profile.Intelligence;
             patient = null;
             if (Player.Health >= Player.MaxHealth && ActivePerk<Mitosis>(Player) is { } split &&
-                split.Spawned.Count < split.Limit && random.NextDouble() < .5 && TryUseAid(now))
+                split.Spawned.Count < split.Limit && random.NextDouble() < .22 + .68 * profile.Intelligence && TryUseAid(now))
             {
                 if (now >= healUntil) splitUntil = now + .95f;
                 return true;
@@ -185,7 +165,7 @@ internal sealed partial class Agent
             if (ActivePerk<Medic>(Player) == null || ActivePerk<MicroMissiles>(Player) != null ||
                 ActivePerk<NaughtyHunter>(Player) != null || ActivePerk<Furnace>(Player) != null ||
                 FindGun(ordinaryOnly: true) == null || random.NextDouble() > .5 + .4 * profile.Intelligence) return false;
-            float mostHurt = .85f;
+            float mostHurt = .77f + .18f * profile.Intelligence;
             var eye = Player.Camera;
             foreach (var ally in Service.Scene)
             {
@@ -195,7 +175,7 @@ internal sealed partial class Agent
                 patient = ally;
                 mostHurt = ally.Health / ally.MaxHealth;
             }
-            aidUntil = now + 1.5f;
+            aidUntil = now + 1.2f + .9f * profile.Intelligence;
         }
         if (patient is not { IsDestroyed: false, IsAlive: true } target || now >= aidUntil ||
             !CanHealByShot(Player, target) || Enemies(Player, target) || Distrust(target) || target.Health >= target.MaxHealth ||
@@ -211,9 +191,11 @@ internal sealed partial class Agent
     private bool TryPerkGrenade(Player target, float now, Vector3 delta)
     {
         if (grenadePrimed) return true;
-        if (now < flashAfter || delta.sqrMagnitude is < 81f or > 324f || Player.IsDisarmed ||
+        if (now < flashAfter || delta.sqrMagnitude is < 16f or > 324f || Player.IsDisarmed ||
             ridingLift || crossing || approachLocked || OwesReply(target) || WantsCardRevenge(target) ||
             swing != null || !CanSeeTarget(target)) return false;
+        if (TryLantern(target, now)) return true;
+        if (delta.sqrMagnitude < 81f) return false;
         bool rocket = ActivePerk<Rocketeer>(Player) != null;
         bool trained = rocket || ActivePerk<ArmoryKit>(Player) != null || ActivePerk<BombDuck>(Player) != null;
         Item? item = null;
@@ -226,7 +208,6 @@ internal sealed partial class Agent
                 ItemType.GrenadeHE => trained ? 3f : 1f,
                 ItemType.GrenadeFlash when !LooksLikeScp(target) => 1.2f,
                 ItemType.SCP018 => LooksLikeScp(target) ? 1.35f : .8f,
-                ItemType.SCP2176 when !LooksLikeScp(target) && !RoundParticipants.BlackoutActive => .85f,
                 ItemType.Snowball or ItemType.Coal or ItemType.SpecialCoal => .4f,
                 _ => 0
             };
@@ -235,8 +216,11 @@ internal sealed partial class Agent
             if (score > best) (best, item) = (score, candidate);
         }
         if (item?.Base is not NativeThrowable grenade) return false;
-        if (Player.CurrentItem != item && random.NextDouble() > AgentEquipmentRules.GrenadeChance(
-            profile.Boldness, profile.SelfPreservation, delta.sqrMagnitude < 121f, trained, LooksLikeScp(target)))
+        float chance = AgentEquipmentRules.GrenadeChance(profile.Boldness, profile.SelfPreservation,
+            delta.sqrMagnitude < 121f, trained, LooksLikeScp(target));
+        if (trained && item.Type == ItemType.GrenadeHE)
+            chance = Mathf.Min(.96f, chance * (.9f + .5f * profile.Intelligence));
+        if (Player.CurrentItem != item && random.NextDouble() > chance)
         {
             flashAfter = now + profile.Range(2f, 4f);
             return false;
@@ -251,9 +235,14 @@ internal sealed partial class Agent
         return grenadePrimed;
     }
 
-    private bool SafeGrenadeThrow(ItemType item) => visibleEnemy is { IsAlive: true } target && CanSeeTarget(target) && MayAttack(target) &&
-        (target.Position - flashTarget).sqrMagnitude < 16f && (Player.Position - flashTarget).sqrMagnitude > 64f &&
-        Vector3.Dot(Player.Camera.forward, (flashTarget - Player.Camera.position).normalized) > .99f && ClearBlastArea(item, true);
+    private bool SafeGrenadeThrow(ItemType item)
+    {
+        if (visibleEnemy is not { IsAlive: true } target || !CanSeeTarget(target) || !MayAttack(target)) return false;
+        if (item == ItemType.SCP2176)
+            return Player.CurrentItem?.Base is NativeThrowable lamp && LanternWindow(target, lamp, true, out _);
+        return (target.Position - flashTarget).sqrMagnitude < 16f && (Player.Position - flashTarget).sqrMagnitude > 64f &&
+            Vector3.Dot(Player.Camera.forward, (flashTarget - Player.Camera.position).normalized) > .99f && ClearBlastArea(item, true);
+    }
 
     private bool ClearBlastArea(ItemType item, bool releasing)
     {

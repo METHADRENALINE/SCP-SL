@@ -6,6 +6,7 @@ using InventorySystem;
 using InventorySystem.Configs;
 using LabApi.Features.Wrappers;
 using MapGeneration;
+using Methadrenaline.Server;
 using Scp914;
 using SwiftArcadeMode.Features.Humans.Perks.Content;
 using UnityEngine;
@@ -21,7 +22,7 @@ internal sealed partial class Agent
     private int refinementCycles;
     private Player? refiningAlly;
     private float checkAllyAt, waitForAllyUntil, lastAllySeenAt;
-    private bool triedExtraItem, experimentalRecipe;
+    private bool triedGear, experimentalRecipe;
     private ItemType lastInput;
     private Pickup? extraOutput;
     private float inspectOutputUntil;
@@ -29,7 +30,7 @@ internal sealed partial class Agent
 
     private void ResetRefinementExtras()
     {
-        triedExtraItem = experimentalRecipe = false;
+        triedGear = experimentalRecipe = false;
         extraOutput = null;
         inspectOutputUntil = 0;
         consideredAdrenaline = selectedAdrenaline = 0;
@@ -65,7 +66,7 @@ internal sealed partial class Agent
     internal float RefinedCardValue(Pickup pickup) =>
         LootScore(pickup, needAccess: true) + (pickup.Type == ItemType.KeycardO5 ? 40f : 0f);
 
-    internal bool SeesRefinedCard(Pickup card) => SeesPickup(card);
+    internal bool SeesRefinedItem(Pickup item) => SeesPickup(item);
 
     internal float RefinementPatience() => profile.Range(6f, 11f) + profile.Curiosity * 6f +
         (likesRefining ? 4f : 0f) + (Carries(DoorPermissionFlags.Checkpoints) ? 0f : 6f);
@@ -74,12 +75,17 @@ internal sealed partial class Agent
 
     internal float MachineInitiative() => profile.Intelligence + profile.Boldness + profile.Range(0f, .8f);
 
-    internal void CollectedRefinedCard(CardRefinementGroup.Member member, ushort serial, float now)
+    internal void CollectedRefinement(CardRefinementGroup.Member member, ushort serial, float now)
     {
         if (member.ExtraSource is not null)
         {
             extraOutput = member.ExtraOutput;
             inspectOutputUntil = now + profile.Range(2.4f, 4.2f);
+        }
+        if (!member.IsCard)
+        {
+            refineAgainAt = now + profile.Range(24f, 50f);
+            return;
         }
         if (Player.Items.Any(item => item.Serial == serial && item.Type == lastInput))
         {
@@ -98,7 +104,7 @@ internal sealed partial class Agent
         refineAgainAt = now + 90f;
     }
 
-    internal void EndCardRefinement(ushort target, float now, bool retry)
+    internal void EndRefinement(ushort target, float now, bool retry)
     {
         if (retry) refineAgainAt = Mathf.Max(refineAgainAt, now + profile.Range(42f, 72f));
         if (area?.Room.Name == RoomName.Lcz914)
@@ -112,17 +118,18 @@ internal sealed partial class Agent
         supplies = null;
     }
 
-    internal bool WantsCardRefinement(float now)
+    internal bool WantsRefinement(float now)
     {
         if (Player.IsDestroyed || !Player.IsAlive || !Player.IsHuman || Player.IsDisarmed ||
             Player.Room?.Name != RoomName.Lcz914 || now < refineAgainAt || AbandonsRefinement(now)) return false;
         RefreshCards();
-        return !RefinementGoalMet(now) && CardToRefine() != null;
+        return RefinementInput(now) != null;
     }
 
-    private bool TryUpgradeCard(float now)
+    private bool TryRefine(float now)
     {
-        if (area?.Room.Zone != FacilityZone.LightContainment || Player.IsDisarmed ||
+        if (area?.Room.Zone != FacilityZone.LightContainment || !Player.IsHuman || Player.IsDisarmed ||
+            visibleEnemy != null || grenadePrimed || RoundParticipants.Mode == "hideandseek" ||
             Scp914Controller.Singleton is not { } machine) return false;
         var group = Service.Refinement;
         var member = group.Find(this);
@@ -130,7 +137,7 @@ internal sealed partial class Agent
         if (TryCollectExtra(now)) return true;
         if (member is { Done: true })
             return member.Collected && area.Room.Name == RoomName.Lcz914 && now >= refineAgainAt &&
-                !RefinementGoalMet(now) && CardToRefine() != null &&
+                RefinementInput(now) != null &&
                 WaitForRefinement(machine, member.Slot, input: true);
         if (member != null && group.IsActive(member) && area.Room.Name == RoomName.Lcz914)
             return WorkWithRefinementGroup(machine, member, now);
@@ -139,7 +146,7 @@ internal sealed partial class Agent
         if (observed914 == null && learnedZones.Contains(area.Room.Zone))
             observed914 = Service.Map.At(machine.IntakeChamber.position);
         var destination = observed914;
-        if (destination == null || !KnowsRoom(destination) || now < refineAgainAt || RefinementGoalMet(now) || CardToRefine() == null)
+        if (destination == null || !KnowsRoom(destination) || now < refineAgainAt || RefinementInput(now) == null)
         {
             if (member is { Done: false }) group.Finish(member, now, retry: false);
             return false;
@@ -149,7 +156,8 @@ internal sealed partial class Agent
         {
             if (member != null) return false;
             var adjacent = area.Exits.Find(e => KnowsPassage(e) && e.To == destination && !float.IsPositiveInfinity(Passable(e)));
-            var next = adjacent ?? (likesRefining ? Service.Map.Route(area, destination, RememberedCost) : null);
+            if (!RefinementChoice.MayDetour(adjacent != null, likesRefining, EscortingForAccess, NeedsClearance())) return false;
+            var next = adjacent ?? Service.Map.Route(area, destination, RememberedCost);
             if (next == null || RecentlyFailed(next.Entrance, now)) return false;
             return FollowPassage(next, now, Intent.Objective, now < threatenUntil);
         }
@@ -166,14 +174,14 @@ internal sealed partial class Agent
         if (group.Phase == CardRefinementGroup.Stage.Collecting)
         {
             bool input = !member.Processed && group.CheckIntake(now);
-            if (group.SelectCard(member, now) is not { } target)
+            if (group.SelectOutput(member, now) is not { } target)
                 return WaitForRefinement(machine, member.Slot, collect: true, input: input);
             if (supplies != target) CancelSearch();
             supplies = target;
             lastSeenSupply = target.Position;
             ignoredLoot.Remove(target.Serial);
             lootUntil = now + 2f;
-            if (!TryLoot(now, needAccess: true, allowAlternative: false))
+            if (!TryLoot(now, needAccess: member.IsCard, allowAlternative: false))
                 return WaitForRefinement(machine, member.Slot, collect: true, input: input);
             return true;
         }
@@ -207,8 +215,8 @@ internal sealed partial class Agent
             return WaitForRefinement(machine, member.Slot);
         if (!group.CanEnterIntake(member, machine)) return WaitForTurn(machine, member, now);
 
-        var card = CardToRefine();
-        if (card == null || RefinementGoalMet(now))
+        var item = RefinementInput(now);
+        if (item == null)
         {
             group.Finish(member, now, retry: false);
             return false;
@@ -258,15 +266,16 @@ internal sealed partial class Agent
             Set(Intent.Objective, spot, quiet: true);
             return true;
         }
-        lastInput = card.Type;
-        bool backup = cards.Exists(c => c != card && (c.Permissions & DoorPermissionFlags.Checkpoints) != 0);
-        var extra = ChooseExtraInput(card, now);
-        if (!card.Base.AllowDropping || Player.DropItem(card) is not { } dropped)
+        lastInput = item.Type;
+        bool backup = item is KeycardItem && cards.Exists(c => c != item && (c.Permissions & DoorPermissionFlags.Checkpoints) != 0);
+        var extra = item is KeycardItem card ? ChooseExtraInput(card, now) : null;
+        if (!item.Base.AllowDropping || Player.DropItem(item) is not { } dropped)
         {
             group.Finish(member, now, retry: true);
             return false;
         }
-        experimentalRecipe = !member.EnteringCycle && extra == null && random.NextDouble() < AgentFacilityDecision.ExperimentChance(group.Solo, backup,
+        if (item is not KeycardItem) triedGear = true;
+        experimentalRecipe = !EscortingForAccess && !member.EnteringCycle && extra == null && random.NextDouble() < AgentFacilityDecision.ExperimentChance(group.Solo, backup,
             profile.Curiosity, profile.SelfPreservation) && !Service.Scene.Any(CanSeeTarget);
         group.Submit(member, dropped, now);
         Journal?.Emit("npc.914_submit", new { item = lastInput.ToString(), dropped.Serial, experimentalRecipe, backup }, center);
@@ -275,11 +284,11 @@ internal sealed partial class Agent
             if (extra.Serial == selectedAdrenaline) selectedAdrenaline = 0;
             if (Player.DropItem(extra) is { } second)
             {
+                if (extra is not KeycardItem) triedGear = true;
                 member.ExtraSource = second.Base;
                 Journal?.Emit("npc.914_extra", new { item = second.Type.ToString(), second.Serial }, center);
             }
         }
-        else TryExtraItem();
         supplies = null;
         if (member.EnteringCycle)
         {
@@ -329,13 +338,20 @@ internal sealed partial class Agent
         Vector3 output = input ? machine.IntakeChamber.position : machine.OutputChamber.position;
         Vector3 towardRoom = RefinerFront(machine);
         Vector3 sideways = Vector3.Cross(Vector3.up, towardRoom);
+        float sweep = collect ? Mathf.Sin(Time.realtimeSinceStartup * 1.25f + noisePhase) : 0f;
         Vector3 waiting = collect
-            ? output + towardRoom * 1.15f + sideways * profile.Bias * .28f
+            ? output + towardRoom * .78f + sideways * (.54f * sweep + .12f * profile.Bias)
             : output + towardRoom * (3.8f + slot / 2 * .7f) + sideways * (slot % 2 == 0 ? -.7f : .7f);
-        Vector3 spot = FacilityMap.Floor(waiting, out var floor) && Service.Map.At(floor + Vector3.up) == area
+        Vector3 spot = FacilityMap.Floor(waiting - Vector3.up * .8f, out var floor) && Service.Map.At(floor + Vector3.up) == area
             ? floor : Service.Map.Anchor(area!);
-        Vector3 aim = new(output.x, spot.y + (collect ? .18f : .9f), output.z);
-        Set(Intent.Objective, Flat(spot - Player.Position).sqrMagnitude < .36f ? null : spot, quiet: true, aim: aim);
+        Vector3 aim = new(output.x, spot.y + (collect ? .34f : .9f), output.z);
+        if (collect)
+        {
+            aim -= sideways * (.56f * sweep);
+            if (!ClearLine(Player.Camera.position, aim)) aim = output - Vector3.up * .6f;
+        }
+        Set(Intent.Objective, Flat(spot - Player.Position).sqrMagnitude < (collect ? .16f : .36f) ? null : spot,
+            quiet: true, aim: aim);
         return true;
     }
 
@@ -370,8 +386,7 @@ internal sealed partial class Agent
         var adrenaline = Player.Items.FirstOrDefault(item => item.Type == ItemType.Adrenaline &&
             item.Base.AllowDropping && item.Base is InventorySystem.Items.Usables.UsableItem { IsUsing: false });
         if (adrenaline == null || !CanLetGoOf(adrenaline)) return null;
-        var pizzas = ActivePerk<PizzaMan>(Player)?.Pizzas;
-        bool medkit = Player.Items.Any(item => item.Type == ItemType.Medkit && pizzas?.Contains(item.Serial) != true &&
+        bool medkit = Player.Items.Any(item => item.Type == ItemType.Medkit && !KnowsPizza(item.Serial) &&
             item.Base is InventorySystem.Items.Usables.UsableItem { IsUsing: false, RemainingCooldown: <= 0f });
         var category = UsefulLoot.Category(ItemType.SCP500);
         bool space = category == ItemCategory.None || Player.Items.Count(i => i.Serial != adrenaline.Serial &&
@@ -403,19 +418,18 @@ internal sealed partial class Agent
                     return spare;
             }
         }
-        return MedicineToRefine(now);
+        return GearToRefine(now);
     }
 
     private bool TryCollectExtra(float now)
     {
         if (inspectOutputUntil == 0) return false;
         if (now < inspectOutputUntil && area?.Room.Name == RoomName.Lcz914 && SafeToRefineExtra(now) &&
-            !Player.IsInventoryFull && Scp914Controller.Singleton is { } machine)
+            Scp914Controller.Singleton is { } machine)
         {
             if (extraOutput is not { IsDestroyed: false, IsSpawned: true } item || !SeesPickup(item))
                 return WaitForRefinement(machine, 0, collect: true);
             if ((item.Position - machine.OutputChamber.position).sqrMagnitude <= 12f &&
-                (item.Type is ItemType.SCP500 or ItemType.Adrenaline || UsefulLoot.IsCard(item.Type)) &&
                 !item.IsLocked && (!item.IsInUse || searching == item) && Service.Refinement.AllowsLoot(this, item) &&
                 MakeRoomFor(item.Type, now, false))
             {
@@ -437,18 +451,41 @@ internal sealed partial class Agent
         return false;
     }
 
-    private void TryExtraItem()
+    private Item? GearToRefine(float now)
     {
-        if (triedExtraItem || visibleEnemy != null || evacuating || FindGun() is not { } backup) return;
-        triedExtraItem = true;
-        if (random.NextDouble() > .08f + profile.Curiosity * .45f - profile.SelfPreservation * .1f) return;
+        if (triedGear || !SafeToRefineExtra(now)) return null;
+        if (MedicineToRefine(now) is { } medicine) return medicine;
+        var best = FindGun();
+        bool escort = EscortingForAccess;
+        Item? choice = null;
+        float score = 0f;
         foreach (var item in Player.Items)
         {
-            if (item.Serial == backup.Serial || !item.Base.AllowDropping ||
-                item.Type is not (ItemType.SCP1509 or ItemType.GunCOM15 or ItemType.GunCOM18) || !CanLetGoOf(item)) continue;
-            Player.DropItem(item);
-            break;
+            if (!item.Base.AllowDropping || !item.Base.AllowHolster || !CanLetGoOf(item) ||
+                item.Serial == ActivePerk<NaughtyHunter>(Player)?.CurrentGun) continue;
+            float gain = item.Type switch
+            {
+                ItemType.GunCOM15 or ItemType.GunCOM18 or ItemType.GunFSP9 or ItemType.GunCrossvec => 3f,
+                ItemType.GunRevolver when ActivePerk<Sharpshooter>(Player) == null => 2.5f,
+                ItemType.GrenadeFlash when !HasUsableItem(ItemType.GrenadeHE) => 2f,
+                ItemType.Painkillers when ActivePerk<Vampire>(Player) == null => 1.8f,
+                ItemType.Medkit when !KnowsPizza(item.Serial) && ActivePerk<Vampire>(Player) == null &&
+                    !HasUsableItem(ItemType.Adrenaline) && Player.Items.Any(i => i != item &&
+                        (i.Type == ItemType.SCP500 || i.Type == ItemType.Medkit && !KnowsPizza(i.Serial))) => 1.5f,
+                ItemType.ArmorLight or ItemType.ArmorCombat when !Player.IsInventoryFull => 1.3f,
+                _ => 0f
+            };
+            if (gain <= 0f) continue;
+            bool gun = item is FirearmItem;
+            bool spare = gun ? best != null && item != best : item.Type is ItemType.Medkit or ItemType.GrenadeFlash;
+            float chance = RefinementChoice.GearChance(spare, gun, escort, likesRefining,
+                profile.Curiosity, profile.Intelligence, profile.SelfPreservation);
+            float roll = Preference(item.Type);
+            if (roll >= chance) continue;
+            float value = gain + chance - roll + (spare ? 1f : 0f);
+            if (value > score) (choice, score) = (item, value);
         }
+        return choice;
     }
 
     private bool TryWaitForRefiningPartner(float now)
@@ -456,7 +493,7 @@ internal sealed partial class Agent
         if (TryCollectExtra(now)) return true;
         if (area?.Room.Name != RoomName.Lcz914 || Player.IsDisarmed || visibleEnemy != null || evacuating ||
             now < threatenUntil || now < forgetAt || now < refineAgainAt || Cries.Fleeing(now) ||
-            Scp914Controller.Singleton is not { } machine || !RefinementGoalMet(now) && CardToRefine() != null)
+            Scp914Controller.Singleton is not { } machine || RefinementInput(now) != null)
         {
             refiningAlly = null;
             return false;
@@ -491,7 +528,6 @@ internal sealed partial class Agent
             refiningAlly = null;
             return false;
         }
-        if (!machine.IsUpgrading && Flat(Player.Position - input).sqrMagnitude < .49f) TryExtraItem();
         var point = visible ? AimPoint(refiningAlly) : output;
         Vector3? wait = Flat(Player.Position - input).sqrMagnitude < 4f ? Service.Map.Anchor(area) : null;
         Set(Intent.Support, wait, quiet: true, aim: point);
@@ -516,22 +552,25 @@ internal sealed partial class Agent
         KeycardItem? best = null;
         int bestScore = 0;
         bool cautious = profile.SelfPreservation + profile.Intelligence > 1f;
+        bool ambitious = cardGoal == CardGoal.O5 || EscortingForAccess;
         foreach (var card in cards)
         {
-            bool reusable = !card.Base.Customizable && card.Base.AllowDropping &&
-                card.Type is not (ItemType.SurfaceAccessPass or ItemType.KeycardO5);
+            bool reusable = !card.Base.Customizable && card.Base.AllowDropping && card.Type != ItemType.KeycardO5;
             if (!reusable) continue;
             bool expendable = AgentFacilityDecision.MayRefine(reusable, (card.Permissions & DoorPermissionFlags.ExitGates) != 0,
                 (card.Permissions & DoorPermissionFlags.Checkpoints) != 0, cautious);
             int cycles = card.Type switch
             {
-                ItemType.KeycardFacilityManager => 1,
-                ItemType.KeycardResearchCoordinator or ItemType.KeycardZoneManager => 2,
-                ItemType.KeycardScientist => 3,
+                ItemType.KeycardFacilityManager or ItemType.KeycardMTFCaptain or ItemType.KeycardChaosInsurgency => 1,
+                ItemType.KeycardResearchCoordinator or ItemType.KeycardZoneManager or ItemType.SurfaceAccessPass or
+                    ItemType.KeycardContainmentEngineer or ItemType.KeycardMTFOperative => 2,
+                ItemType.KeycardScientist or ItemType.KeycardGuard or ItemType.KeycardMTFPrivate => 3,
                 ItemType.KeycardJanitor => 4,
                 _ => 0
             };
-            int score = AgentFacilityDecision.RefinementPriority(cycles, cardGoal == CardGoal.O5, expendable, likesRefining);
+            if (cycles == 0) continue;
+            int score = AgentFacilityDecision.RefinementPriority(cycles, ambitious, expendable,
+                likesRefining || cardGoal == CardGoal.Gate);
             if (score <= bestScore) continue;
             bestScore = score;
             best = card;
@@ -539,12 +578,16 @@ internal sealed partial class Agent
         return best;
     }
 
-    private bool RefinementGoalMet(float now) => cardGoal switch
+    private bool EscortingForAccess => RoundParticipants.IsEscortGuard(Player) ||
+        lastPrisoner.HasValue && Service.Scene.Any(p => !p.IsDestroyed && p.IsAlive && p.DisarmedBy == Player);
+
+    private bool NeedsClearance() => RefinementChoice.NeedsClearance(EscortingForAccess,
+        cardGoal == CardGoal.Gate, cardGoal == CardGoal.O5, Carries(DoorPermissionFlags.Checkpoints),
+        Carries(DoorPermissionFlags.ExitGates), cards.Exists(item => item.Type == ItemType.KeycardO5));
+
+    private Item? RefinementInput(float now)
     {
-        CardGoal.O5 => cards.Exists(item => item.Type == ItemType.KeycardO5) &&
-            !(area?.Room.Name == RoomName.Lcz914 && cards.Exists(c => c.Type == ItemType.KeycardFacilityManager &&
-                c.Base.AllowDropping && !c.Base.Customizable) && MedicineToRefine(now) != null),
-        CardGoal.Gate => Carries(DoorPermissionFlags.ExitGates),
-        _ => Carries(DoorPermissionFlags.Checkpoints)
-    };
+        if (NeedsClearance() && CardToRefine() is { } card) return card;
+        return GearToRefine(now);
+    }
 }

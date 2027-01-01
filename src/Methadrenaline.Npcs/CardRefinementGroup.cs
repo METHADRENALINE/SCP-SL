@@ -22,7 +22,8 @@ internal sealed class CardRefinementGroup
         internal ItemPickupBase? Source;
         internal ItemPickupBase? ExtraSource;
         internal Pickup? ExtraOutput;
-        internal Pickup? Card;
+        internal Pickup? Output;
+        internal bool IsCard;
         internal ushort Serial;
         internal ushort Target;
         internal bool Submitted;
@@ -37,7 +38,7 @@ internal sealed class CardRefinementGroup
 
         internal void Track(Pickup? pickup)
         {
-            Card = pickup;
+            Output = pickup;
             Serial = pickup?.Serial ?? 0;
         }
     }
@@ -58,6 +59,7 @@ internal sealed class CardRefinementGroup
 
     internal Stage Phase { get; private set; }
     internal Agent? Operator { get; private set; }
+    internal bool HasMembers => Members.Count > 0;
     internal bool Solo => Members.Count == 1;
 
     internal Member? Find(Agent agent) => Members.TryGetValue(agent, out var member) ? member :
@@ -86,11 +88,12 @@ internal sealed class CardRefinementGroup
     private static Member Add(Batch batch, Agent agent, float now) =>
         batch.Members[agent] = new Member(agent, batch.Members.Count, now);
 
-    internal void Submit(Member member, Pickup card, float now)
+    internal void Submit(Member member, Pickup item, float now)
     {
-        member.Source = card.Base;
+        member.Source = item.Base;
+        member.IsCard = UsefulLoot.IsCard(item.Type);
         member.Submitted = true;
-        member.Track(card);
+        member.Track(item);
         foreach (var witness in Members.Values)
             if (witness == member || !witness.Done && witness.Agent.CanSeeTarget(member.Agent.Player))
                 member.Witnesses |= 1 << witness.Slot;
@@ -208,7 +211,7 @@ internal sealed class CardRefinementGroup
             foreach (var member in next.Members.Values)
             {
                 queued.Remove(member.Agent);
-                if (!member.Done && now < member.WaitUntil && member.Agent.WantsCardRefinement(now)) Add(active, member.Agent, now);
+                if (!member.Done && now < member.WaitUntil && member.Agent.WantsRefinement(now)) Add(active, member.Agent, now);
             }
             if (Members.Count > 0) break;
         }
@@ -232,37 +235,40 @@ internal sealed class CardRefinementGroup
         var member = Members.Values.FirstOrDefault(m => m.Submitted && !m.Done &&
             (ReferenceEquals(m.Source, result.SourcePickup) || ReferenceEquals(m.ExtraSource, result.SourcePickup)));
         if (member == null) return;
+        var output = result.ResultingPickups?.Where(p => p && UsefulLoot.Category(p.Info.ItemId) != ItemCategory.Ammo)
+            .Select(Pickup.Get).FirstOrDefault();
         if (ReferenceEquals(member.ExtraSource, result.SourcePickup))
         {
-            member.ExtraOutput = result.ResultingPickups?.Where(p => p).Select(Pickup.Get).FirstOrDefault();
+            member.ExtraOutput = output;
             return;
         }
         member.Processed = true;
-        member.Track(result.ResultingPickups?.Where(p => p && UsefulLoot.IsCard(p.Info.ItemId)).Select(Pickup.Get).FirstOrDefault());
+        member.Track(output);
     }
 
-    internal Pickup? SelectCard(Member member, float now)
+    internal Pickup? SelectOutput(Member member, float now)
     {
         if (member.Done || Phase != Stage.Collecting) return null;
         Pickup? own = null;
         float best = float.NegativeInfinity;
         foreach (var other in Members.Values)
         {
+            if (other != member && (!member.IsCard || !other.IsCard)) continue;
             bool witness = (other.Witnesses & 1 << member.Slot) != 0;
             if (other.Done || !witness && !member.Agent.StealsRefinedCards ||
-                other.Card is not { IsDestroyed: false, IsSpawned: true } card || !member.Agent.SeesRefinedCard(card)) continue;
+                other.Output is not { IsDestroyed: false, IsSpawned: true } item || !member.Agent.SeesRefinedItem(item)) continue;
             if (witness)
             {
                 other.NoticedUntil[member.Slot] = now + 1.5f;
-                other.NoticedPosition[member.Slot] = card.Position;
+                other.NoticedPosition[member.Slot] = item.Position;
             }
             if (other != member && (!member.Agent.StealsRefinedCards || !other.Processed) ||
-                card.IsLocked || card.IsInUse && card.Serial != member.Target) continue;
-            float value = member.Agent.RefinedCardValue(card);
+                item.IsLocked || item.IsInUse && item.Serial != member.Target) continue;
+            float value = other.IsCard ? member.Agent.RefinedCardValue(item) : 1f;
             if (other == member) value += .1f;
             else if (value <= 0f) continue;
             if (value <= best) continue;
-            own = card;
+            own = item;
             best = value;
         }
         member.Target = own?.Serial ?? 0;
@@ -271,15 +277,15 @@ internal sealed class CardRefinementGroup
 
     private Member? OwnerOf(ushort serial) => serial == 0 ? null : Members.Values.FirstOrDefault(m => !m.Done && m.Serial == serial);
 
-    internal bool AllowsLoot(Agent agent, Pickup card) =>
-        !UsefulLoot.IsCard(card.Type) || OwnerOf(card.Serial) == null ||
-        Phase == Stage.Collecting && Members.TryGetValue(agent, out var member) && !member.Done && member.Target == card.Serial;
+    internal bool AllowsLoot(Agent agent, Pickup item) =>
+        !HasMembers || OwnerOf(item.Serial) == null ||
+        Phase == Stage.Collecting && Members.TryGetValue(agent, out var member) && !member.Done && member.Target == item.Serial;
 
     internal void PickedUp(Player player, Agent? agent, ushort serial, float now)
     {
         if (OwnerOf(serial) is not { } owner) return;
         owner.Track(null);
-        if (player != owner.Agent.Player)
+        if (player != owner.Agent.Player && owner.IsCard)
         {
             bool ownerWitnessed = false;
             foreach (var member in Members.Values)
@@ -292,10 +298,11 @@ internal sealed class CardRefinementGroup
             }
             if (ownerWitnessed) Finish(owner, now, retry: true);
         }
-        if (agent != null && Members.TryGetValue(agent, out var recipient) && !recipient.Done)
+        if (agent != null && Members.TryGetValue(agent, out var recipient) && !recipient.Done &&
+            (recipient == owner || recipient.Target == serial))
         {
             recipient.Collected = owner.Processed;
-            if (recipient.Collected) agent.CollectedRefinedCard(recipient, serial, now);
+            if (recipient.Collected) agent.CollectedRefinement(recipient, serial, now);
             Finish(recipient, now, retry: !recipient.Collected);
         }
     }
@@ -303,7 +310,7 @@ internal sealed class CardRefinementGroup
     internal void Finish(Member member, float now, bool retry)
     {
         member.Done = true;
-        member.Agent.EndCardRefinement(member.Target, now, retry);
+        member.Agent.EndRefinement(member.Target, now, retry);
         member.Target = 0;
     }
 

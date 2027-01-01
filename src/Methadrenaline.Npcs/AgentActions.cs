@@ -114,6 +114,9 @@ internal sealed partial class Agent
     {
         CancelSearch();
         perkPreference = null;
+        pursuit = default;
+        checkBehindAt = 0;
+        ResetPerkTactics();
         turretAim = null;
         nextAim = 0;
         nextAid = aidUntil = splitUntil = 0;
@@ -131,6 +134,7 @@ internal sealed partial class Agent
         inspectShelfUntil = 0f;
         equipped = 0;
         grenadePrimed = false;
+        lanternAfter = 0;
         ResetEquipment();
         equipUntil = attackAfter = flashAfter = healUntil = lootUntil = 0;
         lockerUntil = nextLootScan = nextLockerScan = 0;
@@ -324,6 +328,7 @@ internal sealed partial class Agent
 
     private bool TryHeal(float now)
     {
+        if (visibleEnemy != null || pursuit.Active(now)) return false;
         if (now < healUntil)
         {
             if (recoveryItem == 0 || Player.CurrentItem is { } held && held.Serial == recoveryItem &&
@@ -336,7 +341,7 @@ internal sealed partial class Agent
         }
         if (preparing != recoveryItem) recoveryItem = 0;
         if (Player.IsDisarmed || threatenUntil > now) return false;
-        if (Player.Health <= Player.MaxHealth * (.56f + .27f * profile.SelfPreservation) && TryUseAid(now)) return true;
+        if (WantsTreatment() && TryUseAid(now)) return true;
         if (RoundParticipants.HasPerks && TryPerkAid(now)) return true;
         return TryPreparation(now);
     }
@@ -553,7 +558,9 @@ internal sealed partial class Agent
             aim = Vector3.MoveTowards(hit.point, eye, .01f);
             return true;
         }
-        if (pickup.Type is not (ItemType.MicroHID or ItemType.GunSCP127)) return false;
+        if (pickup.Type is not (ItemType.MicroHID or ItemType.GunSCP127) &&
+            (area?.Room.Name != RoomName.Lcz914 || !Service.Refinement.Collecting(this) && pickup != extraOutput))
+            return false;
         pickup.Base.GetComponentsInChildren(false, WeaponShapes);
         bool seen = false;
         foreach (var shape in WeaponShapes)
@@ -788,7 +795,51 @@ internal sealed partial class Agent
         if (!Player.IsSCP || !RoundParticipants.HasPerks || !Player.TryGetPerkInventory(out var inventory) ||
             inventory.UpgradeQueue.Upgrades.Count == 0) return;
         var choices = inventory.UpgradeQueue.Upgrades.Peek().Choices;
-        if (choices.Length != 0) inventory.UpgradeQueue.Choose(random.Next(choices.Length), out _);
+        if (choices.Length < 2)
+        {
+            if (choices.Length == 1) inventory.UpgradeQueue.Choose(0, out _);
+            return;
+        }
+
+        float now = Time.realtimeSinceStartup;
+        bool hurt = Player.Role != RoleTypeId.Scp079 && (now < threatenUntil ||
+            Player.Health < Player.MaxHealth * .65f || Player.HumeShield < Player.MaxHumeShield * .35f);
+        bool close = visibleEnemy is { IsDestroyed: false, IsAlive: true } enemy &&
+            (enemy.Position - Player.Position).sqrMagnitude <= 25f && CanSeeTarget(enemy);
+        bool zombies = Player.Role == RoleTypeId.Scp049 && Service.Scene.Any(p =>
+            !p.IsDestroyed && p.Role == RoleTypeId.Scp0492 && (p.Position - Player.Position).sqrMagnitude < 625f && CanSeeTarget(p));
+        bool lowPower = Player.RoleBase is Scp079Role pc && pc.SubroutineModule.TryGetSubroutine<Scp079AuxManager>(out var aux) &&
+            aux.CurrentAux < aux.MaxAux * .3f;
+        bool rushing = Player.RoleBase is Scp173Role statue &&
+            statue.SubroutineModule.TryGetSubroutine<Scp173BreakneckSpeedsAbility>(out var speed) && speed.IsActive;
+
+        int pick = 0;
+        float total = 0f;
+        for (int i = 0; i < choices.Length; i++)
+        {
+            var perk = choices[i].Perk;
+            bool advancing = inventory.GetPerk(perk.Perk) != null;
+            float value = perk.ID switch
+            {
+                "049.ArmyBuilder" => profile.Trust + (!zombies || ScpActionInProgress ? 2f : .5f),
+                "049.Overlord" => zombies ? profile.SelfPreservation + (hurt ? 2f : .5f) : 0f,
+                "079.Recharge" => profile.Curiosity + (lowPower ? 2f : .5f),
+                "079.Efficiency" => profile.Trust + (now < watchAllyUntil ? 2f : 1f),
+                "096.Pursuit" => profile.Boldness + (CanSwing096() && !close ? 2f : .5f),
+                "096.Outburst" => profile.SelfPreservation + (advancing || !CanSwing096() ? 1f : .25f),
+                "106.EndlessDecay" => profile.Boldness + (close ? 2f : .5f),
+                "106.TeamPlayer" => (advancing ? profile.Trust : profile.SelfPreservation) + (hurt ? 2f : .5f),
+                "173.Tank" => profile.SelfPreservation + (hurt || rushing && !advancing ? 2f : .5f),
+                "173.Scouter" => profile.Curiosity + (advancing || ObservedStatue ? 1f : .5f),
+                "939.Diseased" => profile.Boldness + (finishCloud > 0 || advancing && close ? 2f : .5f),
+                "939.Speedster" => profile.Curiosity + (focusRequested || !close ? 1.5f : .5f),
+                _ => 1f
+            };
+            float weight = Mathf.Lerp(1f, .15f + value, profile.Intelligence);
+            total += weight;
+            if (profile.Range(0, total) < weight) pick = i;
+        }
+        inventory.UpgradeQueue.Choose(pick, out _);
     }
 
     private bool CanSwing096() => Player.RoleBase is Scp096Role role && role.StateController.RageState == Scp096RageState.Enraged;
@@ -797,7 +848,10 @@ internal sealed partial class Agent
 
     private bool EngageInTransit(float now, bool inCabin)
     {
-        if ((!inCabin && !TransitThreat) || visibleEnemy is not { IsAlive: true } target ||
+        if (visibleEnemy is not { IsAlive: true } target ||
+            (!inCabin && !TransitThreat && !(Player.IsHuman && Intent == Intent.Retreat && pursuit.Active(now) &&
+                !crossing && !approachLocked && defensiveItem == 0 && LooksLikeScp(target) &&
+                (target.Role != RoleTypeId.Scp096 || !Cries.Careful))) ||
             Player.IsDisarmed || RoundParticipants.IsCarrier(Player) || now < observationStart ||
             Player.Role == RoleTypeId.Scp096 && !CanSwing096()) return false;
         if (inCabin || !Player.IsSCP) return true;
@@ -812,7 +866,7 @@ internal sealed partial class Agent
         var target = visibleEnemy;
         if (target == null || !(MayAttack(target) || OwesReply(target)) || now < observationStart || now < attackAfter ||
             Player.IsDisarmed || Player.GetEffect<Flashed>()?.IsEnabled == true || RoundParticipants.IsCarrier(Player)) return;
-        Vector3 point = AimPoint(target);
+        Vector3 point = AttackPoint(target, AimPoint(target));
         Vector3 aim = (ObservedStatue ? StatueLandingAim(target) : point) - Player.Camera.position;
         float range = Vector3.Distance(point, Player.Camera.position);
         float aligned = Vector3.Dot(Player.Camera.forward, aim.normalized);

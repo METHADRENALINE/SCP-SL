@@ -1545,6 +1545,7 @@ internal sealed partial class Agent
         if (ObservedStatue) point = StatueLandingAim(enemy);
         else if (Player.IsHuman && !RoundParticipants.IsHunter(Player))
         {
+            point = AttackPoint(enemy, point);
             float deviation = profile.AimError * Vector3.Distance(point, Player.Camera.position) * Mathf.Deg2Rad;
             point += Player.Camera.right * Mathf.Sin(now * 10.1f + noisePhase) * deviation +
                 Vector3.up * Mathf.Sin(now * 4.7f + noisePhase * .3f) * deviation * .45f;
