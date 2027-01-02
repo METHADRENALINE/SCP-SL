@@ -20,8 +20,7 @@ internal static class ScpAssignmentPatch
     {
         var pool = PlayerRoleLoader.AllRoles.Where(pair => pair.Value is ISpawnableScp).ToDictionary(pair => (int)pair.Key, pair => (ISpawnableScp)pair.Value);
         return RolePolicy.FindLargestTeams(limit, pool.Keys.ToArray(),
-            (role, previous) => (soloShy && role == (int)RoleTypeId.Scp096) || pool[role].GetSpawnChance(previous.Select(r => (RoleTypeId)r).ToList()) > 0,
-            ((int)RoleTypeId.Scp096, (int)RoleTypeId.Scp079));
+            (role, previous) => (soloShy && role == (int)RoleTypeId.Scp096) || pool[role].GetSpawnChance(previous.Select(r => (RoleTypeId)r).ToList()) > 0);
     }
 
     internal static IReadOnlyDictionary<int, int> ChooseRoles(ReferenceHub[] chosen)
@@ -75,6 +74,7 @@ internal static class ScpAssignmentPatch
             int count = teams[0].Length;
             if (count == 0) return false;
 
+            targetScpNumber = Math.Min(targetScpNumber, count);
             var chosen = ScpPlayerPicker.ChoosePlayers(count).ToArray();
             if (chosen.Length != count || chosen.Any(ScpPlayerPicker.IsOptedOutOfScp))
                 throw new InvalidOperationException("Native player selection did not produce the expected eligible participants.");
