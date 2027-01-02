@@ -81,6 +81,9 @@ internal sealed partial class Agent
     {
         ResetShaftGuard();
         leap = default;
+        liningUpExit = false;
+        idleOnDeck = retryExit = 0;
+        alternateLane = null;
         nextJumpProbe = nextSupportCheck = avoidLandingUntil = 0;
         FootOffset = .9f;
         silentWatch = default;
@@ -235,6 +238,7 @@ internal sealed partial class Agent
     private void UpdateRoute(float now)
     {
         ObserveLiftSignal(now);
+        liningUpExit = false;
         walking = false;
         waitingForGlass = false;
         if (silentSpot.HasValue)
@@ -338,6 +342,7 @@ internal sealed partial class Agent
             walking = true;
             return;
         }
+        if (TryPlatformExit(now)) return;
         if (Goal is not { } target) { stuckSince = 0; return; }
         if (area == null) return;
         if (TryWindowPursuit(target, now) || TryPursuitJump(target, now)) return;
@@ -1053,7 +1058,7 @@ internal sealed partial class Agent
             else ForgetGoal(target, now, "stuck");
         }
         else if (now - stuckSince > .8f && now >= nextJump && !stealth && !MoveQuietly(now) &&
-            !FollowingWindowRoute(now) && !(Intent is Intent.Fight or Intent.Search &&
+            !FollowingWindowRoute(now) && !OnPlatformOrRail() && !(Intent is Intent.Fight or Intent.Search &&
                 (area?.Room.Name == RoomName.Hcz106 || target.y > position.y + .32f)) &&
             Motor != null && MaySidestep(position))
         {
@@ -1579,7 +1584,7 @@ internal sealed partial class Agent
     }
 
     private static PlayerMovementState QuietState(FirstPersonMovementModule module) =>
-        module.CrouchSpeed > 0f && module.CrouchHeightRatio < 1f
+        JumpArc.CanCrouch(module.CrouchSpeed, module.CrouchHeightRatio)
             ? PlayerMovementState.Crouching : PlayerMovementState.Sneaking;
 
     internal float RageApproach { get; set; } = 1f;
@@ -1668,7 +1673,7 @@ internal sealed partial class Agent
         bool reacting = hitReaction.Active(now) && !combat && visibleEnemy == null && !grenadePrimed &&
             !panelLook.HasValue && !waitingForGlass && !silentSpot.HasValue;
         bool rushing = sprint || chasing || now < rushTeslaUntil || reacting && hitReaction.Retreat;
-        bool quiet = !combat && !PursuitJumpActive && MoveQuietly(now);
+        bool quiet = !combat && !PursuitJumpActive && !liningUpExit && MoveQuietly(now);
         Gait gait = profile.Sample(now, combat, rushing && !quiet, stealth || quiet);
         float dt = Mathf.Clamp(Time.fixedDeltaTime, .01f, .04f);
         Vector3 dir = forward;
@@ -1728,17 +1733,19 @@ internal sealed partial class Agent
             }
         }
         if (PursuitJumpActive && !holdAtLift) dir = SteerPursuitJump(module, now);
+        else if (liningUpExit && !holdAtLift) dir = SteerPlatformExit(module, now);
         Input = holdAtLift || ObservedStatue ? Vector3.zero :
-            PursuitJumpActive ? dir : charging ? Flat(Player.Camera.forward).normalized :
+            PursuitJumpActive || liningUpExit ? dir : charging ? Flat(Player.Camera.forward).normalized :
             dir == Vector3.zero ? Vector3.zero : Vector3.Lerp(Input, dir, dt * (chasing ? 23f : 13f));
         module.CurrentMovementState = quiet ? QuietState(module) :
-            PursuitJumpActive || walking && (chasing || (rushing || gait == Gait.Run) && Player.StaminaRemaining > .11f)
+            PursuitJumpActive || liningUpExit || walking && (chasing || (rushing || gait == Gait.Run) && Player.StaminaRemaining > .11f)
             ? PlayerMovementState.Sprinting : stealth && gait == Gait.Crouch ? QuietState(module)
             : stealth ? PlayerMovementState.Sneaking : PlayerMovementState.Walking;
         if (RoundParticipants.IsCarrier(Player) && !RoundParticipants.IsCarrierIsolated(Player))
             module.CurrentMovementState = PlayerMovementState.Sprinting;
 
-        if (Intent == Intent.Retreat && !ObservedStatue && LooksLikeScp(visibleEnemy) && now >= nextJump && forward != Vector3.zero &&
+        if (Intent == Intent.Retreat && !ObservedStatue && !PursuitJumpActive && !liningUpExit && !OnPlatformOrRail() &&
+            LooksLikeScp(visibleEnemy) && now >= nextJump && forward != Vector3.zero &&
             fpc.FpcModule.IsGrounded && Motor.JumpController != null && MaySidestep(Player.Position))
         {
             nextJump = now + profile.Range(1.6f, 3.5f);

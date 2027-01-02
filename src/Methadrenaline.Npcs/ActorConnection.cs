@@ -221,6 +221,7 @@ internal static class ActorFrameMove
                 move.z *= agent.RageApproach;
             }
             agent.GuardShaftStep(module.Position, ref move);
+            agent.GuardPlatformEdge(module, ref move);
             agent.CheckFooting(module, ref move);
         }
         __result = move;

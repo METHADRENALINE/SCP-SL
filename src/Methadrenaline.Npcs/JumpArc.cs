@@ -36,6 +36,18 @@ internal readonly struct JumpArc
         return flight < 1.4f && distance <= Travel(flight);
     }
 
+    internal bool ClearRail(float drop, float railDrop, float clearance, float distance, float dt, out float flight)
+    {
+        flight = 0f;
+        if (speed <= 0f || impulse <= 0f || gravity <= 0f || drop <= railDrop || drop > 1.7f ||
+            railDrop <= 0f || clearance <= 0f || distance <= clearance || dt <= 0f) return false;
+        float atRail = (impulse + (float)Math.Sqrt(impulse * impulse + 2f * gravity * railDrop)) / gravity;
+        flight = (impulse + (float)Math.Sqrt(impulse * impulse + 2f * gravity * drop)) / gravity;
+        return flight < 1.4f && Travel(atRail - dt) >= clearance && Travel(flight - dt) >= distance;
+    }
+
+    internal static bool CanCrouch(float speed, float ratio) => speed > 0f && ratio is > 0f and < 1f;
+
     internal static float FootOffset(float height, float radius, float centerY) =>
         Math.Max(height * .5f, radius) - centerY;
 
