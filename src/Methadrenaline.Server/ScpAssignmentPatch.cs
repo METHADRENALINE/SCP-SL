@@ -20,7 +20,8 @@ internal static class ScpAssignmentPatch
     {
         var pool = PlayerRoleLoader.AllRoles.Where(pair => pair.Value is ISpawnableScp).ToDictionary(pair => (int)pair.Key, pair => (ISpawnableScp)pair.Value);
         return RolePolicy.FindLargestTeams(limit, pool.Keys.ToArray(),
-            (role, previous) => (soloShy && role == (int)RoleTypeId.Scp096) || pool[role].GetSpawnChance(previous.Select(r => (RoleTypeId)r).ToList()) > 0);
+            (role, previous) => (soloShy && role == (int)RoleTypeId.Scp096) || pool[role].GetSpawnChance(previous.Select(r => (RoleTypeId)r).ToList()) > 0,
+            ((int)RoleTypeId.Scp096, (int)RoleTypeId.Scp079));
     }
 
     internal static IReadOnlyDictionary<int, int> ChooseRoles(ReferenceHub[] chosen)
