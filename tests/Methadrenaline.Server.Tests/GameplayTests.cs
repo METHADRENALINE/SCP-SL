@@ -44,9 +44,9 @@ public sealed class GameplayTests
         => Assert.Equal(expected, RolePolicy.ScpCount(players, willing));
 
     [Theory]
-    [InlineData(false, 5)]
-    [InlineData(true, 6)]
-    public void LargestTeamRespectsShyGuyAndComputerExclusion(bool seasonal, int expected)
+    [InlineData(false)]
+    [InlineData(true)]
+    public void FullTeamAllowsShyGuyAndComputerWithoutForcingSeasonalRoles(bool seasonal)
     {
         const int computer = 7, shyGuy = 9, skeleton = 23;
         int[] roster = { 0, 3, 5, computer, shyGuy, 16, skeleton };
@@ -58,29 +58,28 @@ public sealed class GameplayTests
             _ => true,
         };
 
-        var teams = RolePolicy.FindLargestTeams(RolePolicy.ScpCount(50, 50), roster, NativeAllows);
-        Assert.All(teams, team =>
-        {
-            Assert.Equal(expected, team.Length);
-            Assert.NotEqual(team.Contains(computer), team.Contains(shyGuy));
-            Assert.Equal(seasonal, team.Contains(skeleton));
-        });
+        var teams = RolePolicy.FindLargestTeams(RolePolicy.ScpCount(50, 50), roster, NativeAllows, (shyGuy, computer));
+        Assert.All(teams, team => Assert.Equal(6, team.Distinct().Count()));
+        Assert.Equal(seasonal, teams.Any(team => team.Contains(skeleton)));
+        Assert.Contains(teams, team => team.Contains(computer) && team.Contains(shyGuy));
 
-        foreach (int preferred in new[] { computer, shyGuy })
-        {
-            var ballots = Enumerable.Repeat<IReadOnlyDictionary<int, int>>(
-                new Dictionary<int, int> { [preferred] = 5 }, expected).ToArray();
-            var result = RolePolicy.Allocate(ballots, teams, new Random(2));
-            Assert.Contains(preferred, result.Values);
-            Assert.DoesNotContain(preferred == computer ? shyGuy : computer, result.Values);
-        }
+        var ballots = Enumerable.Repeat<IReadOnlyDictionary<int, int>>(
+            new Dictionary<int, int> { [computer] = 5, [shyGuy] = 5 }, 6).ToArray();
+        var result = RolePolicy.Allocate(ballots, teams, new Random(2));
+        Assert.Contains(computer, result.Values);
+        Assert.Contains(shyGuy, result.Values);
     }
 
     [Fact]
-    public void IneligibleSupportRolesCannotForceEachOtherIntoTheTeam()
+    public void ShyGuyAndComputerCanShareTwoSlotsButCannotBypassSoloRules()
     {
-        int[] roster = { 7, 9 };
+        const int computer = 7, shyGuy = 9;
+        int[] roster = { computer, shyGuy };
+        var pair = (shyGuy, computer);
+        Assert.Equal(new[] { shyGuy, computer }, Assert.Single(RolePolicy.FindLargestTeams(2, roster, (_, _) => false, pair)));
+        Assert.Empty(Assert.Single(RolePolicy.FindLargestTeams(1, roster, (_, _) => false, pair)));
         Assert.Empty(Assert.Single(RolePolicy.FindLargestTeams(2, roster, (_, _) => false)));
+        Assert.Empty(Assert.Single(RolePolicy.FindLargestTeams(2, new[] { shyGuy, 3 }, (_, _) => false, pair)));
     }
 
     [Theory]
