@@ -15,7 +15,7 @@ internal sealed partial class Agent
         internal Vector3 Landing;
         internal Vector3? Beyond;
         internal float Started;
-        internal bool Airborne;
+        internal bool Airborne, Descending;
     }
 
     private Leap leap;
@@ -161,11 +161,11 @@ internal sealed partial class Agent
         return false;
     }
 
-    private static JumpArc CurrentArc(FirstPersonMovementModule module, BodySize size)
+    private static JumpArc CurrentArc(FirstPersonMovementModule module, BodySize size, float speedLimit = float.PositiveInfinity)
     {
         float speed = module.SprintSpeed > 0f
             ? module.VelocityForState(PlayerMovementState.Sprinting, true) : module.MaxMovementSpeed;
-        return new JumpArc(speed, module.JumpSpeed * module.Motor.JumpController.JumpMultiplier,
+        return new JumpArc(Mathf.Min(speed, speedLimit), module.JumpSpeed * module.Motor.JumpController.JumpMultiplier,
             -module.Motor.GravityController.Gravity.y, size.Step);
     }
 
@@ -183,11 +183,14 @@ internal sealed partial class Agent
         return false;
     }
 
-    private bool SafeArc(Vector3 from, Vector3 to, BodySize size, JumpArc arc)
+    private bool SafeArc(Vector3 from, Vector3 to, BodySize size, JumpArc arc) =>
+        arc.Reach(to.y - from.y, Flat(to - from).magnitude, out float flight) &&
+        ClearJumpPath(from, to, size, arc, flight);
+
+    private bool ClearJumpPath(Vector3 from, Vector3 to, BodySize size, JumpArc arc, float flight)
     {
         var offset = Flat(to - from);
-        if (!arc.Reach(to.y - from.y, offset.magnitude, out float flight) ||
-            area == null || InOpenShaft(area, to) || !size.Fits(to)) return false;
+        if (area == null || InOpenShaft(area, to) || !size.Fits(to)) return false;
         var head = Vector3.up * (size.Height - size.Radius);
         Vector3 previous = from;
         for (int i = 1; i <= 6; i++)
@@ -199,7 +202,7 @@ internal sealed partial class Agent
             if (Physics.CapsuleCast(previous + Vector3.up * (size.Radius + size.Step + size.Skin),
                 previous + head, size.Radius - .025f, delta.normalized, out var hit, delta.magnitude,
                 FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
-                (hit.normal.y < -.1f || hit.collider.GetComponentInParent<DoorVariant>() != null ||
+                (to.y < from.y - .65f || hit.normal.y < -.1f || hit.collider.GetComponentInParent<DoorVariant>() != null ||
                  hit.collider.GetComponentInParent<BreakableWindow>() != null ||
                  !FindTop(hit.point + offset.normalized * .035f, from.y, out var rim) ||
                  rim.y > from.y + arc.Apex + size.Step || !size.Fits(rim))) return false;
@@ -208,9 +211,9 @@ internal sealed partial class Agent
         return true;
     }
 
-    private bool BeginLeap(FirstPersonMovementModule module, Vector3 landing, Vector3? beyond, float now)
+    private bool BeginLeap(FirstPersonMovementModule module, Vector3 landing, Vector3? beyond, float now, bool descending = false)
     {
-        leap = new Leap { Started = now, Landing = landing, Beyond = beyond };
+        leap = new Leap { Started = now, Landing = landing, Beyond = beyond, Descending = descending };
         steeringGoal = landing;
         walking = true;
         Input = Flat(landing - module.Position).normalized;
@@ -219,7 +222,7 @@ internal sealed partial class Agent
         spacing = Vector3.zero;
         stuckSince = waypointProgressAt = 0;
         module.Motor.JumpController.WantsToJump = true;
-        Journal?.Emit("npc.jump", new { action = beyond.HasValue ? "rail" : "jump", module.JumpSpeed }, landing);
+        Journal?.Emit("npc.jump", new { action = descending ? "descent" : beyond.HasValue ? "rail" : "jump", module.JumpSpeed }, landing);
         return true;
     }
 
@@ -227,11 +230,14 @@ internal sealed partial class Agent
     {
         var gap = Flat(leap.Landing - module.Position);
         if (!module.IsGrounded) leap.Airborne = true;
-        if (now - leap.Started > 1.5f || module.IsGrounded && (leap.Airborne || now - leap.Started > .15f))
+        float elapsed = now - leap.Started;
+        if (leap.Descending ? PlatformExit.Finished(module.IsGrounded, leap.Airborne, elapsed,
+                module.Position.y - FootOffset - leap.Landing.y) :
+            elapsed > 1.5f || module.IsGrounded && (leap.Airborne || elapsed > .15f))
         {
             var size = new BodySize(module.CharController);
             var feet = module.Position - Vector3.up * size.Offset;
-            bool landed = leap.Airborne && module.IsGrounded && gap.sqrMagnitude < .24f &&
+            bool landed = (leap.Airborne || leap.Descending) && module.IsGrounded && gap.sqrMagnitude < .24f &&
                 Mathf.Abs(feet.y - leap.Landing.y) < .19f;
             if (landed && leap.Beyond is { } next && !module.Motor.InputLocked && !module.Motor.MovementLocked &&
                 FindTop(next, next.y, out var support) && Mathf.Abs(support.y - next.y) < .1f &&
@@ -247,6 +253,11 @@ internal sealed partial class Agent
                 avoidLandingUntil = now + 4f;
             }
             module.Motor.JumpController.WantsToJump = false;
+            if (leap.Descending)
+            {
+                nextLearnedPath = now + 2.5f;
+                ResetPathProgress();
+            }
             leap = default;
             nextJump = now + (landed ? .16f : 1.25f);
             NextDecision = now;

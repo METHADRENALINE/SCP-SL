@@ -571,7 +571,7 @@ internal sealed partial class Agent
 
     private bool ClearRushLane(FirstPersonMovementModule module, Vector3 target, float now)
     {
-        if (!module.IsGrounded || PursuitJumpActive || FollowingWindowRoute(now) || AcrossArmoryWall(target, now))
+        if (!module.IsGrounded || PursuitJumpActive || liningUpExit || FollowingWindowRoute(now) || AcrossArmoryWall(target, now))
             return false;
         var start = Player.Position;
         var delta = Flat(target - start);

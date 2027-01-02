@@ -203,6 +203,11 @@ internal sealed partial class Agent
         float distance = Vector3.Distance(position, point);
         if (distance + .15f < closestNode) { closestNode = distance; progressTime = now; }
         bool jump = path.JumpAt(pathNode, pathDirection);
+        if (path == PlatformPath && LeavingDeckPath())
+        {
+            var feet = frame.InverseTransformPoint(position - Vector3.up * FootOffset);
+            if (PlatformExit.OnDeck(feet.x, feet.y, feet.z)) return ReleasePath(now);
+        }
         if (jump && path == PlatformPath && frame.InverseTransformPoint(position).y < 1.4f &&
             !CanReachPlatform()) return ReleasePath(now, stalled: true);
         if (path.Glass && pathNode == path.JumpFrom && room.GateWindow && !room.GateWindow!.IsBroken)
