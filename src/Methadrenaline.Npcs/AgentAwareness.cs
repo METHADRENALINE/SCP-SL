@@ -45,6 +45,7 @@ internal sealed partial class Agent
     {
         scanUntil = nextGlance = nextMarker = waveUntil = watchUntil = 0;
         closeSince = bestGap = disengageUntil = nextWindowCheck = nextDisplay = 0;
+        windowRouteUntil = windowDeadline = nextWindowRoute = 0;
         blockedTarget = null;
         quarryWeight = 0;
         relief = null;
@@ -410,7 +411,8 @@ internal sealed partial class Agent
                 return true;
             }
         }
-        if (offset.sqrMagnitude < 2f || RecentlyFailed(memory, now) || stepMemory && DistractingSteps(offset, now))
+        if (offset.sqrMagnitude < 2f && !(tracking && AcrossArmoryWall(memory, now)) ||
+            RecentlyFailed(memory, now) || stepMemory && DistractingSteps(offset, now))
         {
             if (tracking) return SearchPastContact(now);
             forgetAt = 0;
@@ -479,7 +481,7 @@ internal sealed partial class Agent
     private bool BreakStalemate(Player enemy, float now)
     {
         float gap = Vector3.Distance(Player.Position, enemy.Position);
-        if (enemy != blockedTarget || gap < bestGap - .65f || gap < 2.2f ||
+        if (enemy != blockedTarget || gap < bestGap - .65f || gap < 2.2f || FollowingWindowRoute(now) || PursuitJumpActive ||
             TrackingPrey(now) && (Player.Position - lastAdvance).sqrMagnitude > 9f)
         {
             lastAdvance = Player.Position;

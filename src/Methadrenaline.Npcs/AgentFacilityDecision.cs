@@ -9,6 +9,10 @@ internal static class AgentFacilityDecision
         System.Math.Min(.89f, (guard ? .45f : .11f) + .29f * curiosity + (needsGun ? .19f : 0f)) *
             (full ? .64f : 1f);
 
+    internal static bool AcrossArmory(float depth, float targetDepth, float lateral, bool crossing) =>
+        System.Math.Abs(targetDepth) > .12f &&
+        depth * System.Math.Sign(targetDepth) < (crossing && System.Math.Abs(lateral) < .85f ? .8f : 0f);
+
     internal static float ShelterChance(float caution, float courage, bool armed, bool canPhase) =>
         canPhase ? 0f : (.17f + .38f * caution + .18f * (1f - courage)) * (armed ? .65f : 1f);
 

@@ -162,7 +162,9 @@ internal static class ActorMovementInput
         if (!NpcService.Motors.TryGetValue(__instance, out var agent)) return true;
         if (agent.FreezeObservedStatue(__instance))
             __result = Vector3.zero;
-        else if (!TryOverride(__instance, out __result))
+        else if (TryOverride(__instance, out __result))
+            agent.RageApproach = 1f;
+        else
             __result = __instance.MovementLocked || __instance.InputLocked
                 ? Vector3.zero : __instance.InputInverted ? -agent.Input : agent.Input;
         return false;
@@ -211,7 +213,16 @@ internal static class ActorFrameMove
             move.x = horizontal.x;
             move.z = horizontal.z;
         }
-        else agent.GuardShaftStep(module.Position, ref move);
+        else
+        {
+            if (agent.RageApproach < 1f)
+            {
+                move.x *= agent.RageApproach;
+                move.z *= agent.RageApproach;
+            }
+            agent.GuardShaftStep(module.Position, ref move);
+            agent.CheckFooting(module, ref move);
+        }
         __result = move;
         return false;
     }

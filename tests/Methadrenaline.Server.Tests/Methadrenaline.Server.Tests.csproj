@@ -18,6 +18,7 @@
     <Compile Include="../../src/Methadrenaline.Npcs/LanternRules.cs" Link="Npcs/LanternRules.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/RefinementChoice.cs" Link="Npcs/RefinementChoice.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/PursuitMemory.cs" Link="Npcs/PursuitMemory.cs" />
+    <Compile Include="../../src/Methadrenaline.Npcs/JumpArc.cs" Link="Npcs/JumpArc.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/CandyPolicy.cs" Link="Npcs/CandyPolicy.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/FriendshipPolicy.cs" Link="Npcs/FriendshipPolicy.cs" />
     <Compile Include="../../src/Methadrenaline.Npcs/HearingRules.cs" Link="Npcs/HearingRules.cs" />

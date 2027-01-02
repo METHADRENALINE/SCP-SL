@@ -20,3 +20,11 @@ internal struct PursuitMemory
         return true;
     }
 }
+
+internal static class RagePursuit
+{
+    internal static float Approach(float gap) => Math.Min(1f, Math.Max(0f, (gap - .8f) / .8f));
+
+    internal static float MarkCost(float squareDistance, bool visible, bool pursuing) =>
+        squareDistance * (visible ? .65f : 1f) * (pursuing ? .72f : 1f);
+}

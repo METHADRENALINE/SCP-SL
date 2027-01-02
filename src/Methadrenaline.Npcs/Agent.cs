@@ -112,6 +112,8 @@ internal sealed partial class Agent
         traceState = null;
         if (Motor != null) NpcService.Motors.Remove(Motor);
         Motor = null;
+        scaleViewers?.Clear();
+        scaleReadyAt = reportedScale != Vector3.one ? Time.realtimeSinceStartup + .4f : 0f;
         Input = Vector3.zero;
         ResetPerception();
         StopAvoidingDog();
@@ -148,6 +150,7 @@ internal sealed partial class Agent
         microReadyUntil = nextMicroAmbush = 0;
         forgetAt = observationStart = nextHear = threatenUntil = wanderAt = nextSupport = lastProgress = 0;
         ResetRoute();
+        rageMark = null;
         evacuating = false;
         ResetActions();
         ResetSignals();
@@ -548,7 +551,8 @@ internal sealed partial class Agent
     {
         panelLook = null;
         aimingAtControl = false;
-        NextDecision = now + profile.Range(.12f, .215f);
+        bool enraged = Player.Role == RoleTypeId.Scp096 && CanSwing096();
+        NextDecision = now + (enraged ? .055f + profile.Reaction * .12f : profile.Range(.12f, .215f));
         if (now < hitReaction.ReactAt) NextDecision = Mathf.Min(NextDecision, hitReaction.ReactAt);
         if (turretAim != null && (now >= holdAimUntil || Intent != Intent.Fight || Goal.HasValue ||
             visibleEnemy == null || Player.IsDisarmed || WarheadWarning)) LowerSights();
@@ -581,6 +585,7 @@ internal sealed partial class Agent
             NpcService.Motors[Motor] = this;
             var body = fpc.FpcModule.CharController;
             body.stepOffset = Mathf.Min(body.height, DefaultStepHeight(Motor));
+            FootOffset = new BodySize(body).Offset;
         }
         if (MovingCabin(fpc.FpcModule) != null)
         {
@@ -667,7 +672,7 @@ internal sealed partial class Agent
             if (ridingLift) ObserveCabin(now);
             else if (evacuating || passage?.Lift != null || now < threatenUntil || pursuit.Active(now)) Observe(now);
             UpdateRoute(now);
-            return;
+            if (!enraged || crossing || ridingLift || approachLocked || Goal.HasValue || walking) return;
         }
         if (area == null)
         {
@@ -746,7 +751,7 @@ internal sealed partial class Agent
             !RoundParticipants.IsCarrierIsolated(Player))
         {
             if (now < dodgeUntil && visibleEnemy == null) Flee(friendlyShot, now);
-            else if (travel == null && !crossing && !approachLocked && now >= leaveAfter && !TrackingPrey(now) &&
+            else if (!enraged && travel == null && !crossing && !approachLocked && now >= leaveAfter && !TrackingPrey(now) &&
                 searchCorner == null && Intent is Intent.Explore or Intent.Search or Intent.Loot or Intent.Follow &&
                 (Intent != Intent.Loot || Goal.HasValue && supplies is { } loot && !UsefulLoot.IsCard(loot.Type) &&
                     !Service.Refinement.Collecting(this) && supplies != extraOutput))

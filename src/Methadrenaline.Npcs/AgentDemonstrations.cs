@@ -111,6 +111,7 @@ internal sealed partial class Agent
             foreach (var route in DemonstratedPath.All)
             {
                 if (route.Room != room.Room.Name || route == failedPath && now < failedPathUntil) continue;
+                if (route == PlatformPath && local.y < 1.4f && !CanReachPlatform()) continue;
                 var spine = route.Spine;
                 int last = spine.Length - 1;
                 int direction = (end - spine[last]).sqrMagnitude < (end - spine[0]).sqrMagnitude ? 1 : -1;
@@ -202,6 +203,8 @@ internal sealed partial class Agent
         float distance = Vector3.Distance(position, point);
         if (distance + .15f < closestNode) { closestNode = distance; progressTime = now; }
         bool jump = path.JumpAt(pathNode, pathDirection);
+        if (jump && path == PlatformPath && frame.InverseTransformPoint(position).y < 1.4f &&
+            !CanReachPlatform()) return ReleasePath(now, stalled: true);
         if (path.Glass && pathNode == path.JumpFrom && room.GateWindow && !room.GateWindow!.IsBroken)
         {
             if (Cries.Careful) return ReleasePath(now);
