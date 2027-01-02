@@ -12,6 +12,7 @@ using MapGeneration;
 using Methadrenaline.Server;
 using PlayerRoles;
 using PlayerRoles.FirstPersonControl;
+using PlayerRoles.PlayableScps.Scp096;
 using RelativePositioning;
 using UnityEngine;
 using UnityEngine.AI;
@@ -79,6 +80,9 @@ internal sealed partial class Agent
     private void ResetRoute()
     {
         ResetShaftGuard();
+        leap = default;
+        nextJumpProbe = nextSupportCheck = avoidLandingUntil = 0;
+        FootOffset = .9f;
         silentWatch = default;
         silentSpot = null;
         silentDoor = null;
@@ -328,8 +332,25 @@ internal sealed partial class Agent
                 return;
             }
         }
+        if (PursuitJumpActive)
+        {
+            steeringGoal = leap.Landing;
+            walking = true;
+            return;
+        }
         if (Goal is not { } target) { stuckSince = 0; return; }
         if (area == null) return;
+        if (TryWindowPursuit(target, now) || TryPursuitJump(target, now)) return;
+        if (Intent == Intent.Fight && rageMark != null && rageMark == visibleEnemy && CanSwing096() &&
+            Motor != null && target == rageMark.Position && (target - Player.Position).sqrMagnitude < 100f &&
+            Service.Map.At(target) == area && ClearRushLane(Motor.MainModule, target, now))
+        {
+            if (passage != null) RefreshRoute();
+            steeringGoal = target;
+            walking = true;
+            stuckSince = 0;
+            return;
+        }
         if (decision == nameof(EnterOpenedDoor) && requestedDoor != null)
         {
             var gap = Flat(Player.Position - requestedDoor.transform.position);
@@ -747,12 +768,12 @@ internal sealed partial class Agent
                 return;
             }
             Vector3 stand = !reachable && nearLanding && panel != null ? FindControlStand(panel, now) ?? outside : outside;
-            WalkToward(stand, now, requirePath: !nearLanding && Mathf.Abs(outside.y - (position.y - .95f)) > .7f);
+            WalkToward(stand, now, requirePath: !nearLanding && Mathf.Abs(outside.y - (position.y - FootOffset)) > .7f);
             return;
         }
         if (CanCrossLanding(lift, door))
         {
-            bool differentLevel = Mathf.Abs(outside.y - (position.y - .95f)) > .7f;
+            bool differentLevel = Mathf.Abs(outside.y - (position.y - FootOffset)) > .7f;
             if (!aboard && (differentLevel || Flat(position - outside).sqrMagnitude > 1.7f &&
                 Flat(position - opening).sqrMagnitude > 2.8f))
             {
@@ -766,7 +787,7 @@ internal sealed partial class Agent
                 return;
             }
             if (openThreshold != door && FacilityMap.Floor(outside, out var safeFloor) &&
-                Mathf.Abs(safeFloor.y - opening.y) < 1.25f) boardingFloor = safeFloor + Vector3.up * .95f;
+                Mathf.Abs(safeFloor.y - opening.y) < 1.25f) boardingFloor = safeFloor + Vector3.up * FootOffset;
             SteerThroughThreshold(edge, door, inward, safeDepth + .45f, now);
         }
         else WalkToward(outside, now);
@@ -1031,7 +1052,10 @@ internal sealed partial class Agent
             if (passage is { } blocked) RejectPassage(blocked, now, "stuck");
             else ForgetGoal(target, now, "stuck");
         }
-        else if (now - stuckSince > .8f && now >= nextJump && !stealth && !MoveQuietly(now) && Motor != null && MaySidestep(position))
+        else if (now - stuckSince > .8f && now >= nextJump && !stealth && !MoveQuietly(now) &&
+            !FollowingWindowRoute(now) && !(Intent is Intent.Fight or Intent.Search &&
+                (area?.Room.Name == RoomName.Hcz106 || target.y > position.y + .32f)) &&
+            Motor != null && MaySidestep(position))
         {
             nextJump = now + profile.Range(1.6f, 2.5f);
             if (Player.RoleBase is IFpcRole fpc && fpc.FpcModule.IsGrounded &&
@@ -1044,7 +1068,7 @@ internal sealed partial class Agent
     {
         nextFloorProbe = now + 1f;
         if (FloorMesh(position, out _) || !NavMesh.SamplePosition(position, out var mesh, 6f, NavMesh.AllAreas) ||
-            Mathf.Abs(mesh.position.y - position.y + .95f) > 1.5f ||
+            Mathf.Abs(mesh.position.y - position.y + FootOffset) > 1.5f ||
             Service.Map.At(mesh.position + Vector3.up) != area ||
             !CanWalkDirect(position, mesh.position, false, null)) return false;
         detour = steeringGoal = mesh.position;
@@ -1206,7 +1230,7 @@ internal sealed partial class Agent
 
         float ahead = Mathf.Min(distance, 4f);
         int samples = Mathf.CeilToInt(ahead / .75f);
-        float lastFloor = from.y - .95f;
+        float lastFloor = from.y - FootOffset;
         for (int i = 1; i <= samples; i++)
         {
             Vector3 point = from + delta * (ahead / distance * i / samples);
@@ -1533,8 +1557,8 @@ internal sealed partial class Agent
 
     private bool AimInCombat(Player enemy, float now, bool transit, ref Vector3 look)
     {
-        var point = transit || enemy.Role == RoleTypeId.Scp939 ? AimPoint(enemy) : lookGoal;
-        if (!CanSeeTarget(enemy) || !ClearLine(Player.Camera.position, point))
+        var point = transit || enemy.Role == RoleTypeId.Scp939 || Player.Role == RoleTypeId.Scp096 ? AimPoint(enemy) : lookGoal;
+        if (!CanSeeTarget(enemy) || !SightLine(Player.Camera.position, point))
         {
             visibleEnemy = null;
             Journal?.Contact(null, default, now, "occluded");
@@ -1558,14 +1582,18 @@ internal sealed partial class Agent
         module.CrouchSpeed > 0f && module.CrouchHeightRatio < 1f
             ? PlayerMovementState.Crouching : PlayerMovementState.Sneaking;
 
+    internal float RageApproach { get; set; } = 1f;
+
     internal void Step(float now)
     {
+        RageApproach = 1f;
         if (Motor == null || Player.RoleBase is not IFpcRole fpc || !fpc.FpcModule.ModuleReady) return;
         UpdateEquipment(now);
         InspectApproach(now);
         CheckJumpLanding(fpc, now);
         if (MovingCabin(fpc.FpcModule) is { } cabin)
         {
+            leap = default;
             SetThreshold(null);
             walking = false;
             panelLook = null;
@@ -1618,22 +1646,33 @@ internal sealed partial class Agent
             return;
         }
         var module = fpc.FpcModule;
+        bool chasing = Player.Role == RoleTypeId.Scp096 && CanSwing096() && Intent is Intent.Fight or Intent.Search;
         Vector3 targetDir = walking ? Flat(steeringGoal - Player.Position) : Vector3.zero;
         if (Vector3.Dot(targetDir, Flat(steeringGoal - steeringOrigin)) <= 0f)
             targetDir = Vector3.zero;
+        bool charging = Player.RoleBase is Scp096Role shy && shy.StateController.AbilityState == Scp096AbilityState.Charging;
+        if (chasing && !charging && Intent == Intent.Fight && passage == null && !panelLook.HasValue &&
+            !PursuitJumpActive && !FollowingWindowRoute(now) && visibleEnemy is { IsAlive: true } mark &&
+            mark == rageMark && Goal is { } planned && (walking ? Flat(steeringGoal - planned).sqrMagnitude < .25f :
+                Flat(Player.Position - planned).sqrMagnitude < .25f) &&
+            (mark.Position - Player.Position).sqrMagnitude < 16f && CanSeeTarget(mark) &&
+            CanWalkDirect(Player.Position, mark.Position, false, null))
+        {
+            targetDir = Flat(mark.Position - Player.Position);
+            if (module.IsGrounded) RageApproach = RagePursuit.Approach(targetDir.magnitude);
+        }
         Vector3 forward = targetDir.sqrMagnitude > (silentSpot.HasValue ? .01f : .065f) ? targetDir.normalized : Vector3.zero;
         bool transitCombat = !panelLook.HasValue && !grenadePrimed && !waitingForGlass && EngageInTransit(now, inCabin);
         bool combat = visibleEnemy is { IsAlive: true } && (transitCombat ||
             Intent == Intent.Fight && !ridingLift && (!approachLocked && !crossing || ObservedStatue));
-        bool chasing = Player.Role == RoleTypeId.Scp096 && CanSwing096() && Intent is Intent.Fight or Intent.Search;
         bool reacting = hitReaction.Active(now) && !combat && visibleEnemy == null && !grenadePrimed &&
             !panelLook.HasValue && !waitingForGlass && !silentSpot.HasValue;
         bool rushing = sprint || chasing || now < rushTeslaUntil || reacting && hitReaction.Retreat;
-        bool quiet = !combat && MoveQuietly(now);
+        bool quiet = !combat && !PursuitJumpActive && MoveQuietly(now);
         Gait gait = profile.Sample(now, combat, rushing && !quiet, stealth || quiet);
         float dt = Mathf.Clamp(Time.fixedDeltaTime, .01f, .04f);
         Vector3 dir = forward;
-        if (walking && forward != Vector3.zero && cellExit == null && passage == null && goalArea == area &&
+        if (!chasing && walking && forward != Vector3.zero && cellExit == null && passage == null && goalArea == area &&
             !(Intent == Intent.Escape && area?.Room.Zone == FacilityZone.Surface) &&
             (steeringGoal - Player.Position).sqrMagnitude > 2.5f)
         {
@@ -1688,9 +1727,12 @@ internal sealed partial class Agent
                 break;
             }
         }
-        Input = holdAtLift || dir == Vector3.zero || ObservedStatue ? Vector3.zero : Vector3.Lerp(Input, dir, dt * 13f);
+        if (PursuitJumpActive && !holdAtLift) dir = SteerPursuitJump(module, now);
+        Input = holdAtLift || ObservedStatue ? Vector3.zero :
+            PursuitJumpActive ? dir : charging ? Flat(Player.Camera.forward).normalized :
+            dir == Vector3.zero ? Vector3.zero : Vector3.Lerp(Input, dir, dt * (chasing ? 23f : 13f));
         module.CurrentMovementState = quiet ? QuietState(module) :
-            walking && (chasing || (rushing || gait == Gait.Run) && Player.StaminaRemaining > .11f)
+            PursuitJumpActive || walking && (chasing || (rushing || gait == Gait.Run) && Player.StaminaRemaining > .11f)
             ? PlayerMovementState.Sprinting : stealth && gait == Gait.Crouch ? QuietState(module)
             : stealth ? PlayerMovementState.Sneaking : PlayerMovementState.Walking;
         if (RoundParticipants.IsCarrier(Player) && !RoundParticipants.IsCarrierIsolated(Player))
@@ -1725,9 +1767,10 @@ internal sealed partial class Agent
         if (look.sqrMagnitude > .016f)
         {
             bool focused = routeBlink || combat || reacting || watchDoor || panelLook.HasValue || keepAim || now < alertUntil;
-            float speed = reacting ? HitReaction.TurnSpeed(profile.Reaction) : panelLook.HasValue ? Mathf.Max(500f, profile.TurnSpeed) :
+            float speed = chasing ? 410f + 110f * profile.Intelligence :
+                reacting ? HitReaction.TurnSpeed(profile.Reaction) : panelLook.HasValue ? Mathf.Max(500f, profile.TurnSpeed) :
                 Soldier && (combat || now < alertUntil) ? Mathf.Max(380f, profile.TurnSpeed) : profile.TurnSpeed;
-            float goalYaw = Mathf.Atan2(look.x, look.z) * Mathf.Rad2Deg + (focused ? 0f : profile.Scan * (sprint ? .34f : 1f));
+            float goalYaw = Mathf.Atan2(look.x, look.z) * Mathf.Rad2Deg + (focused || chasing ? 0f : profile.Scan * (sprint ? .34f : 1f));
             float goalPitch = Mathf.Atan2(look.y, Flat(look).magnitude) * Mathf.Rad2Deg;
             if (WindupBelowFace) goalPitch = Mathf.Min(goalPitch, -51f - 6f * profile.SelfPreservation);
             Yaw = Mathf.MoveTowardsAngle(Yaw, goalYaw, speed * dt);
@@ -1736,7 +1779,7 @@ internal sealed partial class Agent
         else if (Cries.Hunting && Pitch < 0f)
             Pitch = Mathf.MoveTowards(Pitch, 0f, profile.TurnSpeed * dt * .64f);
         FinishFlash(now);
-        if (combat && !routeBlink) Attack(now, transitCombat);
+        if (combat && !routeBlink && !charging) Attack(now, transitCombat);
     }
 
     private static Vector3 Flat(Vector3 value) => new(value.x, 0, value.z);

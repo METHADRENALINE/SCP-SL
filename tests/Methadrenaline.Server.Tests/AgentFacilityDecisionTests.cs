@@ -36,6 +36,21 @@ public sealed class AgentFacilityDecisionTests
         Assert.Equal(0f, AgentFacilityDecision.ShelterChance(1f, 0f, false, true));
     }
 
+    [Theory]
+    [InlineData(2.04f, -.8f, -8.77f, false, true)]
+    [InlineData(-.8f, 2.04f, -8.77f, false, true)]
+    [InlineData(-2, -1, 5, false, false)]
+    [InlineData(2, 1, 5, false, false)]
+    [InlineData(-2, .05f, 4, true, false)]
+    [InlineData(.3f, 1, .2f, true, true)]
+    [InlineData(.3f, 1, 4, true, false)]
+    [InlineData(.9f, 1, .2f, true, false)]
+    public void PursuitUsesTheArmoryDoorOnlyAcrossTheWallAndClearsTheFrame(
+        float depth, float targetDepth, float lateral, bool crossing, bool required)
+    {
+        Assert.Equal(required, AgentFacilityDecision.AcrossArmory(depth, targetDepth, lateral, crossing));
+    }
+
     [Fact]
     public void NoRevengeForAnUnseenDropOrAnUnseenPickup()
     {

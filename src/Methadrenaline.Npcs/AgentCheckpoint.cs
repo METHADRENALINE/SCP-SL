@@ -11,6 +11,7 @@ internal sealed partial class Agent
     private ArmoryPlan armoryPlan;
     private DoorVariant? lastArmory;
     private float revisitArmory, checkpointUntil, windowLookUntil;
+    private float windowRouteUntil, windowDeadline, nextWindowRoute;
     private bool checkWindow;
 
     private bool SightLine(Vector3 eye, Vector3 target)
@@ -19,6 +20,88 @@ internal sealed partial class Agent
         return area?.CheckpointWindow is { IsBroken: false } window && first.collider.GetComponentInParent<BreakableWindow>() == window &&
             Physics.Linecast(target, eye, out var back, FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore) &&
             back.collider == first.collider;
+    }
+
+    private bool FollowingWindowRoute(float now) => now < windowRouteUntil && area?.CheckpointArmory != null;
+
+    private bool AcrossArmoryWall(Vector3 target, float now)
+    {
+        if (area?.CheckpointArmory is not { } door || !door || Service.Map.At(target) != area) return false;
+        var plane = door.transform;
+        var offset = Player.Position - plane.position;
+        return AgentFacilityDecision.AcrossArmory(Vector3.Dot(offset, plane.forward),
+            Vector3.Dot(target - plane.position, plane.forward), Vector3.Dot(offset, plane.right), FollowingWindowRoute(now));
+    }
+
+    private bool TryWindowPursuit(Vector3 target, float now)
+    {
+        if (area?.CheckpointArmory is not { } door || now < nextWindowRoute ||
+            !(CanHuntPrey || Player.IsHuman && !evacuating && !ridingLift) ||
+            !PursuingPoint(target, now) || !AcrossArmoryWall(target, now)) return false;
+
+        var threshold = door.transform.position + Vector3.up;
+        var normal = Flat(door.transform.forward).normalized;
+        if (Vector3.Dot(target - threshold, normal) < 0f) normal = -normal;
+        var approach = threshold - normal * 1.35f;
+        var offset = Flat(Player.Position - threshold);
+        float depth = Vector3.Dot(offset, normal);
+        if (!FollowingWindowRoute(now))
+        {
+            RefreshRoute();
+            ResetPathProgress();
+            windowDeadline = now + 6f + offset.magnitude * .5f;
+            Journal?.Emit("npc.checkpoint", new { action = "pursue", door = door.netId }, threshold);
+        }
+        if (now >= windowDeadline || RecentlyFailed(approach, now))
+        {
+            windowRouteUntil = 0;
+            nextWindowRoute = now + 3f;
+            return false;
+        }
+        windowRouteUntil = now + .55f;
+        if (Vector3.Dot(normal, threshold - area.Center) > 0f)
+        {
+            var stand = approach;
+            if (HandleInternalReader(approach, now, ref stand, true)) return true;
+            if (stand != approach) { WalkToward(stand, now); return true; }
+            if (ApproachInternalLane(approach, now)) return true;
+        }
+
+        if (offset.sqrMagnitude > 6.25f || (offset - normal * depth).sqrMagnitude > .32f)
+        {
+            WalkToward(approach, now);
+            return true;
+        }
+        spacing = Vector3.zero;
+        if (CanPhaseDoor(door) || DoorIsBroken(door) || door.TargetState && door.GetExactState() >= .94f)
+        {
+            WalkToward(threshold + normal * 1.45f, now, ignoredDoor: door);
+            return true;
+        }
+        panelLook = threshold;
+        if (SeesDoorway(door, door.transform.position) && !CanPassObservedDoor(door))
+        {
+            if (CanForceDoor(door))
+            {
+                if (offset.sqrMagnitude > 1.96f)
+                {
+                    steeringGoal = threshold - normal * .85f;
+                    walking = true;
+                }
+                else if (Vector3.Dot(Player.Camera.forward, (threshold - Player.Camera.position).normalized) > .93f)
+                    TryScpDoor(door, now);
+                return true;
+            }
+            if (Player.IsSCP && Service.Computer is { IsDestroyed: false, IsAlive: true, Role: RoleTypeId.Scp079 } computer &&
+                SeekDoorHelp(computer, now)) return true;
+            windowRouteUntil = 0;
+            nextWindowRoute = now + 5f;
+            return false;
+        }
+        if (door.TargetState || now < useAfter || TryOpen(door, now) || TryScpDoor(door, now)) return true;
+        if (ReaderApproach(door, now) is { } reader) WalkToward(reader, now);
+        else if (depth < -1.65f) WalkToward(approach, now);
+        return true;
     }
 
     private bool TryCheckpointRoom(float now)

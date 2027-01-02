@@ -203,7 +203,9 @@ internal sealed partial class Agent
                 var cue = pivot.InverseTransformPoint(point);
                 return ComputerSupport.AcrossDoor(local.z, local.x, cue.z, cue.x, cue.y - local.y, age, sight);
             }
-            bool pursuit = seen && Across(lastObservation, now - lastSightingAt, true);
+            bool pursuit = seen && (Across(lastObservation, now - lastSightingAt, true) ||
+                door == area.CheckpointArmory && local.sqrMagnitude < 9f && FollowingWindowRoute(now) &&
+                AcrossArmoryWall(lastObservation, now));
             if (door == requestedDoor && now < nextRequest && (!pursuit || pursuitRequest) ||
                 !pursuit && (!heard || !Across(heardBeyond, now - lastSoundAt, false)) ||
                 !SeesDoorway(door, pivot.position) || CanPassObservedDoor(door)) return false;

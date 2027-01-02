@@ -79,7 +79,7 @@ internal sealed partial class Agent
                 Input = Flat(edge.Across(-1.1f) - position).normalized;
                 if (freeLook) look = Input;
                 if (jump != null && Motor.MainModule.IsGrounded && now >= retryShaftExit &&
-                    gap.y < Motor.MainModule.CharController.height * .5f - .15f)
+                    gap.y < FootOffset - .15f)
                 {
                     jump.WantsToJump = true;
                     retryShaftExit = now + .65f;

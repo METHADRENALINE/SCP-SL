@@ -53,6 +53,7 @@ internal sealed partial class Agent
 
     private FacilityMap.Passage? rageExit;
     private FacilityMap.Area? rageGoal;
+    private Player? rageMark;
     private float nextRageRoute;
     private BeamResponse beamResponse;
     private Player? beamUser;
@@ -137,7 +138,7 @@ internal sealed partial class Agent
         {
             var heading = Flat(Player.Camera.forward).normalized;
             if (Vector3.Dot(heading, Flat(exit - position).normalized) > .95f && Vector3.Dot(heading, Flat(delta).normalized) > .3f &&
-                CanWalkDirect(position, position + heading * 6f, false, null))
+                ClearRushLane(shy.FpcModule, position + heading * 6f, now))
             {
                 UseAbility(charge);
                 nextAbility = now + 1.2f;
@@ -154,8 +155,8 @@ internal sealed partial class Agent
         foreach (var target in Service.Scene)
         {
             if (!Enemies(Player, target) || !tracker.HasTarget(target.ReferenceHub)) continue;
-            float square = (target.Position - Player.Position).sqrMagnitude;
-            if (target == visibleEnemy) square *= .65f;
+            float square = RagePursuit.MarkCost((target.Position - Player.Position).sqrMagnitude,
+                target == visibleEnemy, target == rageMark);
             if (target == beamUser && beamResponse.Withdrawing) return target;
             if (square < distance) (best, distance) = (target, square);
         }
@@ -294,6 +295,12 @@ internal sealed partial class Agent
     private bool PlanShy(Scp096Role shy, float now)
     {
         var target = RageTarget(shy);
+        if (target != rageMark)
+        {
+            rageMark = target;
+            nextRageRoute = rescanRoute = 0;
+            rageExit = null;
+        }
         if (TryShyAmbush(shy, now, target != null || beamResponse.Active)) return true;
         if (shy.StateController.RageState == Scp096RageState.Docile && target != null &&
             now >= nextAbility && shy.SubroutineModule.TryGetSubroutine<Scp096RageCycleAbility>(out var cycle))
@@ -304,23 +311,27 @@ internal sealed partial class Agent
         if (AvoidBeam(shy, target, now)) return true;
         if (shy.StateController.RageState == Scp096RageState.Enraged && target != null)
         {
+            memory = target.Position;
+            stepMemory = false;
+            forgetAt = now + 2.2f;
             if (CanSeeTarget(target))
             {
+                if (rageExit != null) rescanRoute = 0;
+                nextRageRoute = 0;
+                rageExit = null;
                 observationStart = now;
                 visibleEnemy = target;
                 Journal?.Contact(target, target.Position, now, "rage");
                 if (BreakStalemate(target, now)) return true;
-                Set(Intent.Fight, (target.Position - Player.Position).sqrMagnitude > 1.8f ? target.Position : null,
-                    true, aim: AimPoint(target));
+                Set(Intent.Fight, target.Position, true, aim: AimPoint(target));
                 return true;
             }
-            if (now >= nextRageRoute || rageExit != null && rageExit.From != area)
+            var destination = Service.Map.At(memory);
+            if (destination != rageGoal || now >= nextRageRoute || rageExit != null && rageExit.From != area)
             {
-                nextRageRoute = now + profile.Range(.55f, .98f);
-                memory = target.Position;
-                stepMemory = false;
-                forgetAt = now + 2.2f;
-                rageGoal = Service.Map.At(memory);
+                if (destination != rageGoal) rescanRoute = 0;
+                nextRageRoute = now + .25f + profile.Reaction * .4f;
+                rageGoal = destination;
                 rageExit = null;
                 if (area != null && rageGoal != null && rageGoal != area)
                 {
@@ -558,6 +569,26 @@ internal sealed partial class Agent
             oldMan.Sinkhole.SubmergeProgress <= 0 && !ridingLift && passage?.Lift == null;
     }
 
+    private bool ClearRushLane(FirstPersonMovementModule module, Vector3 target, float now)
+    {
+        if (!module.IsGrounded || PursuitJumpActive || FollowingWindowRoute(now) || AcrossArmoryWall(target, now))
+            return false;
+        var start = Player.Position;
+        var delta = Flat(target - start);
+        float distance = delta.magnitude;
+        if (distance < .1f) return false;
+        var body = module.CharController.bounds;
+        float radius = Mathf.Min(.3f, body.extents.x);
+        var low = body.center;
+        low.y = body.min.y + .35f + radius;
+        if (radius <= 0f || Physics.SphereCast(low, radius, delta / distance, out _, distance,
+            FpcStateProcessor.Mask, QueryTriggerInteraction.Ignore)) return false;
+        int parts = Mathf.CeilToInt(distance / 4f);
+        for (int i = 0; i < parts; i++)
+            if (!CanWalkDirect(Vector3.Lerp(start, target, (float)i / parts), target, false, null)) return false;
+        return true;
+    }
+
     private bool PlanDog(Scp939Role dog, Player? enemy, float range, float now)
     {
         if (!dog.SubroutineModule.TryGetSubroutine<Scp939FocusKeySync>(out var focus) ||
@@ -568,7 +599,7 @@ internal sealed partial class Agent
             return true;
         }
         bool ambush = now >= dogRetryAt && enemy != null && range is > 2.4f and < 6f &&
-            dog.FpcModule.IsGrounded && lunge.State == Scp939LungeState.None && !ridingLift;
+            lunge.State == Scp939LungeState.None && !ridingLift && ClearRushLane(dog.FpcModule, enemy.Position, now);
         if (ambush && !focusRequested) dogAmbushUntil = now + 2.4f;
         if (ambush && now > dogAmbushUntil) { ambush = false; dogRetryAt = now + 3.5f; }
         if (ambush != focusRequested)
@@ -728,7 +759,8 @@ internal sealed partial class Agent
         switch (Player.RoleBase)
         {
             case Scp096Role shy when CanSwing096() && !beamResponse.AvoidingCharge && range is > 3.2f and < 10f &&
-                shy.SubroutineModule.TryGetSubroutine<Scp096ChargeAbility>(out var charge) && charge.CanCharge:
+                shy.SubroutineModule.TryGetSubroutine<Scp096ChargeAbility>(out var charge) && charge.CanCharge &&
+                ClearRushLane(shy.FpcModule, enemy.Position, now):
                 UseAbility(charge);
                 nextAbility = now + 1.2f;
                 return true;
@@ -764,7 +796,8 @@ internal sealed partial class Agent
 
     private bool TryScpDoor(DoorVariant door, float now)
     {
-        if (!CanForceDoor(door) || Player.RoleBase is not Scp096Role shy || now < nextAbility) return false;
+        if (!CanForceDoor(door) || Player.RoleBase is not Scp096Role shy ||
+            shy.StateController.AbilityState != Scp096AbilityState.None || now < nextAbility) return false;
         if (door is PryableDoor gate && shy.SubroutineModule.TryGetSubroutine<Scp096PrygateAbility>(out var pry))
         {
             UseAbility(pry, writer => writer.WriteNetworkBehaviour(gate));

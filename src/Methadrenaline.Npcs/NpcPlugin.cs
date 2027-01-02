@@ -138,6 +138,7 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
     private bool stopping;
     private bool sceneReady;
     private int cursor, stepCursor;
+    private bool usedRagePriority;
     private int attackSlots;
     private readonly bool auto;
     private readonly int budget;
@@ -360,12 +361,20 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
         attackSlots = 4;
         if (stepCursor >= order.Count) stepCursor = 0;
         int moveIndex = stepCursor++;
+        Agent? priority = null;
         for (int i = 0; i < order.Count; i++)
         {
             if (moveIndex >= order.Count) moveIndex = 0;
             var agent = order[moveIndex++];
             if (!agent.Player.IsAlive) continue;
-            try { agent.Step(now); }
+            try
+            {
+                if (scanning) agent.RefreshScale(now);
+                agent.Step(now);
+                if (!usedRagePriority && priority == null && agent.NextDecision <= now &&
+                    agent.Player.RoleBase is Scp096Role shy && shy.StateController.RageState == Scp096RageState.Enraged)
+                    priority = agent;
+            }
             catch (Exception error)
             {
                 if (NpcObserver.Listening) NpcObserver.Emit(agent.Player, "npc.error", null, null, new { stage = "movement", exception = error.GetType().Name });
@@ -375,11 +384,22 @@ internal sealed partial class NpcService : IDisposable, IPracticeNpcProvider
             }
         }
         int evaluated = 0;
+        usedRagePriority = priority != null;
         int checkedAgents = 0;
-        while (evaluated < budget && checkedAgents++ < order.Count && (evaluated == 0 || tickCost.Elapsed.TotalMilliseconds < WorkBudgetMs))
+        while (evaluated < budget && checkedAgents < order.Count && (evaluated == 0 || tickCost.Elapsed.TotalMilliseconds < WorkBudgetMs))
         {
-            if (cursor >= order.Count) cursor = 0;
-            var agent = order[cursor++];
+            Agent agent;
+            if (priority != null)
+            {
+                agent = priority;
+                priority = null;
+            }
+            else
+            {
+                if (cursor >= order.Count) cursor = 0;
+                checkedAgents++;
+                agent = order[cursor++];
+            }
             if (!agent.Player.IsAlive || agent.NextDecision > now) continue;
             evaluated++;
             try { agent.Think(now); agent.TraceDecision(now); }

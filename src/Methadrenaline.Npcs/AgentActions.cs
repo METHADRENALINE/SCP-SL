@@ -1041,7 +1041,8 @@ internal sealed partial class Agent
             case Scp1507Role bird when bird.SubroutineModule.TryGetSubroutine<Scp1507AttackAbility>(out var peck):
                 Strike(peck, target, true);
                 return true;
-            case Scp096Role shy when CanSwing096() && shy.SubroutineModule.TryGetSubroutine<Scp096AttackAbility>(out var rage):
+            case Scp096Role shy when CanSwing096() && shy.StateController.AbilityState == Scp096AbilityState.None &&
+                shy.SubroutineModule.TryGetSubroutine<Scp096AttackAbility>(out var rage):
                 Strike(rage, target, false);
                 return true;
             default:
