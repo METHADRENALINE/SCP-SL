@@ -16,26 +16,13 @@ public static class RolePolicy
     public static IReadOnlyList<int[]> FindLargestTeams(
         int limit,
         IReadOnlyList<int> roles,
-        Func<int, IReadOnlyCollection<int>, bool>? allowed,
-        (int First, int Second)? pair = null)
+        Func<int, IReadOnlyCollection<int>, bool>? allowed)
     {
         var candidates = roles.Distinct().ToArray();
         int size = Math.Min(limit, candidates.Length);
         var teams = new List<int[]>();
         var lineup = new List<int>();
         int best = 0;
-        bool pairAvailable = size > 1 && pair is { } rolesPair &&
-            candidates.Contains(rolesPair.First) && candidates.Contains(rolesPair.Second);
-
-        bool CanAdd(int role)
-        {
-            if (pairAvailable && pair is { } members &&
-                ((role == members.First && (lineup.Count == 0 || lineup.Contains(members.Second))) ||
-                 (role == members.Second && lineup.Contains(members.First))))
-                return true;
-
-            return allowed == null || allowed(role, lineup);
-        }
 
         void CollectTeams()
         {
@@ -43,7 +30,7 @@ public static class RolePolicy
             {
                 foreach (int role in candidates)
                 {
-                    if (lineup.Contains(role) || !CanAdd(role)) continue;
+                    if (lineup.Contains(role) || allowed?.Invoke(role, lineup) == false) continue;
                     lineup.Add(role);
                     CollectTeams();
                     lineup.RemoveAt(lineup.Count - 1);
@@ -63,8 +50,6 @@ public static class RolePolicy
         return teams;
     }
 
-    // Shuffle players before assigning their best available role. When two players
-    // want the same role, either player has exactly the same chance to choose first.
     public static IReadOnlyDictionary<int, int> Allocate(
         IReadOnlyList<IReadOnlyDictionary<int, int>> preferences,
         IReadOnlyList<int[]> compatibleTeams,
